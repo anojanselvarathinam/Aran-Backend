@@ -1,0 +1,19 @@
+# Build and IDE output
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+TestResults/
+artifacts/
+*.log
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+**/secrets.json
+**/appsettings.Local.json
+*.pfx
+*.p12
+*.key
