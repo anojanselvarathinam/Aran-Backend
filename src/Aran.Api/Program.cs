@@ -1,5 +1,14 @@
 
+using Aran.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
 var builder = WebApplication.CreateBuilder(args);
+
+var connectionString = builder.Configuration
+    .GetConnectionString("DefaultConnection");
+
+builder.Services.AddDbContext<AranDbContext>(options =>
+    options.UseNpgsql(connectionString));
 
 // Add Controllers
 builder.Services.AddControllers();
