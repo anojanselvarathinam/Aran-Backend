@@ -131,6 +131,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await SendAsync(host, CreateToken(), BookingPath(booking.Id));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var summary = json.RootElement;
         Assert.Equal(new[] { "bookingId", "requestedAt", "serviceName", "status" },

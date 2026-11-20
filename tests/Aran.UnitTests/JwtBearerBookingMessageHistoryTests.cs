@@ -89,6 +89,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await SendAsync(host, CreateToken(), MessageHistoryPath(booking.Id));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
         Assert.Collection(json.RootElement.EnumerateArray(),
@@ -183,6 +184,7 @@ public sealed partial class JwtBearerValidationTests
         var path = MessageHistoryPath(booking.Id);
         using var page = await SendAsync(host, token, path + "?limit=2");
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Equal("no-store", Assert.Single(page.Headers.GetValues("Cache-Control")));
         using var pageJson = JsonDocument.Parse(await page.Content.ReadAsStringAsync());
         Assert.Collection(pageJson.RootElement.EnumerateArray(),
             item => AssertHistoryItem(item, first, "customer"),
@@ -193,6 +195,7 @@ public sealed partial class JwtBearerValidationTests
         var next = link[1..link.IndexOf('>')];
         using var last = await SendAsync(host, token, next);
         Assert.Equal(HttpStatusCode.OK, last.StatusCode);
+        Assert.Equal("no-store", Assert.Single(last.Headers.GetValues("Cache-Control")));
         using var lastJson = JsonDocument.Parse(await last.Content.ReadAsStringAsync());
         AssertHistoryItem(Assert.Single(lastJson.RootElement.EnumerateArray()), third, "customer");
         Assert.False(last.Headers.Contains("Link"));

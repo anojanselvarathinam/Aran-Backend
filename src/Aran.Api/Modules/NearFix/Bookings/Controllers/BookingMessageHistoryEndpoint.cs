@@ -75,6 +75,7 @@ internal static class BookingMessageHistoryEndpoint
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
 
+        httpContext.Response.Headers.CacheControl = "no-store";
         return Results.Ok(messages.Select(message => new
         {
             messageId = message.Id,

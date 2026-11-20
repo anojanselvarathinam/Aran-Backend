@@ -29,6 +29,8 @@ internal static class BookingSummaryEndpoint
         if (booking is null || !participant.IsParticipant(booking))
             return Results.NotFound();
 
-        return Results.Ok(BookingProgressService.Read(booking, participant));
+        var summary = BookingProgressService.Read(booking, participant);
+        httpContext.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(summary);
     }
 }
