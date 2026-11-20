@@ -48,6 +48,13 @@ temporary override or restores its previous value.
   remains test-only pending decisions on provider offerings, explicit service-area
   coverage, and ownership of that data.
 
+  For authenticated chat history in a test host, start with
+  `GET /api/nearfix/bookings/{bookingId}/messages?limit=20`.
+  `limit` accepts integers from 1 to 100. When another page exists, follow the
+  relative URL in the `Link` header with `rel="next"`. Omit both `limit` and
+  `cursor` to get the original full array, ordered by creation time and then
+  message ID.
+
 ### Verify Booking Summary locally
 
 `GET /api/nearfix/bookings/{bookingId}` is off by default. These tests enable it
