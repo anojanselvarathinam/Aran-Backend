@@ -23,15 +23,17 @@ public sealed partial class JwtBearerValidationTests
     private readonly Guid _createProviderId = Guid.NewGuid();
     private readonly Guid _createCategoryId = Guid.NewGuid();
 
-    [Fact]
-    public async Task BookingCreation_UsesMappedCustomerAndReturnsOnlySavedIdAndStatus()
+    [Theory]
+    [InlineData("2099-01-01T10:00:00Z", 0)]
+    [InlineData("2099-01-01T10:00:00+05:30", 330)]
+    public async Task BookingCreation_UsesMappedCustomerAndReturnsOnlySavedIdAndStatus(string requestedAt, int offsetMinutes)
     {
         var actor = new BookingActor(Guid.NewGuid(), BookingActorRole.Customer);
         var bodyCustomerId = Guid.NewGuid();
         var profileLookup = CreateProfileLookup();
         await using var host = await CreateTestHostAsync(new RecordingLookup(actor), providerLookup: profileLookup);
 
-        using var response = await PostBookingAsync(host, CreateToken(), CreateBookingBody(bodyCustomerId));
+        using var response = await PostBookingAsync(host, CreateToken(), CreateBookingBody(bodyCustomerId, requestedAt: requestedAt));
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -51,6 +53,8 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(_createCategoryId, saved.CategoryId);
         Assert.Equal(BookingServiceName, saved.ServiceName);
         Assert.Equal(BookingArea, saved.ServiceAreaKey);
+        Assert.True(new DateTimeOffset(2099, 1, 1, 10, 0, 0, TimeSpan.FromMinutes(offsetMinutes))
+            .EqualsExact(saved.RequestedAt));
         Assert.Equal("pending", saved.Status);
         Assert.Equal(_createProviderId, Assert.Single(profileLookup.RequestedProviderIds));
     }
@@ -96,6 +100,7 @@ public sealed partial class JwtBearerValidationTests
     [InlineData("uncovered-area")]
     [InlineData("wrong-category")]
     [InlineData("past-time")]
+    [InlineData("offset-free-time")]
     public async Task BookingCreation_RejectsInvalidOrIneligibleRequestsWithoutSaving(string invalidCase)
     {
         var actor = new BookingActor(Guid.NewGuid(), BookingActorRole.Customer);
@@ -107,7 +112,7 @@ public sealed partial class JwtBearerValidationTests
         await AssertNoBookingsAsync(host);
     }
 
-    private object CreateBookingBody(Guid? customerId = null, string? invalidCase = null) => new
+    private object CreateBookingBody(Guid? customerId = null, string? invalidCase = null, string? requestedAt = null) => new
     {
         customerId,
         providerId = _createProviderId,
@@ -119,7 +124,9 @@ public sealed partial class JwtBearerValidationTests
             _ => BookingServiceName
         },
         serviceAreaKey = invalidCase == "uncovered-area" ? "uncovered-area" : BookingArea,
-        requestedAt = DateTimeOffset.UtcNow.AddDays(invalidCase == "past-time" ? -1 : 1)
+        requestedAt = invalidCase == "offset-free-time"
+            ? "2099-01-01T10:00:00"
+            : (object?)requestedAt ?? DateTimeOffset.UtcNow.AddDays(invalidCase == "past-time" ? -1 : 1)
     };
 
     private RecordingProviderLookup CreateProfileLookup() =>
