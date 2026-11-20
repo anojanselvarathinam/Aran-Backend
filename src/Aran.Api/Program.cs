@@ -1,4 +1,8 @@
-
+using Aran.Api.Configuration;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.Controllers;
+using Aran.Api.Modules.NearFix.ServiceCategories;
+using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args);
 
 // Add Controllers
@@ -6,7 +10,12 @@ builder.Services.AddControllers();
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi();
+var connectionString = builder.Configuration.GetConnectionString("AranDb")
+    ?? throw new InvalidOperationException("ConnectionStrings:AranDb is missing.");
 
+builder.Services.AddDbContext<AranDbContext>(options =>
+    options.UseSqlServer(connectionString));
+var bookingSummaryEnabled = builder.AddNearFixBookingSummary();
 var app = builder.Build();
 
 // Enable Swagger UI only in Development
@@ -28,11 +37,18 @@ if (app.Environment.IsDevelopment())
 // HTTPS Redirection
 app.UseHttpsRedirection();
 
-// Authorization
+// Authentication and authorization
+if (bookingSummaryEnabled)
+    app.UseAuthentication();
 app.UseAuthorization();
 
 // Map API Controllers
 app.MapControllers();
+app.MapNearFixServiceCategories();
+if (bookingSummaryEnabled)
+    app.MapNearFixBookingSummary();
 
 // Start Application
 app.Run();
+
+internal partial class Program { }

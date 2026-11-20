@@ -1,0 +1,71 @@
+﻿using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.Modules.NearFix.Feedback;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
+
+internal static class BookingReviewEndpoint
+{
+    public static RouteHandlerBuilder MapNearFixBookingReview(this IEndpointRouteBuilder endpoints) =>
+        endpoints.MapPost("/api/nearfix/bookings/{bookingId:guid}/review", CreateAsync)
+            .RequireAuthorization(policy => policy
+                .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser());
+
+    private static async Task<IResult> CreateAsync(
+        Guid bookingId,
+        ReviewRequest request,
+        HttpContext httpContext,
+        [FromServices] JwtBookingActorResolver actorResolver,
+        [FromServices] BookingReviewService reviews,
+        [FromServices] AranDbContext dbContext)
+    {
+        if (await actorResolver.ResolveAsync(httpContext) is not { Role: BookingActorRole.Customer } customer)
+            return Results.NotFound();
+
+        var cancellationToken = httpContext.RequestAborted;
+        var booking = await dbContext.Bookings.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == bookingId, cancellationToken);
+        if (booking is null)
+            return Results.NotFound();
+
+        BookingReview review;
+        try
+        {
+            review = reviews.Create(booking, customer, request.Rating, request.Comment, []);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.NotFound();
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        {
+            return Results.BadRequest();
+        }
+
+        var storedReviews = dbContext.Set<BookingReview>();
+        if (await storedReviews.AnyAsync(row => row.BookingId == bookingId, cancellationToken))
+            return Results.Conflict();
+
+        storedReviews.Add(review);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException error) when (error.InnerException is SqlException sql &&
+            sql.Errors.Cast<SqlError>().Any(item => item.Number == 2601 &&
+                item.Message.Contains("'IX_BookingReview_BookingId'", StringComparison.Ordinal) &&
+                item.Message.Contains("'dbo.BookingReview'", StringComparison.Ordinal)))
+        {
+            return Results.Conflict();
+        }
+
+        return Results.Json(new { reviewId = review.Id }, statusCode: StatusCodes.Status201Created);
+    }
+
+    private sealed record ReviewRequest(int Rating, string? Comment);
+}

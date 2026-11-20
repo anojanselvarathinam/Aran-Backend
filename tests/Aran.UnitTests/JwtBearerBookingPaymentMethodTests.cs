@@ -1,0 +1,124 @@
+﻿using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.Modules.NearFix.Payments;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Xunit;
+
+namespace Aran.UnitTests;
+
+public sealed partial class JwtBearerValidationTests
+{
+    [Theory]
+    [InlineData("Cash")]
+    [InlineData("OnlineDemo")]
+    public async Task PaymentMethod_SavesSelectionWithoutAdvancingBooking(string method)
+    {
+        var booking = CreateBooking();
+        booking.Status = BookingStatus.WorkFinished;
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapPaymentMethod: true);
+
+        using var response = await PutPaymentMethodAsync(host, booking.Id, method, CreateToken());
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var saved = await ReadBookingAsync(host, booking.Id);
+        Assert.Equal(Enum.Parse<PaymentMethod>(method), saved.SelectedPaymentMethod);
+        Assert.Equal(BookingStatus.WorkFinished, saved.Status);
+        Assert.Null(saved.CashAcknowledgedAtUtc);
+        Assert.Null(saved.CompletedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("wrong-signature")]
+    public async Task PaymentMethod_RejectsMissingOrInvalidCredentials(string? invalidCase)
+    {
+        var booking = CreatePaymentFixture();
+        var lookup = PaymentCustomer(booking);
+        await using var host = await CreateTestHostAsync(lookup, booking, mapPaymentMethod: true);
+        using var response = await PutPaymentMethodAsync(host, booking.Id, "OnlineDemo",
+            invalidCase is null ? null : CreateToken(invalidCase));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+        Assert.Empty(lookup.Calls);
+        await AssertPaymentUnchangedAsync(host, booking);
+    }
+
+    [Fact]
+    public async Task PaymentMethod_ReturnsIdenticalEmptyNotFoundForMissingAndInaccessibleBookings()
+    {
+        var booking = CreatePaymentFixture();
+        var token = CreateToken(role: "Customer");
+        await using var customerHost = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapPaymentMethod: true);
+        using var missing = await PutPaymentMethodAsync(customerHost, Guid.NewGuid(), "OnlineDemo", token);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Empty(await missing.Content.ReadAsStringAsync());
+        await AssertPaymentUnchangedAsync(customerHost, booking);
+
+        BookingActor?[] denied =
+        [
+            null,
+            new(Guid.NewGuid(), BookingActorRole.Customer),
+            new(booking.ProviderId, BookingActorRole.Provider),
+            new(booking.CustomerId, BookingActorRole.Provider)
+        ];
+        foreach (var actor in denied)
+        {
+            await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapPaymentMethod: true);
+            using var response = await PutPaymentMethodAsync(host, booking.Id, "OnlineDemo", token);
+            Assert.Equal(missing.StatusCode, response.StatusCode);
+            Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
+            Assert.Empty(await response.Content.ReadAsStringAsync());
+            await AssertPaymentUnchangedAsync(host, booking);
+        }
+    }
+
+    [Theory]
+    [InlineData(BookingStatus.WorkFinished, "Card")]
+    [InlineData(BookingStatus.WorkFinished, null)]
+    [InlineData(BookingStatus.OnTheWay, "OnlineDemo")]
+    public async Task PaymentMethod_RejectsInvalidRequestsWithoutChangingSelection(string status, string? method)
+    {
+        var booking = CreatePaymentFixture();
+        booking.Status = status;
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapPaymentMethod: true);
+        using var response = await PutPaymentMethodAsync(host, booking.Id, method, CreateToken());
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertPaymentUnchangedAsync(host, booking);
+    }
+
+    private static Booking CreatePaymentFixture()
+    {
+        var booking = CreateBooking();
+        booking.Status = BookingStatus.WorkFinished;
+        booking.SelectedPaymentMethod = PaymentMethod.Cash;
+        return booking;
+    }
+
+    private static RecordingLookup PaymentCustomer(Booking booking) =>
+        new(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
+
+    private static async Task AssertPaymentUnchangedAsync(WebApplication host, Booking booking)
+    {
+        var saved = await ReadBookingAsync(host, booking.Id);
+        Assert.Equal((booking.Status, booking.SelectedPaymentMethod), (saved.Status, saved.SelectedPaymentMethod));
+    }
+
+    private static async Task<HttpResponseMessage> PutPaymentMethodAsync(
+        WebApplication host, Guid bookingId, string? method, string? token)
+    {
+        using var client = host.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/nearfix/bookings/{bookingId}/payment-method")
+        {
+            Content = JsonContent.Create(new { method, customerId = Guid.NewGuid() })
+        };
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await client.SendAsync(request);
+    }
+}
