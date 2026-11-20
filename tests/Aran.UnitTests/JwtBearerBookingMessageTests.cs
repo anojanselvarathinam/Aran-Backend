@@ -26,7 +26,7 @@ public sealed partial class JwtBearerValidationTests
             ? new BookingActor(booking.ProviderId, BookingActorRole.Provider)
             : new BookingActor(booking.CustomerId, BookingActorRole.Customer);
         var spoofedSender = asProvider ? booking.CustomerId : booking.ProviderId;
-        const string text = "A plain-text chat message.";
+        var text = new string('x', BookingChatService.MaxMessageLength);
         await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapBookingMessageSend: true);
 
         using var response = await PostMessageAsync(host, booking.Id, text, CreateToken(), spoofedSender);
