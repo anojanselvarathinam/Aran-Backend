@@ -215,6 +215,7 @@ public sealed partial class JwtBearerValidationTests
     [InlineData("?limit=2&cursor=")]
     [InlineData("?limit=2&cursor=malformed")]
     [InlineData("?limit=2&cursor=a&cursor=b")]
+    [InlineData("?limit=2&cursor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%21")]
     public async Task BookingMessageHistory_RejectsInvalidPagination(string query)
     {
         var booking = CreateBooking();
@@ -223,6 +224,7 @@ public sealed partial class JwtBearerValidationTests
 
         using var response = await SendAsync(host, CreateToken(), MessageHistoryPath(booking.Id) + query);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
     }
 
