@@ -209,7 +209,7 @@ public sealed partial class JwtBearerValidationTests
 
     private async Task<WebApplication> CreateTestHostAsync(
         IBookingActorLookup? lookup = null, Booking? booking = null, IBookingProviderProfileLookup? providerLookup = null,
-        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false)
+        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false, TimeProvider? bookingClock = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.WebHost.UseTestServer();
@@ -233,7 +233,7 @@ public sealed partial class JwtBearerValidationTests
         if (providerLookup is not null)
         {
             builder.Services.AddSingleton<IBookingProviderProfileLookup>(providerLookup);
-            builder.Services.AddScoped<BookingService>();
+            builder.Services.AddScoped(_ => new BookingService(bookingClock));
         }
 
         if (mapBookingMessageSend)

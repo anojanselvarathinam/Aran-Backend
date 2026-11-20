@@ -112,6 +112,37 @@ public sealed partial class JwtBearerValidationTests
         await AssertNoBookingsAsync(host);
     }
 
+    [Theory]
+    [InlineData("2030-01-01T15:29:00+05:30", HttpStatusCode.BadRequest)]
+    [InlineData("2030-01-01T15:31:00+05:30", HttpStatusCode.Created)]
+    public async Task BookingCreation_ComparesRequestedTimeAndCurrentTimeAsInstants(
+        string requestedAt, HttpStatusCode expectedStatus)
+    {
+        var now = new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        var actor = new BookingActor(Guid.NewGuid(), BookingActorRole.Customer);
+        await using var host = await CreateTestHostAsync(new RecordingLookup(actor),
+            providerLookup: CreateProfileLookup(), bookingClock: new FixedBookingClock(now));
+
+        using var response = await PostBookingAsync(host, CreateToken(), CreateBookingBody(requestedAt: requestedAt));
+
+        Assert.Equal(expectedStatus, response.StatusCode);
+        if (expectedStatus == HttpStatusCode.BadRequest)
+        {
+            await AssertNoBookingsAsync(host);
+            return;
+        }
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        var saved = await context.Bookings.AsNoTracking().SingleAsync();
+        Assert.Equal(now.AddMinutes(1), saved.RequestedAt.ToUniversalTime());
+    }
+
+    private sealed class FixedBookingClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private object CreateBookingBody(Guid? customerId = null, string? invalidCase = null, string? requestedAt = null) => new
     {
         customerId,
