@@ -52,6 +52,23 @@ public sealed class BookingSummaryDefaultStartupTests
     }
 
     [Fact]
+    public async Task NormalStartup_DoesNotRegisterBookingCreation()
+    {
+        await WithIsolatedStartupAsync(enableSummary: false, factory =>
+        {
+            var endpoints = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
+            Assert.DoesNotContain(endpoints, endpoint =>
+            {
+                var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
+                return string.Equals(endpoint.RoutePattern.RawText?.Trim('/'), "api/nearfix/bookings",
+                        StringComparison.OrdinalIgnoreCase)
+                    && (methods is null or { Count: 0 } || methods.Contains("POST", StringComparer.OrdinalIgnoreCase));
+            });
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
     public async Task NormalStartup_RejectsEnabledBookingSummaryWithoutJwtIssuer()
     {
         await WithIsolatedStartupAsync(enableSummary: true, factory =>
