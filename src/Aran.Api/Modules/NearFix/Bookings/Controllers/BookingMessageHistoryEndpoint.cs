@@ -1,7 +1,10 @@
-﻿using Aran.Api.Infrastructure.Persistence;
+﻿using System.Buffers.Binary;
+using System.Globalization;
+using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
@@ -30,12 +33,47 @@ internal static class BookingMessageHistoryEndpoint
         if (booking is null || !participant.IsParticipant(booking))
             return Results.NotFound();
 
-        var messages = await dbContext.Set<BookingChatMessage>().AsNoTracking()
-            .Where(message => message.BookingId == bookingId)
-            .OrderBy(message => message.CreatedAtUtc)
+        var parameters = httpContext.Request.Query;
+        int? limit = null;
+        if (parameters.TryGetValue("limit", out var limits))
+        {
+            if (limits.Count != 1 || !int.TryParse(limits[0], NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+                || size is < 1 or > 100)
+                return Results.BadRequest();
+
+            limit = size;
+        }
+
+        var query = dbContext.Set<BookingChatMessage>().AsNoTracking()
+            .Where(message => message.BookingId == bookingId);
+        if (parameters.TryGetValue("cursor", out var cursors))
+        {
+            if (limit is null || cursors.Count != 1
+                || !TryReadCursor(cursors[0], bookingId, out var createdAt, out var messageId))
+                return Results.BadRequest();
+
+            query = query.Where(message => message.CreatedAtUtc > createdAt
+                || (message.CreatedAtUtc == createdAt && message.Id.CompareTo(messageId) > 0));
+        }
+
+        var ordered = query.OrderBy(message => message.CreatedAtUtc)
             .ThenBy(message => message.Id)
-            .Select(message => new { message.Id, message.SenderId, message.Text, message.CreatedAtUtc })
+            .Select(message => new { message.Id, message.SenderId, message.Text, message.CreatedAtUtc });
+        var messages = await (limit is int pageSize ? ordered.Take(pageSize + 1) : ordered)
             .ToListAsync(cancellationToken);
+
+        if (limit is int requestedSize && messages.Count > requestedSize)
+        {
+            messages.RemoveAt(requestedSize);
+            var last = messages[^1];
+            var next = QueryHelpers.AddQueryString($"/api/nearfix/bookings/{bookingId:D}/messages",
+                new Dictionary<string, string?>
+                {
+                    ["limit"] = requestedSize.ToString(CultureInfo.InvariantCulture),
+                    ["cursor"] = WriteCursor(bookingId, last.CreatedAtUtc, last.Id)
+                });
+            httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
+        }
 
         return Results.Ok(messages.Select(message => new
         {
@@ -44,6 +82,48 @@ internal static class BookingMessageHistoryEndpoint
             message.Text,
             createdAtUtc = message.CreatedAtUtc.ToUniversalTime()
         }));
+    }
+
+    // The cursor encodes booking ID, UTC ticks, and message ID in a fixed-width payload.
+    private const int CursorLength = 40;
+
+    private static string WriteCursor(Guid bookingId, DateTimeOffset createdAt, Guid messageId)
+    {
+        Span<byte> payload = stackalloc byte[CursorLength];
+        bookingId.TryWriteBytes(payload[..16]);
+        BinaryPrimitives.WriteInt64BigEndian(payload[16..24], createdAt.UtcTicks);
+        messageId.TryWriteBytes(payload[24..]);
+        return WebEncoders.Base64UrlEncode(payload);
+    }
+
+    private static bool TryReadCursor(string? cursor, Guid bookingId, out DateTimeOffset createdAt, out Guid messageId)
+    {
+        createdAt = default;
+        messageId = default;
+        if (cursor is not { Length: 54 })
+            return false;
+
+        byte[] payload;
+        try
+        {
+            payload = WebEncoders.Base64UrlDecode(cursor);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        if (payload.Length != CursorLength || WebEncoders.Base64UrlEncode(payload) != cursor
+            || new Guid(payload.AsSpan(0, 16)) != bookingId)
+            return false;
+
+        var ticks = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(16, 8));
+        if (ticks < 0 || ticks > DateTimeOffset.MaxValue.Ticks)
+            return false;
+
+        createdAt = new DateTimeOffset(ticks, TimeSpan.Zero);
+        messageId = new Guid(payload.AsSpan(24));
+        return true;
     }
 
     // A stored sender ID can identify a role only when it matches exactly one participant.

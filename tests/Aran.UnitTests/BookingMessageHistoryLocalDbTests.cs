@@ -1,4 +1,5 @@
-﻿using System.Data.SqlTypes;
+﻿using System.Data.Common;
+using System.Data.SqlTypes;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -12,6 +13,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -24,11 +26,18 @@ public sealed class BookingMessageHistoryLocalDbTests
     private const string Audience = "nearfix-booking-history-localdb-test";
 
     [DisposableLocalDbFact]
-    public async Task Get_ReturnsOnlyAuthorizedBookingHistoryInSqlServerOrder()
+    public Task Get_ReturnsOnlyAuthorizedBookingHistoryInSqlServerOrder() => RunAsync(checkPagination: false);
+
+    [DisposableLocalDbFact]
+    public Task Get_PaginatesInSqlServerAcrossTiedTimestamps() => RunAsync(checkPagination: true);
+
+    private static async Task RunAsync(bool checkPagination)
     {
         await using var connection = BookingSummaryLocalDbTests.CreateDisposableConnection();
         await connection.OpenAsync();
-        var options = new DbContextOptionsBuilder<AranDbContext>().UseSqlServer(connection).Options;
+        var commands = new MessageQueryRecorder();
+        var options = new DbContextOptionsBuilder<AranDbContext>()
+            .UseSqlServer(connection).AddInterceptors(commands).Options;
         await BookingSummaryLocalDbTests.VerifyDisposableTargetAsync(connection, options);
 
         var issuer = $"https://nearfix-verification.invalid/{Guid.NewGuid():N}";
@@ -109,6 +118,9 @@ public sealed class BookingMessageHistoryLocalDbTests
                 Assert.Equal("[]", await empty.Content.ReadAsStringAsync());
             }
 
+            if (checkPagination)
+                await AssertSqlPaginationAsync(client, booking.Id, customerToken, commands);
+
             var invalidToken = CreateToken(issuer, "customer", new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32)));
             foreach (var token in new[] { null, invalidToken })
             {
@@ -136,6 +148,57 @@ public sealed class BookingMessageHistoryLocalDbTests
             Assert.False(await reader.Set<BookingChatMessage>().AnyAsync(row => bookingIds.Contains(row.BookingId)));
             Assert.False(await reader.Bookings.AnyAsync(row => bookingIds.Contains(row.Id)));
             Assert.False(await reader.Set<BookingActorMapping>().AnyAsync(row => row.Issuer == issuer));
+        }
+    }
+
+    private static async Task AssertSqlPaginationAsync(
+        HttpClient client, Guid bookingId, string token, MessageQueryRecorder commands)
+    {
+        var path = $"/api/nearfix/bookings/{bookingId:D}/messages";
+        var unpaged = await ReadPageAsync(path);
+        Assert.Null(unpaged.Next);
+        commands.Queries.Clear();
+
+        var first = await ReadPageAsync(path + "?limit=2");
+        Assert.Equal(2, first.Ids.Length);
+        Assert.NotNull(first.Next);
+        var last = await ReadPageAsync(first.Next);
+        Assert.Equal(2, last.Ids.Length);
+        Assert.Null(last.Next);
+        Assert.Equal(unpaged.Ids, first.Ids.Concat(last.Ids));
+
+        Assert.Equal(2, commands.Queries.Count);
+        Assert.All(commands.Queries, query =>
+        {
+            Assert.Contains("TOP(", query.Sql, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(3, query.ParameterValues);
+        });
+        Assert.Contains(" > ", commands.Queries[1].Sql);
+
+        async Task<(Guid[] Ids, string? Next)> ReadPageAsync(string uri)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var ids = json.RootElement.EnumerateArray().Select(item => item.GetProperty("messageId").GetGuid()).ToArray();
+            var link = response.Headers.TryGetValues("Link", out var links) ? Assert.Single(links) : null;
+            return (ids, link is null ? null : link[1..link.IndexOf('>')]);
+        }
+    }
+
+    private sealed class MessageQueryRecorder : DbCommandInterceptor
+    {
+        public List<(string Sql, object?[] ParameterValues)> Queries { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM [BookingChatMessage]", StringComparison.Ordinal))
+                Queries.Add((command.CommandText, command.Parameters.Cast<DbParameter>().Select(p => p.Value).ToArray()));
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 

@@ -90,6 +90,7 @@ public sealed partial class JwtBearerValidationTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.False(response.Headers.Contains("Link"));
         Assert.Collection(json.RootElement.EnumerateArray(),
             item => AssertHistoryItem(item, earliest, "provider"),
             item => AssertHistoryItem(item, firstTied, "customer"),
@@ -151,12 +152,78 @@ public sealed partial class JwtBearerValidationTests
         foreach (var deniedActor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(deniedActor), booking, mapBookingMessageHistory: true);
-            using var response = await SendAsync(host, token, MessageHistoryPath(booking.Id), conflictingHeaders: true);
+            using var response = await SendAsync(host, token, MessageHistoryPath(booking.Id) + "?limit=2&cursor=invalid", conflictingHeaders: true);
 
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
         }
+    }
+
+    [Fact]
+    public async Task BookingMessageHistory_PaginatesWithoutChangingTheArrayOrSkippingRows()
+    {
+        var booking = CreateBooking();
+        var otherBooking = CreateBooking();
+        otherBooking.CustomerId = booking.CustomerId;
+        var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
+        await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageHistory: true);
+        var time = DateTimeOffset.UnixEpoch;
+        var first = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.CustomerId, "First", time);
+        var second = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.ProviderId, "Second", time.AddSeconds(1));
+        var third = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.CustomerId, "Third", time.AddSeconds(2));
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            db.AddRange(otherBooking, third, first, second);
+            await db.SaveChangesAsync();
+        }
+
+        var token = CreateToken();
+        var path = MessageHistoryPath(booking.Id);
+        using var page = await SendAsync(host, token, path + "?limit=2");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        using var pageJson = JsonDocument.Parse(await page.Content.ReadAsStringAsync());
+        Assert.Collection(pageJson.RootElement.EnumerateArray(),
+            item => AssertHistoryItem(item, first, "customer"),
+            item => AssertHistoryItem(item, second, "provider"));
+        var link = Assert.Single(page.Headers.GetValues("Link"));
+        Assert.StartsWith("<" + path + "?limit=2&cursor=", link);
+        Assert.EndsWith(">; rel=" + (char)34 + "next" + (char)34, link);
+        var next = link[1..link.IndexOf('>')];
+        using var last = await SendAsync(host, token, next);
+        Assert.Equal(HttpStatusCode.OK, last.StatusCode);
+        using var lastJson = JsonDocument.Parse(await last.Content.ReadAsStringAsync());
+        AssertHistoryItem(Assert.Single(lastJson.RootElement.EnumerateArray()), third, "customer");
+        Assert.False(last.Headers.Contains("Link"));
+
+        using var exact = await SendAsync(host, token, path + "?limit=3");
+        Assert.Equal(HttpStatusCode.OK, exact.StatusCode);
+        Assert.False(exact.Headers.Contains("Link"));
+
+        using var wrongBooking = await SendAsync(host, token, next.Replace(path, MessageHistoryPath(otherBooking.Id)));
+        Assert.Equal(HttpStatusCode.BadRequest, wrongBooking.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("?limit=0")]
+    [InlineData("?limit=101")]
+    [InlineData("?limit=1.5")]
+    [InlineData("?limit=")]
+    [InlineData("?limit=1&limit=2")]
+    [InlineData("?cursor=malformed")]
+    [InlineData("?limit=2&cursor=")]
+    [InlineData("?limit=2&cursor=malformed")]
+    [InlineData("?limit=2&cursor=a&cursor=b")]
+    public async Task BookingMessageHistory_RejectsInvalidPagination(string query)
+    {
+        var booking = CreateBooking();
+        var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
+        await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageHistory: true);
+
+        using var response = await SendAsync(host, CreateToken(), MessageHistoryPath(booking.Id) + query);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("Link"));
     }
 
     private static string MessageHistoryPath(Guid id) => $"/api/nearfix/bookings/{id}/messages";
