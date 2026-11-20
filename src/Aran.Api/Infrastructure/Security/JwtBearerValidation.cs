@@ -8,6 +8,8 @@ namespace Aran.Api.Infrastructure.Security;
 
 internal sealed record ValidatedJwtIdentity(string Issuer, string Subject);
 
+internal sealed class NoStoreBearerChallenge { }
+
 internal static class JwtBearerValidation
 {
     /// <summary>
@@ -49,6 +51,13 @@ internal static class JwtBearerValidation
             };
             options.Events = new JwtBearerEvents
             {
+                OnChallenge = context =>
+                {
+                    if (context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<NoStoreBearerChallenge>() is not null)
+                        context.Response.Headers.CacheControl = "no-store";
+
+                    return Task.CompletedTask;
+                },
                 OnTokenValidated = context =>
                 {
                     var subjects = context.Principal?.Claims

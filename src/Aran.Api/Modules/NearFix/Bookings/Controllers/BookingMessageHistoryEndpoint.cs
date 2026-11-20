@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.Globalization;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
@@ -13,6 +14,7 @@ internal static class BookingMessageHistoryEndpoint
 {
     public static RouteHandlerBuilder MapNearFixBookingMessageHistory(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapGet("/api/nearfix/bookings/{bookingId:guid}/messages", ReadAsync)
+            .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser());

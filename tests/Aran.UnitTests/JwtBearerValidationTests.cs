@@ -156,6 +156,7 @@ public sealed partial class JwtBearerValidationTests
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+        Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         Assert.Empty(lookup.Calls);
     }
 

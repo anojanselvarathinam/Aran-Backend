@@ -127,6 +127,7 @@ public sealed class BookingSummaryDefaultStartupTests
 
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
                 Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+                Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
             }, builder =>
             {
                 builder.UseSetting(IssuerKey, "https://issuer.example.test/");
