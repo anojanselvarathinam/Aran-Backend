@@ -149,6 +149,31 @@ public sealed partial class JwtBearerValidationTests
         await AssertCompletionStateAsync(host, booking, null);
     }
 
+    [Fact]
+    public async Task Completion_DeniesAnotherCustomersBookingEvenWhenProviderIsShared()
+    {
+        var booking = NewCompletionFixture();
+        var otherBooking = NewCompletionFixture();
+        otherBooking.ProviderId = booking.ProviderId;
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapCompletion: true);
+
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            context.Bookings.Add(otherBooking);
+            await context.SaveChangesAsync();
+        }
+
+        var token = CreateToken();
+        using var denied = await PutCompletionAsync(host, otherBooking.Id, token);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        Assert.Empty(await denied.Content.ReadAsStringAsync());
+        await AssertCompletionStateAsync(host, otherBooking, otherBooking.CompletedAtUtc);
+
+        using var allowed = await PutCompletionAsync(host, booking.Id, token);
+        Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
+    }
+
     private static Booking NewCompletionFixture()
     {
         var booking = CreateBooking();
