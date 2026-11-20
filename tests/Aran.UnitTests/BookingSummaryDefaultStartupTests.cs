@@ -110,6 +110,14 @@ public sealed class BookingSummaryDefaultStartupTests
                     endpoint.RoutePattern.RawText == "/api/nearfix/bookings/{bookingId:guid}"
                     && endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Contains("GET") == true);
 
+                Assert.DoesNotContain(endpoints, endpoint =>
+                {
+                    var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
+                    return string.Equals(endpoint.RoutePattern.RawText?.Trim('/'), "api/nearfix/bookings",
+                            StringComparison.OrdinalIgnoreCase)
+                        && (methods is null or { Count: 0 } || methods.Contains("POST", StringComparer.OrdinalIgnoreCase));
+                });
+
                 using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
                 {
                     BaseAddress = new Uri("https://localhost"),
