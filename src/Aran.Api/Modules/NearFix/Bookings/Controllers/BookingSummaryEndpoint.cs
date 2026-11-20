@@ -22,12 +22,18 @@ internal static class BookingSummaryEndpoint
     {
         var actor = await actorResolver.ResolveAsync(httpContext);
         if (actor is not { } participant)
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
             return Results.NotFound();
+        }
 
         var booking = await dbContext.Bookings.AsNoTracking()
             .SingleOrDefaultAsync(booking => booking.Id == bookingId, httpContext.RequestAborted);
         if (booking is null || !participant.IsParticipant(booking))
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
             return Results.NotFound();
+        }
 
         var summary = BookingProgressService.Read(booking, participant);
         httpContext.Response.Headers.CacheControl = "no-store";

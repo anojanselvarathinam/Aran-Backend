@@ -25,13 +25,19 @@ internal static class BookingMessageHistoryEndpoint
     {
         var actor = await actorResolver.ResolveAsync(httpContext);
         if (actor is not { } participant)
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
             return Results.NotFound();
+        }
 
         var cancellationToken = httpContext.RequestAborted;
         var booking = await dbContext.Bookings.AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == bookingId, cancellationToken);
         if (booking is null || !participant.IsParticipant(booking))
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
             return Results.NotFound();
+        }
 
         var parameters = httpContext.Request.Query;
         int? limit = null;

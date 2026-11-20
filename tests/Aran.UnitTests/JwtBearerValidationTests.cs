@@ -171,6 +171,8 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
+        Assert.Equal("no-store", Assert.Single(missing.Headers.GetValues("Cache-Control")));
+        Assert.False(missing.Headers.Contains("Link"));
 
         BookingActor?[] denied =
         [
@@ -188,6 +190,8 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
+            Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
+            Assert.False(response.Headers.Contains("Link"));
         }
     }
 
