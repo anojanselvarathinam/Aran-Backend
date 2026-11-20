@@ -89,6 +89,32 @@ public sealed partial class JwtBearerValidationTests
         }
     }
 
+    [Fact]
+    public async Task Review_DeniesAnotherCustomersBookingEvenWhenProviderIsShared()
+    {
+        var booking = CompletedReviewFixture();
+        var otherBooking = CompletedReviewFixture();
+        otherBooking.ProviderId = booking.ProviderId;
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapReview: true);
+
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            context.Bookings.Add(otherBooking);
+            await context.SaveChangesAsync();
+        }
+
+        var token = CreateToken();
+        using var denied = await PostReviewAsync(host, otherBooking.Id, token, 5, "Good service");
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        Assert.Empty(await denied.Content.ReadAsStringAsync());
+        Assert.DoesNotContain(await ReadReviewsAsync(host), review => review.BookingId == otherBooking.Id);
+
+        using var allowed = await PostReviewAsync(host, booking.Id, token, 5, "Good service");
+        Assert.Equal(HttpStatusCode.Created, allowed.StatusCode);
+        Assert.Equal(booking.Id, Assert.Single(await ReadReviewsAsync(host)).BookingId);
+    }
+
     private static Booking CompletedReviewFixture()
     {
         var booking = CreateBooking();
