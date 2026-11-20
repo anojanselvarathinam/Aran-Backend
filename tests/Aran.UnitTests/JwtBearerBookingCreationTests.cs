@@ -101,6 +101,7 @@ public sealed partial class JwtBearerValidationTests
     [InlineData("wrong-category")]
     [InlineData("past-time")]
     [InlineData("offset-free-time")]
+    [InlineData("out-of-range-offset")]
     public async Task BookingCreation_RejectsInvalidOrIneligibleRequestsWithoutSaving(string invalidCase)
     {
         var actor = new BookingActor(Guid.NewGuid(), BookingActorRole.Customer);
@@ -155,9 +156,12 @@ public sealed partial class JwtBearerValidationTests
             _ => BookingServiceName
         },
         serviceAreaKey = invalidCase == "uncovered-area" ? "uncovered-area" : BookingArea,
-        requestedAt = invalidCase == "offset-free-time"
-            ? "2099-01-01T10:00:00"
-            : (object?)requestedAt ?? DateTimeOffset.UtcNow.AddDays(invalidCase == "past-time" ? -1 : 1)
+        requestedAt = invalidCase switch
+        {
+            "offset-free-time" => "2099-01-01T10:00:00",
+            "out-of-range-offset" => "2099-01-01T10:00:00+14:01",
+            _ => (object?)requestedAt ?? DateTimeOffset.UtcNow.AddDays(invalidCase == "past-time" ? -1 : 1)
+        }
     };
 
     private RecordingProviderLookup CreateProfileLookup() =>
