@@ -231,6 +231,7 @@ public sealed partial class JwtBearerValidationTests
 
         using var response = await SendAsync(host, CreateToken(), MessageHistoryPath(booking.Id) + query);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         Assert.Empty(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
     }

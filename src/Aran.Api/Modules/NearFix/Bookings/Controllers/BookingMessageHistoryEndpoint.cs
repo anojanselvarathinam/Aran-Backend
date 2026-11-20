@@ -45,7 +45,10 @@ internal static class BookingMessageHistoryEndpoint
         {
             if (limits.Count != 1 || !int.TryParse(limits[0], NumberStyles.None, CultureInfo.InvariantCulture, out var size)
                 || size is < 1 or > 100)
+            {
+                httpContext.Response.Headers.CacheControl = "no-store";
                 return Results.BadRequest();
+            }
 
             limit = size;
         }
@@ -56,7 +59,10 @@ internal static class BookingMessageHistoryEndpoint
         {
             if (limit is null || cursors.Count != 1
                 || !TryReadCursor(cursors[0], bookingId, out var createdAt, out var messageId))
+            {
+                httpContext.Response.Headers.CacheControl = "no-store";
                 return Results.BadRequest();
+            }
 
             query = query.Where(message => message.CreatedAtUtc > createdAt
                 || (message.CreatedAtUtc == createdAt && message.Id.CompareTo(messageId) > 0));
