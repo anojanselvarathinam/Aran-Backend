@@ -52,6 +52,20 @@ public sealed class BookingSummaryDefaultStartupTests
     }
 
     [Fact]
+    public async Task NormalStartup_RegistersAnonymousServiceCategoriesGetByDefault()
+    {
+        await WithIsolatedStartupAsync(enableSummary: false, factory =>
+        {
+            var endpoints = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
+            var categories = Assert.Single(endpoints, endpoint =>
+                endpoint.RoutePattern.RawText == "/api/nearfix/service-categories"
+                && endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Contains("GET") == true);
+            Assert.NotNull(categories.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>());
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
     public async Task NormalStartup_DoesNotRegisterBookingCreation()
     {
         await WithIsolatedStartupAsync(enableSummary: false, factory =>
