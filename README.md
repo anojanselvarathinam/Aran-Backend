@@ -35,9 +35,18 @@ valid when there are no active categories.
 Press Ctrl+C in the API terminal to stop it. The `finally` block clears the
 temporary override or restores its previous value.
 
-Booking creation remains test-only while the team decides how to identify
-provider offerings, represent explicit service-area coverage, and assign
-ownership of the service catalog and coverage data.
+### NearFix route availability
+
+- **Available by default** - `GET /api/nearfix/service-categories` allows
+  anonymous requests.
+- **Feature-flagged** - `GET /api/nearfix/bookings/{bookingId}` (Booking Summary)
+  is off by default. Normal startup registers it when
+  `NearFix:BookingSummary:Enabled` is `true` and JWT validation is configured.
+  Requests require authentication.
+- **Test-host only** - `POST /api/nearfix/bookings` (booking creation) and the
+  other booking workflow routes are registered by test hosts. Booking creation
+  remains test-only pending decisions on provider offerings, explicit service-area
+  coverage, and ownership of that data.
 
 ### Verify Booking Summary locally
 
