@@ -19,17 +19,23 @@ public sealed partial class JwtBearerValidationTests
     {
         var booking = CreateBooking();
         booking.Status = BookingStatus.WorkFinished;
+        booking.WorkConfirmedAtUtc = DateTimeOffset.UnixEpoch.AddDays(1);
         await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapPaymentMethod: true);
 
-        using var response = await PutPaymentMethodAsync(host, booking.Id, method, CreateToken());
+        var token = CreateToken();
+        using var response = await PutPaymentMethodAsync(host, booking.Id, method, token);
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         var saved = await ReadBookingAsync(host, booking.Id);
         Assert.Equal(Enum.Parse<PaymentMethod>(method), saved.SelectedPaymentMethod);
         Assert.Equal(BookingStatus.WorkFinished, saved.Status);
-        Assert.Null(saved.WorkConfirmedAtUtc);
+        Assert.Equal(booking.WorkConfirmedAtUtc, saved.WorkConfirmedAtUtc);
         Assert.Null(saved.CashAcknowledgedAtUtc);
         Assert.Null(saved.CompletedAtUtc);
+
+        using var repeated = await PutPaymentMethodAsync(host, booking.Id, method, token);
+        Assert.Equal(HttpStatusCode.NoContent, repeated.StatusCode);
+        await AssertPaymentUnchangedAsync(host, saved);
     }
 
     [Theory]
