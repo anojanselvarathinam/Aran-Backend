@@ -59,13 +59,10 @@ public sealed partial class JwtBearerValidationTests
 
         using var firstPage = await SendAsync(ownerHost, token, path + "?limit=1");
         await AssertHistoryResponseAsync(firstPage, [first]);
-        var link = Assert.Single(firstPage.Headers.GetValues("Link"));
-        Assert.Equal($"<{path}?limit=1&cursor={first.Id:D}>; rel=\"next\"", link);
-        var nextPath = link[1..link.IndexOf('>')];
+        var nextPath = ReadHistoryNextLink(firstPage);
         using var secondPage = await SendAsync(ownerHost, token, nextPath);
         await AssertHistoryResponseAsync(secondPage, [second]);
-        var secondLink = Assert.Single(secondPage.Headers.GetValues("Link"));
-        using var finalPage = await SendAsync(ownerHost, token, secondLink[1..secondLink.IndexOf('>')]);
+        using var finalPage = await SendAsync(ownerHost, token, ReadHistoryNextLink(secondPage));
         await AssertHistoryResponseAsync(finalPage, [oldest]);
         Assert.False(finalPage.Headers.Contains("Link"));
 
@@ -147,6 +144,14 @@ public sealed partial class JwtBearerValidationTests
         Assert.True(response.Headers.CacheControl?.NoStore);
         Assert.Empty(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
+    }
+
+    private static string ReadHistoryNextLink(HttpResponseMessage response)
+    {
+        var link = Assert.Single(response.Headers.GetValues("Link"));
+        Assert.StartsWith("</api/nearfix/", link);
+        Assert.EndsWith(">; rel=\"next\"", link);
+        return link[1..link.IndexOf('>')];
     }
 
     private Task<WebApplication> CreateHistoryTestHostAsync(BookingActor? actor, bool forProvider) =>

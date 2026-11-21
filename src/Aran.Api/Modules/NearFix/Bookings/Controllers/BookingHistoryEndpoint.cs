@@ -1,9 +1,11 @@
 ﻿using System.Globalization;
+using System.Security.Cryptography;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -16,6 +18,8 @@ internal static class BookingHistoryEndpoint
     private const string ProviderPath = "/api/nearfix/provider/bookings";
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
+    private static readonly string[] TimestampFormats =
+        ["yyyy-MM-dd'T'HH:mmK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"];
 
     public static RouteHandlerBuilder MapNearFixCustomerBookingHistory(this IEndpointRouteBuilder endpoints) =>
         MapHistory(endpoints, CustomerPath, BookingActorRole.Customer);
@@ -26,8 +30,9 @@ internal static class BookingHistoryEndpoint
     private static RouteHandlerBuilder MapHistory(
         IEndpointRouteBuilder endpoints, string path, BookingActorRole role) =>
         endpoints.MapGet(path, (HttpContext httpContext,
-            [FromServices] JwtBookingActorResolver actorResolver, [FromServices] AranDbContext dbContext) =>
-            ReadAsync(path, role, httpContext, actorResolver, dbContext))
+            [FromServices] JwtBookingActorResolver actorResolver, [FromServices] AranDbContext dbContext,
+            [FromServices] IDataProtectionProvider dataProtection) =>
+            ReadAsync(path, role, httpContext, actorResolver, dbContext, dataProtection))
             .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
@@ -38,7 +43,8 @@ internal static class BookingHistoryEndpoint
         BookingActorRole role,
         HttpContext httpContext,
         JwtBookingActorResolver actorResolver,
-        AranDbContext dbContext)
+        AranDbContext dbContext,
+        IDataProtectionProvider dataProtection)
     {
         httpContext.Response.Headers.CacheControl = "no-store";
         var resolved = await actorResolver.ResolveAsync(httpContext);
@@ -62,6 +68,10 @@ internal static class BookingHistoryEndpoint
             status = statuses[0];
         }
 
+        if (!TryReadBound(parameters, "fromUtc", out var fromUtc) ||
+            !TryReadBound(parameters, "toUtc", out var toUtc) || fromUtc > toUtc)
+            return Results.BadRequest();
+
         var cancellationToken = httpContext.RequestAborted;
         var bookingsQuery = dbContext.Bookings.AsNoTracking();
         var query = role == BookingActorRole.Customer
@@ -71,10 +81,18 @@ internal static class BookingHistoryEndpoint
         if (status is not null)
             query = query.Where(booking => booking.Status == status);
 
-        // Resolve the anchor within the same actor and status scope as the page.
+        if (fromUtc is { } from)
+            query = query.Where(booking => booking.CreatedAtUtc >= from);
+        if (toUtc is { } to)
+            query = query.Where(booking => booking.CreatedAtUtc <= to);
+
+        var cursorProtector = dataProtection.CreateProtector("NearFix.BookingHistory.Cursor.v1",
+            role.ToString(), actor.Id.ToString("D"), status ?? "none", FormatBound(fromUtc) ?? "none", FormatBound(toUtc) ?? "none");
+
+        // Verify the cursor scope, then resolve its anchor within the filtered query.
         if (parameters.TryGetValue("cursor", out var cursors))
         {
-            if (cursors.Count != 1 || !Guid.TryParseExact(cursors[0], "D", out var cursorId) || cursorId == Guid.Empty)
+            if (cursors.Count != 1 || !TryReadCursor(cursorProtector, cursors[0], out var cursorId))
                 return Results.BadRequest();
 
             var anchor = await query.Where(booking => booking.Id == cursorId)
@@ -97,15 +115,54 @@ internal static class BookingHistoryEndpoint
             var nextParameters = new Dictionary<string, string?>
             {
                 ["limit"] = pageSize.ToString(CultureInfo.InvariantCulture),
-                ["cursor"] = bookings[^1].Id.ToString("D")
+                ["cursor"] = cursorProtector.Protect(bookings[^1].Id.ToString("D"))
             };
             if (status is not null)
                 nextParameters["status"] = status;
+            if (fromUtc.HasValue)
+                nextParameters["fromUtc"] = FormatBound(fromUtc);
+            if (toUtc.HasValue)
+                nextParameters["toUtc"] = FormatBound(toUtc);
 
             var next = QueryHelpers.AddQueryString(path, nextParameters);
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
 
         return Results.Ok(bookings.Select(booking => BookingProgressService.Read(booking, actor)).ToArray());
+    }
+
+    private static bool TryReadBound(IQueryCollection query, string key, out DateTimeOffset? bound)
+    {
+        bound = null;
+        if (!query.TryGetValue(key, out var values))
+            return true;
+
+        if (values.Count != 1 || values[0] is not { } value ||
+            !(value.EndsWith('Z') || (value.Length >= 6 && value[^6] is '+' or '-' && value[^3] == ':')) ||
+            !DateTimeOffset.TryParseExact(value, TimestampFormats, CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var timestamp))
+            return false;
+
+        bound = timestamp.ToUniversalTime();
+        return true;
+    }
+
+    private static string? FormatBound(DateTimeOffset? timestamp) =>
+        timestamp?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+
+    private static bool TryReadCursor(IDataProtector protector, string? cursor, out Guid id)
+    {
+        id = default;
+        if (string.IsNullOrEmpty(cursor) || cursor.Length > 512)
+            return false;
+
+        try
+        {
+            return Guid.TryParseExact(protector.Unprotect(cursor), "D", out id) && id != Guid.Empty;
+        }
+        catch (Exception error) when (error is CryptographicException or FormatException)
+        {
+            return false;
+        }
     }
 }

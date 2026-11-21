@@ -130,6 +130,7 @@ public sealed class BookingHistoryLocalDbTests
         await AssertPageAsync(other, [otherBooking]);
 
         var nextPath = path + "?limit=1";
+        string? firstNextPath = null;
         for (var index = 0; index < expected.Length; index++)
         {
             using var page = await GetAsync(client, nextPath, token);
@@ -140,13 +141,16 @@ public sealed class BookingHistoryLocalDbTests
                 break;
             }
 
-            nextPath = $"{path}?limit=1&cursor={expected[index].Id:D}";
-            Assert.Equal($"<{nextPath}>; rel=\"next\"", Assert.Single(page.Headers.GetValues("Link")));
+            var link = Assert.Single(page.Headers.GetValues("Link"));
+            Assert.StartsWith($"<{path}?limit=1&cursor=", link);
+            Assert.EndsWith(">; rel=\"next\"", link);
+            nextPath = link[1..link.IndexOf('>')];
+            firstNextPath ??= nextPath;
         }
 
-        foreach (var cursorId in new[] { expected[0].Id, Guid.NewGuid() })
+        foreach (var cursorPath in new[] { Assert.IsType<string>(firstNextPath), $"{path}?limit=1&cursor={Guid.NewGuid():D}" })
         {
-            using var rejected = await GetAsync(client, $"{path}?limit=1&cursor={cursorId:D}", otherToken);
+            using var rejected = await GetAsync(client, cursorPath, otherToken);
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
             Assert.True(rejected.Headers.CacheControl?.NoStore);
             Assert.Empty(await rejected.Content.ReadAsStringAsync());

@@ -32,8 +32,8 @@ public sealed partial class JwtBearerValidationTests
 
         using var page = await SendAsync(host, token, path + "?limit=1&status=work_finished");
         await AssertHistoryResponseAsync(page, [first]);
-        var next = $"{path}?limit=1&cursor={first.Id:D}&status=work_finished";
-        Assert.Equal($"<{next}>; rel=\"next\"", Assert.Single(page.Headers.GetValues("Link")));
+        var next = ReadHistoryNextLink(page);
+        Assert.Contains("&status=work_finished", next);
 
         using var last = await SendAsync(host, token, next);
         await AssertHistoryResponseAsync(last, [second]);
