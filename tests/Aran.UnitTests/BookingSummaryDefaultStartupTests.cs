@@ -2,6 +2,7 @@ using System.Collections;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
@@ -95,8 +96,10 @@ public sealed class BookingSummaryDefaultStartupTests
         });
     }
 
-    [Fact]
-    public async Task NormalStartup_RegistersProtectedBookingSummaryWithValidJwtConfiguration()
+    [Theory]
+    [InlineData("Testing")]
+    [InlineData("Development")]
+    public async Task NormalStartup_RegistersProtectedBookingSummaryWithValidJwtConfiguration(string environment)
     {
         using var rsa = RSA.Create(2048);
         var pemPath = Path.GetTempFileName();
@@ -128,8 +131,21 @@ public sealed class BookingSummaryDefaultStartupTests
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
                 Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
                 Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
+
+                using var openApi = await client.GetAsync("/openapi/v1.json");
+                if (environment == "Development")
+                {
+                    Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
+                    using var json = JsonDocument.Parse(await openApi.Content.ReadAsStringAsync());
+                    AssertDevelopmentOpenApi(json.RootElement, summaryEnabled: true);
+                }
+                else
+                {
+                    Assert.Equal(HttpStatusCode.NotFound, openApi.StatusCode);
+                }
             }, builder =>
             {
+                builder.UseEnvironment(environment);
                 builder.UseSetting(IssuerKey, "https://issuer.example.test/");
                 builder.UseSetting("Authentication:Jwt:Audience", "booking-summary-test");
                 builder.UseSetting("Authentication:Jwt:SigningKeySource", "RsaPublicKeyPemFile");
@@ -249,6 +265,48 @@ public sealed class BookingSummaryDefaultStartupTests
         }
     }
 
+
+    [Fact]
+    public async Task DevelopmentOpenApi_LeavesBookingSummaryAbsentByDefault()
+    {
+        await WithIsolatedStartupAsync(enableSummary: false, async factory =>
+        {
+            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost"),
+                AllowAutoRedirect = false
+            });
+            using var response = await client.GetAsync("/openapi/v1.json");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            AssertDevelopmentOpenApi(json.RootElement, summaryEnabled: false);
+        }, builder => builder.UseEnvironment("Development"));
+    }
+
+    private static void AssertDevelopmentOpenApi(JsonElement document, bool summaryEnabled)
+    {
+        var bearer = document.GetProperty("components").GetProperty("securitySchemes").GetProperty("Bearer");
+        Assert.Equal("http", bearer.GetProperty("type").GetString());
+        Assert.Equal("bearer", bearer.GetProperty("scheme").GetString());
+        Assert.Equal("JWT", bearer.GetProperty("bearerFormat").GetString());
+        Assert.False(document.TryGetProperty("security", out _));
+
+        var paths = document.GetProperty("paths");
+        var categories = paths.GetProperty("/api/nearfix/service-categories").GetProperty("get");
+        Assert.False(categories.TryGetProperty("security", out _));
+        Assert.Equal(summaryEnabled, paths.TryGetProperty("/api/nearfix/bookings/{bookingId}", out var summary));
+        if (summaryEnabled)
+        {
+            var requirement = Assert.Single(summary.GetProperty("get").GetProperty("security").EnumerateArray());
+            var scheme = Assert.Single(requirement.EnumerateObject());
+            Assert.Equal("Bearer", scheme.Name);
+            Assert.Empty(scheme.Value.EnumerateArray());
+        }
+
+        Assert.DoesNotContain(paths.EnumerateObject(), path =>
+            path.Name.StartsWith("/api/nearfix/bookings", StringComparison.Ordinal)
+            && path.Name != "/api/nearfix/bookings/{bookingId}");
+    }
 
     private static async Task WithIsolatedStartupAsync(
         bool enableSummary, Func<WebApplicationFactory<Program>, Task> test, Action<IWebHostBuilder>? configure = null)
