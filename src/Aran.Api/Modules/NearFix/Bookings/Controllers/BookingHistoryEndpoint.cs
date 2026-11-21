@@ -9,26 +9,39 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
 
-internal static class CustomerBookingHistoryEndpoint
+internal static class BookingHistoryEndpoint
 {
-    private const string Path = "/api/nearfix/bookings";
+    private const string CustomerPath = "/api/nearfix/bookings";
+    private const string ProviderPath = "/api/nearfix/provider/bookings";
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
 
     public static RouteHandlerBuilder MapNearFixCustomerBookingHistory(this IEndpointRouteBuilder endpoints) =>
-        endpoints.MapGet(Path, ReadAsync)
+        MapHistory(endpoints, CustomerPath, BookingActorRole.Customer);
+
+    public static RouteHandlerBuilder MapNearFixProviderBookingHistory(this IEndpointRouteBuilder endpoints) =>
+        MapHistory(endpoints, ProviderPath, BookingActorRole.Provider);
+
+    private static RouteHandlerBuilder MapHistory(
+        IEndpointRouteBuilder endpoints, string path, BookingActorRole role) =>
+        endpoints.MapGet(path, (HttpContext httpContext,
+            [FromServices] JwtBookingActorResolver actorResolver, [FromServices] AranDbContext dbContext) =>
+            ReadAsync(path, role, httpContext, actorResolver, dbContext))
             .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser());
 
     private static async Task<IResult> ReadAsync(
+        string path,
+        BookingActorRole role,
         HttpContext httpContext,
-        [FromServices] JwtBookingActorResolver actorResolver,
-        [FromServices] AranDbContext dbContext)
+        JwtBookingActorResolver actorResolver,
+        AranDbContext dbContext)
     {
         httpContext.Response.Headers.CacheControl = "no-store";
-        if (await actorResolver.ResolveAsync(httpContext) is not { Role: BookingActorRole.Customer } customer)
+        var resolved = await actorResolver.ResolveAsync(httpContext);
+        if (resolved is not { } actor || actor.Role != role)
             return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         var parameters = httpContext.Request.Query;
@@ -39,9 +52,12 @@ internal static class CustomerBookingHistoryEndpoint
             return Results.BadRequest();
 
         var cancellationToken = httpContext.RequestAborted;
-        var query = dbContext.Bookings.AsNoTracking().Where(booking => booking.CustomerId == customer.Id);
+        var bookingsQuery = dbContext.Bookings.AsNoTracking();
+        var query = role == BookingActorRole.Customer
+            ? bookingsQuery.Where(booking => booking.CustomerId == actor.Id)
+            : bookingsQuery.Where(booking => booking.ProviderId == actor.Id);
 
-        // Resolve the page anchor within the same customer scope as the history query.
+        // Resolve the page anchor within the same actor scope as the history query.
         if (parameters.TryGetValue("cursor", out var cursors))
         {
             if (cursors.Count != 1 || !Guid.TryParseExact(cursors[0], "D", out var cursorId) || cursorId == Guid.Empty)
@@ -64,7 +80,7 @@ internal static class CustomerBookingHistoryEndpoint
         if (bookings.Count > pageSize)
         {
             bookings.RemoveAt(pageSize);
-            var next = QueryHelpers.AddQueryString(Path, new Dictionary<string, string?>
+            var next = QueryHelpers.AddQueryString(path, new Dictionary<string, string?>
             {
                 ["limit"] = pageSize.ToString(CultureInfo.InvariantCulture),
                 ["cursor"] = bookings[^1].Id.ToString("D")
@@ -72,6 +88,6 @@ internal static class CustomerBookingHistoryEndpoint
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
 
-        return Results.Ok(bookings.Select(booking => BookingProgressService.Read(booking, customer)).ToArray());
+        return Results.Ok(bookings.Select(booking => BookingProgressService.Read(booking, actor)).ToArray());
     }
 }

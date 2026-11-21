@@ -13,10 +13,14 @@ namespace Aran.UnitTests;
 public sealed partial class JwtBearerValidationTests
 {
     private const string CustomerHistoryPath = "/api/nearfix/bookings";
+    private const string ProviderHistoryPath = "/api/nearfix/provider/bookings";
 
-    [Fact]
-    public async Task CustomerBookingHistory_ScopesBothCustomersAndPagesInSummaryOrderWithoutWriting()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingHistory_ScopesBothParticipantsAndPagesInSummaryOrderWithoutWriting(bool forProvider)
     {
+        var path = forProvider ? ProviderHistoryPath : CustomerHistoryPath;
         var first = CreateBooking();
         first.Id = Guid.Parse("10000000-0000-0000-0000-000000000001");
         first.Status = BookingStatus.WorkFinished;
@@ -29,24 +33,34 @@ public sealed partial class JwtBearerValidationTests
         oldest.CustomerId = first.CustomerId;
         oldest.RequestedAt = first.RequestedAt.AddDays(-1);
         var unrelated = CreateBooking();
-        unrelated.ProviderId = first.ProviderId;
+        if (forProvider)
+        {
+            second.ProviderId = first.ProviderId;
+            oldest.ProviderId = first.ProviderId;
+            unrelated.CustomerId = first.CustomerId;
+        }
+        else
+        {
+            unrelated.ProviderId = first.ProviderId;
+        }
         unrelated.RequestedAt = first.RequestedAt.AddDays(1);
         Booking[] bookings = [unrelated, oldest, second, first];
 
-        await using var ownerHost = await CreateTestHostAsync(PaymentCustomer(first), mapBookingHistory: true);
-        await using var otherHost = await CreateTestHostAsync(PaymentCustomer(unrelated), mapBookingHistory: true);
+        await using var ownerHost = await CreateHistoryTestHostAsync(HistoryActor(first, forProvider), forProvider);
+        await using var otherHost = await CreateHistoryTestHostAsync(HistoryActor(unrelated, forProvider), forProvider);
         await SeedHistoryBookingsAsync(ownerHost, bookings);
         await SeedHistoryBookingsAsync(otherHost, bookings);
         var token = CreateToken();
 
-        using var full = await SendAsync(ownerHost, token, CustomerHistoryPath + $"?customerId={unrelated.CustomerId}");
+        var identityQuery = forProvider ? $"providerId={unrelated.ProviderId}" : $"customerId={unrelated.CustomerId}";
+        using var full = await SendAsync(ownerHost, token, $"{path}?{identityQuery}");
         await AssertHistoryResponseAsync(full, [first, second, oldest]);
         Assert.False(full.Headers.Contains("Link"));
 
-        using var firstPage = await SendAsync(ownerHost, token, CustomerHistoryPath + "?limit=1");
+        using var firstPage = await SendAsync(ownerHost, token, path + "?limit=1");
         await AssertHistoryResponseAsync(firstPage, [first]);
         var link = Assert.Single(firstPage.Headers.GetValues("Link"));
-        Assert.Equal($"<{CustomerHistoryPath}?limit=1&cursor={first.Id:D}>; rel=\"next\"", link);
+        Assert.Equal($"<{path}?limit=1&cursor={first.Id:D}>; rel=\"next\"", link);
         var nextPath = link[1..link.IndexOf('>')];
         using var secondPage = await SendAsync(ownerHost, token, nextPath);
         await AssertHistoryResponseAsync(secondPage, [second]);
@@ -55,7 +69,7 @@ public sealed partial class JwtBearerValidationTests
         await AssertHistoryResponseAsync(finalPage, [oldest]);
         Assert.False(finalPage.Headers.Contains("Link"));
 
-        using var otherHistory = await SendAsync(otherHost, token, CustomerHistoryPath);
+        using var otherHistory = await SendAsync(otherHost, token, path);
         await AssertHistoryResponseAsync(otherHistory, [unrelated]);
         using var foreignCursor = await SendAsync(otherHost, token, nextPath);
         Assert.Equal(HttpStatusCode.BadRequest, foreignCursor.StatusCode);
@@ -75,36 +89,45 @@ public sealed partial class JwtBearerValidationTests
     }
 
     [Theory]
-    [InlineData("missing", HttpStatusCode.Unauthorized)]
-    [InlineData("invalid", HttpStatusCode.Unauthorized)]
-    [InlineData("provider", HttpStatusCode.Forbidden)]
-    [InlineData("unmapped", HttpStatusCode.Forbidden)]
-    public async Task CustomerBookingHistory_RequiresMappedCustomer(string scenario, HttpStatusCode expected)
+    [InlineData(false, "missing", HttpStatusCode.Unauthorized)]
+    [InlineData(false, "invalid", HttpStatusCode.Unauthorized)]
+    [InlineData(false, "wrong-role", HttpStatusCode.Forbidden)]
+    [InlineData(false, "unmapped", HttpStatusCode.Forbidden)]
+    [InlineData(true, "missing", HttpStatusCode.Unauthorized)]
+    [InlineData(true, "invalid", HttpStatusCode.Unauthorized)]
+    [InlineData(true, "wrong-role", HttpStatusCode.Forbidden)]
+    [InlineData(true, "unmapped", HttpStatusCode.Forbidden)]
+    public async Task BookingHistory_RequiresMappedActorInRouteRole(bool forProvider, string scenario, HttpStatusCode expected)
     {
+        var requiredRole = forProvider ? BookingActorRole.Provider : BookingActorRole.Customer;
         BookingActor? actor = scenario switch
         {
-            "provider" => new(Guid.NewGuid(), BookingActorRole.Provider),
+            "wrong-role" => new(Guid.NewGuid(), forProvider ? BookingActorRole.Customer : BookingActorRole.Provider),
             "unmapped" => null,
-            _ => new(Guid.NewGuid(), BookingActorRole.Customer)
+            _ => new(Guid.NewGuid(), requiredRole)
         };
-        await using var host = await CreateTestHostAsync(new RecordingLookup(actor), mapBookingHistory: true);
-        var token = scenario == "missing" ? null : CreateToken(scenario == "invalid" ? "wrong-signature" : null, role: "Customer");
+        await using var host = await CreateHistoryTestHostAsync(actor, forProvider);
+        var token = scenario == "missing" ? null : CreateToken(
+            scenario == "invalid" ? "wrong-signature" : null, role: requiredRole.ToString());
 
-        using var response = await SendAsync(host, token, CustomerHistoryPath);
+        using var response = await SendAsync(host, token, forProvider ? ProviderHistoryPath : CustomerHistoryPath);
         Assert.Equal(expected, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         if (expected == HttpStatusCode.Unauthorized)
             Assert.Contains(response.Headers.WwwAuthenticate, challenge => challenge.Scheme == "Bearer");
     }
 
-    [Fact]
-    public async Task CustomerBookingHistory_ReturnsEmptyArrayWhenCustomerHasNoBookings()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingHistory_ReturnsEmptyArrayWhenActorHasNoBookings(bool forProvider)
     {
         var booking = CreateBooking();
-        await using var host = await CreateTestHostAsync(new RecordingLookup(
-            new BookingActor(Guid.NewGuid(), BookingActorRole.Customer)), booking, mapBookingHistory: true);
+        var role = forProvider ? BookingActorRole.Provider : BookingActorRole.Customer;
+        await using var host = await CreateHistoryTestHostAsync(new BookingActor(Guid.NewGuid(), role), forProvider);
+        await SeedHistoryBookingsAsync(host, [booking]);
 
-        using var response = await SendAsync(host, CreateToken(), CustomerHistoryPath);
+        using var response = await SendAsync(host, CreateToken(), forProvider ? ProviderHistoryPath : CustomerHistoryPath);
         await AssertHistoryResponseAsync(response, []);
         Assert.False(response.Headers.Contains("Link"));
         await AssertSummaryBookingUnchangedAsync(host, booking);
@@ -125,6 +148,13 @@ public sealed partial class JwtBearerValidationTests
         Assert.Empty(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
     }
+
+    private Task<WebApplication> CreateHistoryTestHostAsync(BookingActor? actor, bool forProvider) =>
+        CreateTestHostAsync(new RecordingLookup(actor), mapBookingHistory: !forProvider,
+            mapProviderBookingHistory: forProvider);
+
+    private static BookingActor HistoryActor(Booking booking, bool forProvider) =>
+        forProvider ? new(booking.ProviderId, BookingActorRole.Provider) : new(booking.CustomerId, BookingActorRole.Customer);
 
     private static async Task AssertHistoryResponseAsync(HttpResponseMessage response, Booking[] expected)
     {
