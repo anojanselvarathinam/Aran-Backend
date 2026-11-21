@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Controllers;
@@ -230,7 +231,7 @@ public sealed partial class JwtBearerValidationTests
 
     private async Task<WebApplication> CreateTestHostAsync(
         IBookingActorLookup? lookup = null, Booking? booking = null, IBookingProviderProfileLookup? providerLookup = null,
-        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false, TimeProvider? bookingClock = null, IProviderDiscoverySource? discoverySource = null)
+        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false, TimeProvider? bookingClock = null, IProviderDiscoverySource? discoverySource = null, IProviderProfileDetailsSource? profileSource = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.WebHost.UseTestServer();
@@ -239,7 +240,9 @@ public sealed partial class JwtBearerValidationTests
         builder.Services.AddAuthorization();
         if (discoverySource is not null)
             builder.Services.AddSingleton<IProviderDiscoverySource>(discoverySource);
-        if (booking is not null || providerLookup is not null || discoverySource is not null)
+        if (profileSource is not null)
+            builder.Services.AddSingleton<IProviderProfileDetailsSource>(profileSource);
+        if (booking is not null || providerLookup is not null || discoverySource is not null || profileSource is not null)
         {
             var databaseName = Guid.NewGuid().ToString();
             builder.Services.AddDbContext<AranDbContext>(options =>
@@ -300,6 +303,9 @@ public sealed partial class JwtBearerValidationTests
 
         if (discoverySource is not null)
             app.MapNearFixProviderDiscovery();
+
+        if (profileSource is not null)
+            app.MapNearFixProviderProfileDetails();
 
         if (mapBookingStatus)
             app.MapNearFixBookingStatus();
