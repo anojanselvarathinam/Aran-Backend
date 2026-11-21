@@ -41,6 +41,23 @@ public sealed class ServiceCategoryListTests
     }
 
     [Fact]
+    public async Task ReadAsync_BreaksNameTiesByCategoryId()
+    {
+        await using var dbContext = CreateContext();
+        var firstId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var secondId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        dbContext.ServiceCategories.AddRange(
+            new ServiceCategory { Id = secondId, Name = "Cleaning", IsActive = true },
+            new ServiceCategory { Id = firstId, Name = "Cleaning", IsActive = true });
+        await dbContext.SaveChangesAsync();
+
+        var response = await ServiceCategoryList.ReadAsync(dbContext, CancellationToken.None);
+
+        var categories = Assert.IsAssignableFrom<IEnumerable<ServiceCategoryListItem>>(response.Value);
+        Assert.Equal(new[] { firstId, secondId }, categories.Select(category => category.Id));
+    }
+
+    [Fact]
     public async Task ReadAsync_SerializesOnlyIdAndName()
     {
         await using var dbContext = CreateContext();

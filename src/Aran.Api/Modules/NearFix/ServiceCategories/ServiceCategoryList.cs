@@ -15,9 +15,9 @@ internal static class ServiceCategoryList
         AranDbContext dbContext,
         CancellationToken cancellationToken)
     {
-        var items = await dbContext.ServiceCategories
-            .Where(category => category.IsActive)
+        var items = await ServiceCategoryQueries.Active(dbContext)
             .OrderBy(category => category.Name)
+            .ThenBy(category => category.Id)
             .Select(category => new ServiceCategoryListItem(category.Id, category.Name))
             .ToListAsync(cancellationToken);
 

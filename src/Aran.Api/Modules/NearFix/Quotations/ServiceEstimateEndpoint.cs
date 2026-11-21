@@ -5,7 +5,7 @@ using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 
 namespace Aran.Api.Modules.NearFix.Quotations;
 
@@ -49,8 +49,7 @@ internal static class ServiceEstimateEndpoint
             return Results.BadRequest();
 
         var cancellationToken = httpContext.RequestAborted;
-        if (!await dbContext.ServiceCategories.AnyAsync(
-            category => category.Id == categoryId && category.IsActive, cancellationToken))
+        if (!await ServiceCategoryQueries.IsActiveAsync(dbContext, categoryId, cancellationToken))
             return Results.NotFound();
 
         var area = new ResolvedServiceArea(areas[0]!);

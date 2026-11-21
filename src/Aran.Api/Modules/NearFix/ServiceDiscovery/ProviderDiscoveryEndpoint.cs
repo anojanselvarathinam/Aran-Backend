@@ -3,7 +3,7 @@ using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 
 namespace Aran.Api.Modules.NearFix.ServiceDiscovery;
 
@@ -58,8 +58,7 @@ internal static class ProviderDiscoveryEndpoint
             return Results.BadRequest();
 
         var cancellationToken = httpContext.RequestAborted;
-        if (!await dbContext.ServiceCategories.AnyAsync(
-            category => category.Id == categoryId && category.IsActive, cancellationToken))
+        if (!await ServiceCategoryQueries.IsActiveAsync(dbContext, categoryId, cancellationToken))
             return Results.Ok(Array.Empty<ProviderDiscoveryItem>());
 
         var area = new ResolvedServiceArea(areaValues[0]!);
