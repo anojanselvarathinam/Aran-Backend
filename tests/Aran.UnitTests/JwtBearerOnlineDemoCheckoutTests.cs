@@ -63,6 +63,7 @@ public sealed partial class JwtBearerValidationTests
             null,
             new(Guid.NewGuid(), BookingActorRole.Customer),
             new(booking.ProviderId, BookingActorRole.Provider),
+            new(Guid.NewGuid(), BookingActorRole.Provider),
             new(booking.CustomerId, BookingActorRole.Provider)
         ];
         foreach (var actor in denied)
@@ -80,6 +81,9 @@ public sealed partial class JwtBearerValidationTests
     [Theory]
     [InlineData(BookingStatus.WorkFinished, "Cash")]
     [InlineData(BookingStatus.WorkFinished, null)]
+    [InlineData(BookingStatus.Pending, "OnlineDemo")]
+    [InlineData(BookingStatus.ProviderConfirmed, "OnlineDemo")]
+    [InlineData(BookingStatus.Completed, "OnlineDemo")]
     [InlineData(BookingStatus.OnTheWay, "OnlineDemo")]
     public async Task DemoCheckout_RejectsIneligibleSavedState(string status, string? method)
     {
