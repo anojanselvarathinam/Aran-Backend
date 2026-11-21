@@ -27,6 +27,7 @@ public sealed partial class JwtBearerValidationTests
         var saved = await ReadBookingAsync(host, booking.Id);
         Assert.Equal(Enum.Parse<PaymentMethod>(method), saved.SelectedPaymentMethod);
         Assert.Equal(BookingStatus.WorkFinished, saved.Status);
+        Assert.Null(saved.WorkConfirmedAtUtc);
         Assert.Null(saved.CashAcknowledgedAtUtc);
         Assert.Null(saved.CompletedAtUtc);
     }
@@ -64,6 +65,7 @@ public sealed partial class JwtBearerValidationTests
             null,
             new(Guid.NewGuid(), BookingActorRole.Customer),
             new(booking.ProviderId, BookingActorRole.Provider),
+            new(Guid.NewGuid(), BookingActorRole.Provider),
             new(booking.CustomerId, BookingActorRole.Provider)
         ];
         foreach (var actor in denied)
@@ -80,7 +82,10 @@ public sealed partial class JwtBearerValidationTests
     [Theory]
     [InlineData(BookingStatus.WorkFinished, "Card")]
     [InlineData(BookingStatus.WorkFinished, null)]
+    [InlineData(BookingStatus.Pending, "OnlineDemo")]
+    [InlineData(BookingStatus.ProviderConfirmed, "OnlineDemo")]
     [InlineData(BookingStatus.OnTheWay, "OnlineDemo")]
+    [InlineData(BookingStatus.Completed, "OnlineDemo")]
     public async Task PaymentMethod_RejectsInvalidRequestsWithoutChangingSelection(string status, string? method)
     {
         var booking = CreatePaymentFixture();
@@ -106,7 +111,11 @@ public sealed partial class JwtBearerValidationTests
     private static async Task AssertPaymentUnchangedAsync(WebApplication host, Booking booking)
     {
         var saved = await ReadBookingAsync(host, booking.Id);
-        Assert.Equal((booking.Status, booking.SelectedPaymentMethod), (saved.Status, saved.SelectedPaymentMethod));
+        Assert.Equal(
+            (booking.Status, booking.SelectedPaymentMethod, booking.WorkConfirmedAtUtc,
+                booking.CashAcknowledgedAtUtc, booking.CompletedAtUtc),
+            (saved.Status, saved.SelectedPaymentMethod, saved.WorkConfirmedAtUtc,
+                saved.CashAcknowledgedAtUtc, saved.CompletedAtUtc));
     }
 
     private static async Task<HttpResponseMessage> PutPaymentMethodAsync(
