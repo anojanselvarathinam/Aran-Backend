@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -61,6 +62,7 @@ public sealed partial class JwtBearerValidationTests
         var booking = CreateBooking();
         var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
         await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageSend: true);
+        var existing = await SeedExistingMessageAsync(host, booking);
         var token = invalidCase is null ? null : CreateToken(invalidCase);
 
         using var response = await PostMessageAsync(host, booking.Id, "Hello", token, booking.CustomerId);
@@ -68,7 +70,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Empty(lookup.Calls);
-        await AssertNoMessagesAsync(host);
+        await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
     }
 
     [Fact]
@@ -79,11 +81,12 @@ public sealed partial class JwtBearerValidationTests
         var token = CreateToken(role: "Customer");
         await using var customerHost = await CreateTestHostAsync(new RecordingLookup(customer), booking, mapBookingMessageSend: true);
 
+        var customerMessage = await SeedExistingMessageAsync(customerHost, booking);
         using var missing = await PostMessageAsync(customerHost, Guid.NewGuid(), "Hello", token, customer.Id);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
-        await AssertNoMessagesAsync(customerHost);
+        await AssertRejectedMessageLeftStateUnchangedAsync(customerHost, booking, customerMessage);
 
         BookingActor?[] denied =
         [
@@ -97,12 +100,13 @@ public sealed partial class JwtBearerValidationTests
         foreach (var actor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapBookingMessageSend: true);
+            var existing = await SeedExistingMessageAsync(host, booking);
             using var response = await PostMessageAsync(host, booking.Id, "Hello", token, customer.Id);
 
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
-            await AssertNoMessagesAsync(host);
+            await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
         }
     }
 
@@ -113,14 +117,15 @@ public sealed partial class JwtBearerValidationTests
         var actor = new BookingActor(booking.CustomerId, BookingActorRole.Customer);
         await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapBookingMessageSend: true);
         var token = CreateToken();
-        string?[] invalidTexts = [null, " ", new string('x', BookingChatService.MaxMessageLength + 1)];
+        var existing = await SeedExistingMessageAsync(host, booking);
+        string?[] invalidTexts = [null, "", " ", new string('x', BookingChatService.MaxMessageLength + 1)];
 
         foreach (var text in invalidTexts)
         {
             using var response = await PostMessageAsync(host, booking.Id, text, token, actor.Id);
 
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            await AssertNoMessagesAsync(host);
+            await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
         }
     }
 
@@ -137,10 +142,24 @@ public sealed partial class JwtBearerValidationTests
         return await client.SendAsync(request);
     }
 
-    private static async Task AssertNoMessagesAsync(WebApplication host)
+    private static async Task<BookingChatMessage> SeedExistingMessageAsync(WebApplication host, Booking booking)
+    {
+        var message = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.CustomerId,
+            "Existing chat message", DateTimeOffset.UnixEpoch);
+        await using var scope = host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        context.Add(message);
+        await context.SaveChangesAsync();
+        return message;
+    }
+
+    private static async Task AssertRejectedMessageLeftStateUnchangedAsync(
+        WebApplication host, Booking booking, BookingChatMessage existing)
     {
         await using var scope = host.Services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
-        Assert.False(await context.Set<BookingChatMessage>().AnyAsync());
+        var messages = await context.Set<BookingChatMessage>().AsNoTracking().ToListAsync();
+        Assert.Equal(existing, Assert.Single(messages));
+        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 }
