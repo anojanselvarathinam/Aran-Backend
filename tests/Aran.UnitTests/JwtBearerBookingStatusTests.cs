@@ -50,7 +50,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Empty(lookup.Calls);
-        Assert.Equal(BookingStatus.Pending, (await ReadBookingAsync(host, booking.Id)).Status);
+        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
-            Assert.Equal(BookingStatus.Pending, (await ReadBookingAsync(host, booking.Id)).Status);
+            await AssertStatusAndTimestampsUnchangedAsync(host, booking);
         }
     }
 
@@ -102,7 +102,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await PatchStatusAsync(host, booking.Id, next, CreateToken());
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(current, (await ReadBookingAsync(host, booking.Id)).Status);
+        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 
     [Fact]
@@ -125,6 +125,17 @@ public sealed partial class JwtBearerValidationTests
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => staleContext.SaveChangesAsync());
 
         Assert.Equal(BookingStatus.OnTheWay, (await ReadBookingAsync(host, booking.Id)).Status);
+    }
+
+    private static async Task AssertStatusAndTimestampsUnchangedAsync(WebApplication host, Booking expected)
+    {
+        var saved = await ReadBookingAsync(host, expected.Id);
+        Assert.Equal(expected.Status, saved.Status);
+        Assert.True(expected.RequestedAt.EqualsExact(saved.RequestedAt));
+        Assert.True(expected.CreatedAtUtc.EqualsExact(saved.CreatedAtUtc));
+        Assert.Equal(expected.WorkConfirmedAtUtc, saved.WorkConfirmedAtUtc);
+        Assert.Equal(expected.CashAcknowledgedAtUtc, saved.CashAcknowledgedAtUtc);
+        Assert.Equal(expected.CompletedAtUtc, saved.CompletedAtUtc);
     }
 
     private static async Task<HttpResponseMessage> PatchStatusAsync(
