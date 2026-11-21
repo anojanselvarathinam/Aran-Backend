@@ -174,6 +174,26 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
     }
 
+    [Fact]
+    public async Task Completion_RejectsMissingWorkConfirmationAfterSuccessfulDemoCheckout()
+    {
+        var booking = NewCompletionFixture();
+        booking.SelectedPaymentMethod = PaymentMethod.OnlineDemo;
+        booking.WorkConfirmedAtUtc = null;
+        booking.CashAcknowledgedAtUtc = null;
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking,
+            mapDemoCheckout: true, mapCompletion: true);
+        var token = CreateToken();
+
+        using var checkout = await PostDemoCheckoutAsync(host, booking.Id, token);
+        Assert.Equal(HttpStatusCode.OK, checkout.StatusCode);
+        await AssertCompletionStateAsync(host, booking, null);
+
+        using var completion = await PutCompletionAsync(host, booking.Id, token);
+        Assert.Equal(HttpStatusCode.BadRequest, completion.StatusCode);
+        await AssertCompletionStateAsync(host, booking, null);
+    }
+
     private static Booking NewCompletionFixture()
     {
         var booking = CreateBooking();
