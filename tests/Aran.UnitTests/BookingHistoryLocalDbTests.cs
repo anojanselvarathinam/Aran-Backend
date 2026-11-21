@@ -30,7 +30,8 @@ public sealed class BookingHistoryLocalDbTests
         var issuer = $"https://nearfix-verification.invalid/{Guid.NewGuid():N}";
         var key = BookingCreationLocalDbTests.CreateSigningKey();
         var customer = Guid.NewGuid();
-        var provider = Guid.NewGuid();
+        // Use one participant ID in both roles so cross-role cursor rejection cannot rely on the anchor being absent.
+        var provider = customer;
         var otherCustomer = Guid.NewGuid();
         var otherProvider = Guid.NewGuid();
         var instant = new DateTimeOffset(2030, 1, 2, 10, 0, 0, TimeSpan.Zero);
@@ -44,7 +45,14 @@ public sealed class BookingHistoryLocalDbTests
         var older = CreateBooking(customer, provider, instant.AddMinutes(-1));
         var customerOnly = CreateBooking(customer, otherProvider, instant.AddMinutes(1));
         var providerOnly = CreateBooking(otherCustomer, provider, instant.AddMinutes(2));
-        Booking[] fixtures = [second, older, providerOnly, first, customerOnly];
+        first.CreatedAtUtc = instant;
+        second.CreatedAtUtc = instant.AddHours(-1).ToOffset(TimeSpan.FromHours(5.5));
+        older.CreatedAtUtc = second.CreatedAtUtc.AddTicks(-1);
+        customerOnly.CreatedAtUtc = providerOnly.CreatedAtUtc = instant.AddTicks(1);
+        var pending = CreateBooking(customer, provider, instant.AddMinutes(-2));
+        pending.Status = BookingStatus.Pending;
+        pending.CreatedAtUtc = instant;
+        Booking[] fixtures = [second, older, providerOnly, first, customerOnly, pending];
         var fixtureIds = fixtures.Select(booking => booking.Id).ToArray();
 
         await using var transaction = await connection.BeginTransactionAsync();
@@ -85,14 +93,20 @@ public sealed class BookingHistoryLocalDbTests
             await app.StartAsync();
 
             using var client = app.GetTestClient();
-            await AssertHistoryAsync(client, "/api/nearfix/bookings",
-                BookingCreationLocalDbTests.CreateToken(issuer, "customer", key),
-                BookingCreationLocalDbTests.CreateToken(issuer, "other-customer", key),
-                [customerOnly, first, second, older], providerOnly);
-            await AssertHistoryAsync(client, "/api/nearfix/provider/bookings",
-                BookingCreationLocalDbTests.CreateToken(issuer, "provider", key),
-                BookingCreationLocalDbTests.CreateToken(issuer, "other-provider", key),
-                [providerOnly, first, second, older], customerOnly);
+            const string customerPath = "/api/nearfix/bookings";
+            const string providerPath = "/api/nearfix/provider/bookings";
+            var customerToken = BookingCreationLocalDbTests.CreateToken(issuer, "customer", key);
+            var providerToken = BookingCreationLocalDbTests.CreateToken(issuer, "provider", key);
+            var otherCustomerToken = BookingCreationLocalDbTests.CreateToken(issuer, "other-customer", key);
+            var otherProviderToken = BookingCreationLocalDbTests.CreateToken(issuer, "other-provider", key);
+            await AssertHistoryAsync(client, customerPath, customerToken, otherCustomerToken,
+                [customerOnly, first, second, older, pending], providerOnly);
+            await AssertHistoryAsync(client, providerPath, providerToken, otherProviderToken,
+                [providerOnly, first, second, older, pending], customerOnly);
+            await AssertDateRangeAsync(client, customerPath, providerPath, customerToken, providerToken,
+                otherCustomerToken, first, second);
+            await AssertDateRangeAsync(client, providerPath, customerPath, providerToken, customerToken,
+                otherProviderToken, first, second);
 
             await using var reader = new AranDbContext(options);
             await reader.Database.UseTransactionAsync(transaction);
@@ -158,6 +172,53 @@ public sealed class BookingHistoryLocalDbTests
         }
     }
 
+    private static async Task AssertDateRangeAsync(HttpClient client, string path, string oppositePath,
+        string token, string oppositeToken, string otherActorToken, Booking first, Booking second)
+    {
+        const string filters = "&status=work_finished&fromUtc=2030-01-02T14:30:00%2B05:30&toUtc=2030-01-02T05:00:00-05:00";
+        const string from = "fromUtc=2030-01-02T09%3A00%3A00.0000000Z";
+        const string to = "toUtc=2030-01-02T10%3A00%3A00.0000000Z";
+        using var full = await GetAsync(client, path + "?limit=100" + filters, token);
+        await AssertPageAsync(full, [first, second]);
+        Assert.False(full.Headers.Contains("Link"));
+
+        using var page = await GetAsync(client, path + "?limit=1" + filters, token);
+        await AssertPageAsync(page, [first]);
+        var link = Assert.Single(page.Headers.GetValues("Link"));
+        Assert.StartsWith($"<{path}?limit=1&cursor=", link);
+        Assert.EndsWith(">; rel=\"next\"", link);
+        Assert.Contains("&status=work_finished", link);
+        Assert.Contains(from, link);
+        Assert.Contains(to, link);
+        var next = link[1..link.IndexOf('>')];
+
+        using var continuation = await GetAsync(client, next, token);
+        await AssertPageAsync(continuation, [second]);
+        Assert.False(continuation.Headers.Contains("Link"));
+
+        (string Path, string Token)[] mismatches =
+        [
+            (next, otherActorToken),
+            (oppositePath + next[path.Length..], oppositeToken),
+            (next.Replace("&status=work_finished", "", StringComparison.Ordinal), token),
+            (next.Replace(from, "fromUtc=2030-01-02T08%3A00%3A00Z", StringComparison.Ordinal), token),
+            (next.Replace(to, "toUtc=2030-01-02T11%3A00%3A00Z", StringComparison.Ordinal), token)
+        ];
+        foreach (var (url, credential) in mismatches)
+        {
+            using var rejected = await GetAsync(client, url, credential);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.True(rejected.Headers.CacheControl?.NoStore);
+            Assert.Empty(await rejected.Content.ReadAsStringAsync());
+            Assert.False(rejected.Headers.Contains("Link"));
+        }
+
+        using var denied = await GetAsync(client, next, oppositeToken);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.True(denied.Headers.CacheControl?.NoStore);
+        Assert.Empty(await denied.Content.ReadAsStringAsync());
+    }
+
     private static async Task AssertPageAsync(HttpResponseMessage response, Booking[] expected)
     {
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -166,7 +227,11 @@ public sealed class BookingHistoryLocalDbTests
         var rows = json.RootElement.EnumerateArray().ToArray();
         Assert.Equal(expected.Select(booking => booking.Id), rows.Select(row => row.GetProperty("bookingId").GetGuid()));
         for (var i = 0; i < rows.Length; i++)
+        {
+            Assert.Equal(new[] { "bookingId", "requestedAt", "serviceName", "status" },
+                rows[i].EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
             Assert.True(expected[i].RequestedAt.EqualsExact(rows[i].GetProperty("requestedAt").GetDateTimeOffset()));
+        }
     }
 
     private static async Task<HttpResponseMessage> GetAsync(HttpClient client, string path, string token)
