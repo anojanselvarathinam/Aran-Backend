@@ -35,10 +35,11 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(TimeSpan.Zero, saved.CreatedAtUtc.Offset);
         Assert.NotEqual(DateTimeOffset.UnixEpoch, saved.CreatedAtUtc);
 
+        await AssertPaymentUnchangedAsync(host, booking);
         using var duplicate = await PostReviewAsync(host, booking.Id, token, 1, "Different review");
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
         Assert.Equal(saved, Assert.Single(await ReadReviewsAsync(host)));
-        Assert.Equal(BookingStatus.Completed, (await ReadBookingAsync(host, booking.Id)).Status);
+        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 
     [Theory]
@@ -55,6 +56,7 @@ public sealed partial class JwtBearerValidationTests
         if (scenario == "incomplete")
             booking.Status = BookingStatus.WorkFinished;
         await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapReview: true);
+        var existing = await SeedUnrelatedReviewAsync(host);
         var token = scenario == "missing" ? null : CreateToken(scenario == "invalid-token" ? "wrong-signature" : null);
         object rating = scenario switch { "low" => 0, "high" => 6, "fraction" => 2.5, _ => 3 };
         var comment = scenario == "long-comment" ? new string('x', BookingReviewService.MaxCommentLength + 1) : null;
@@ -62,7 +64,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await PostReviewAsync(host, booking.Id, token, rating, comment);
         Assert.Equal(scenario is "missing" or "invalid-token" ? HttpStatusCode.Unauthorized : HttpStatusCode.BadRequest,
             response.StatusCode);
-        Assert.Empty(await ReadReviewsAsync(host));
+        await AssertRejectedReviewPreservedStateAsync(host, booking, existing);
     }
 
     [Fact]
@@ -71,21 +73,23 @@ public sealed partial class JwtBearerValidationTests
         var booking = CompletedReviewFixture();
         var token = CreateToken();
         await using var owner = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapReview: true);
+        var ownerExisting = await SeedUnrelatedReviewAsync(owner);
         using var missing = await PostReviewAsync(owner, Guid.NewGuid(), token, 5);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.Empty(await missing.Content.ReadAsStringAsync());
-        Assert.Empty(await ReadReviewsAsync(owner));
+        await AssertRejectedReviewPreservedStateAsync(owner, booking, ownerExisting);
 
         BookingActor?[] denied = [null, new(Guid.NewGuid(), BookingActorRole.Customer),
-            new(booking.ProviderId, BookingActorRole.Provider), new(booking.CustomerId, BookingActorRole.Provider)];
+            new(booking.ProviderId, BookingActorRole.Provider), new(Guid.NewGuid(), BookingActorRole.Provider), new(booking.CustomerId, BookingActorRole.Provider)];
         foreach (var actor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapReview: true);
+            var existing = await SeedUnrelatedReviewAsync(host);
             using var response = await PostReviewAsync(host, booking.Id, token, 5);
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Empty(await response.Content.ReadAsStringAsync());
-            Assert.Empty(await ReadReviewsAsync(host));
+            await AssertRejectedReviewPreservedStateAsync(host, booking, existing);
         }
     }
 
@@ -105,14 +109,18 @@ public sealed partial class JwtBearerValidationTests
         }
 
         var token = CreateToken();
+        var existing = await SeedUnrelatedReviewAsync(host);
         using var denied = await PostReviewAsync(host, otherBooking.Id, token, 5, "Good service");
         Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
         Assert.Empty(await denied.Content.ReadAsStringAsync());
-        Assert.DoesNotContain(await ReadReviewsAsync(host), review => review.BookingId == otherBooking.Id);
+        await AssertRejectedReviewPreservedStateAsync(host, otherBooking, existing);
 
         using var allowed = await PostReviewAsync(host, booking.Id, token, 5, "Good service");
         Assert.Equal(HttpStatusCode.Created, allowed.StatusCode);
-        Assert.Equal(booking.Id, Assert.Single(await ReadReviewsAsync(host)).BookingId);
+        var reviews = await ReadReviewsAsync(host);
+        Assert.Equal(2, reviews.Length);
+        Assert.Contains(existing, reviews);
+        Assert.Single(reviews, review => review.BookingId == booking.Id);
     }
 
     private static Booking CompletedReviewFixture()
@@ -120,6 +128,25 @@ public sealed partial class JwtBearerValidationTests
         var booking = CreateBooking();
         booking.Status = BookingStatus.Completed;
         return booking;
+    }
+
+    private static async Task<BookingReview> SeedUnrelatedReviewAsync(WebApplication host)
+    {
+        var booking = CompletedReviewFixture();
+        var review = new BookingReview(Guid.NewGuid(), booking.Id, booking.CustomerId, booking.ProviderId,
+            4, "Existing review", DateTimeOffset.UnixEpoch);
+        await using var scope = host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        context.AddRange(booking, review);
+        await context.SaveChangesAsync();
+        return review;
+    }
+
+    private static async Task AssertRejectedReviewPreservedStateAsync(
+        WebApplication host, Booking booking, BookingReview existing)
+    {
+        Assert.Equal(existing, Assert.Single(await ReadReviewsAsync(host)));
+        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 
     private static async Task<BookingReview[]> ReadReviewsAsync(WebApplication host)
