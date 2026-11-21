@@ -1,6 +1,11 @@
+using Microsoft.EntityFrameworkCore;
+
 namespace Aran.Api.Infrastructure.Persistence;
 
-// TODO: Implement the EF Core database context after EF Core and Npgsql are installed.
-public class AranDbContext
+public class AranDbContext : DbContext
 {
+    public AranDbContext(DbContextOptions<AranDbContext> options)
+        : base(options)
+    {
+    }
 }
