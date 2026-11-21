@@ -43,8 +43,10 @@ internal static class ServiceEstimateCalculator
         if (!eligibleProfile.OfferedServices.Contains(serviceName, StringComparer.Ordinal))
             return new ServiceEstimateResult(ServiceEstimateStatus.ServiceNotOffered);
 
-        if (prices is { Labor: < 0 } or { InspectionFee: < 0 } or { MaterialsOrParts: < 0 })
-            throw new ArgumentOutOfRangeException(nameof(prices), "Estimate amounts must be non-negative.");
+        const string negativePriceMessage = "Estimate amounts must be non-negative.";
+        ItemizedQuotationAmounts.ValidateNonnegative(prices?.Labor, nameof(prices), negativePriceMessage);
+        ItemizedQuotationAmounts.ValidateNonnegative(prices?.InspectionFee, nameof(prices), negativePriceMessage);
+        ItemizedQuotationAmounts.ValidateNonnegative(prices?.MaterialsOrParts, nameof(prices), negativePriceMessage);
 
         if (prices is not { Labor: decimal labor, InspectionFee: decimal inspectionFee, MaterialsOrParts: decimal parts })
             return new ServiceEstimateResult(ServiceEstimateStatus.PricingUnavailable);
