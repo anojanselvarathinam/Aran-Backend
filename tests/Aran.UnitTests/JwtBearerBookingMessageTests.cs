@@ -52,6 +52,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.NotEqual(spoofedSender, saved.SenderId);
         Assert.Equal(text, saved.Text);
         Assert.True(createdAt.EqualsExact(saved.CreatedAtUtc));
+        await AssertSummaryBookingUnchangedAsync(host, booking);
     }
 
     [Theory]
@@ -70,7 +71,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Empty(lookup.Calls);
-        await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
+        await AssertChatStateUnchangedAsync(host, booking, existing);
     }
 
     [Fact]
@@ -86,7 +87,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
-        await AssertRejectedMessageLeftStateUnchangedAsync(customerHost, booking, customerMessage);
+        await AssertChatStateUnchangedAsync(customerHost, booking, customerMessage);
 
         BookingActor?[] denied =
         [
@@ -106,7 +107,7 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(missing.StatusCode, response.StatusCode);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
-            await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
+            await AssertChatStateUnchangedAsync(host, booking, existing);
         }
     }
 
@@ -125,7 +126,7 @@ public sealed partial class JwtBearerValidationTests
             using var response = await PostMessageAsync(host, booking.Id, text, token, actor.Id);
 
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            await AssertRejectedMessageLeftStateUnchangedAsync(host, booking, existing);
+            await AssertChatStateUnchangedAsync(host, booking, existing);
         }
     }
 
@@ -153,13 +154,13 @@ public sealed partial class JwtBearerValidationTests
         return message;
     }
 
-    private static async Task AssertRejectedMessageLeftStateUnchangedAsync(
+    private static async Task AssertChatStateUnchangedAsync(
         WebApplication host, Booking booking, BookingChatMessage existing)
     {
         await using var scope = host.Services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
         var messages = await context.Set<BookingChatMessage>().AsNoTracking().ToListAsync();
         Assert.Equal(existing, Assert.Single(messages));
-        await AssertStatusAndTimestampsUnchangedAsync(host, booking);
+        await AssertSummaryBookingUnchangedAsync(host, booking);
     }
 }

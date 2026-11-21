@@ -120,6 +120,7 @@ public sealed partial class JwtBearerValidationTests
         var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
         await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageHistory: true);
 
+        var existing = await SeedExistingMessageAsync(host, booking);
         using var response = await SendAsync(host, invalidCase is null ? null : CreateToken(invalidCase),
             MessageHistoryPath(booking.Id));
 
@@ -127,6 +128,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         Assert.Empty(lookup.Calls);
+        await AssertChatStateUnchangedAsync(host, booking, existing);
     }
 
     [Fact]
@@ -137,12 +139,15 @@ public sealed partial class JwtBearerValidationTests
         var token = CreateToken(role: "Provider");
         await using var customerHost = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapBookingMessageHistory: true);
 
+        var customerMessage = await SeedExistingMessageAsync(customerHost, booking);
         using var missing = await SendAsync(customerHost, token, MessageHistoryPath(Guid.NewGuid()));
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
         Assert.Equal("no-store", Assert.Single(missing.Headers.GetValues("Cache-Control")));
         Assert.False(missing.Headers.Contains("Link"));
+
+        await AssertChatStateUnchangedAsync(customerHost, booking, customerMessage);
 
         BookingActor?[] denied =
         [
@@ -156,6 +161,7 @@ public sealed partial class JwtBearerValidationTests
         foreach (var deniedActor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(deniedActor), booking, mapBookingMessageHistory: true);
+            var existing = await SeedExistingMessageAsync(host, booking);
             using var response = await SendAsync(host, token, MessageHistoryPath(booking.Id) + "?limit=2&cursor=invalid", conflictingHeaders: true);
 
             Assert.Equal(missing.StatusCode, response.StatusCode);
@@ -163,6 +169,7 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
             Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
             Assert.False(response.Headers.Contains("Link"));
+            await AssertChatStateUnchangedAsync(host, booking, existing);
         }
     }
 
@@ -209,8 +216,23 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.OK, exact.StatusCode);
         Assert.False(exact.Headers.Contains("Link"));
 
+        using var other = await SendAsync(host, token, MessageHistoryPath(otherBooking.Id) + "?limit=2");
+        Assert.Equal(HttpStatusCode.OK, other.StatusCode);
+        Assert.Equal("no-store", Assert.Single(other.Headers.GetValues("Cache-Control")));
+
         using var wrongBooking = await SendAsync(host, token, next.Replace(path, MessageHistoryPath(otherBooking.Id)));
         Assert.Equal(HttpStatusCode.BadRequest, wrongBooking.StatusCode);
+        Assert.Empty(await wrongBooking.Content.ReadAsStringAsync());
+        Assert.Equal("no-store", Assert.Single(wrongBooking.Headers.GetValues("Cache-Control")));
+        Assert.False(wrongBooking.Headers.Contains("Link"));
+
+        await using var verificationScope = host.Services.CreateAsyncScope();
+        var verificationContext = verificationScope.ServiceProvider.GetRequiredService<AranDbContext>();
+        var savedMessages = await verificationContext.Set<BookingChatMessage>().AsNoTracking().ToListAsync();
+        Assert.Equal(new[] { first, second, third }.OrderBy(message => message.Id),
+            savedMessages.OrderBy(message => message.Id));
+        await AssertSummaryBookingUnchangedAsync(host, booking);
+        await AssertSummaryBookingUnchangedAsync(host, otherBooking);
     }
 
     [Theory]
@@ -230,11 +252,13 @@ public sealed partial class JwtBearerValidationTests
         var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
         await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageHistory: true);
 
+        var existing = await SeedExistingMessageAsync(host, booking);
         using var response = await SendAsync(host, CreateToken(), MessageHistoryPath(booking.Id) + query);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         Assert.Empty(await response.Content.ReadAsStringAsync());
         Assert.False(response.Headers.Contains("Link"));
+        await AssertChatStateUnchangedAsync(host, booking, existing);
     }
 
     private static string MessageHistoryPath(Guid id) => $"/api/nearfix/bookings/{id}/messages";
