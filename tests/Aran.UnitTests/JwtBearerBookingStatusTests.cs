@@ -29,9 +29,11 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
             var saved = await ReadBookingAsync(host, booking.Id);
             Assert.Equal(nextStatus, saved.Status);
-            Assert.Null(saved.SelectedPaymentMethod);
-            Assert.Null(saved.CashAcknowledgedAtUtc);
-            Assert.Null(saved.CompletedAtUtc);
+            AssertPaymentAndMilestonesUnchanged(booking, saved);
+
+            using var repeated = await PatchStatusAsync(host, booking.Id, nextStatus, token);
+            Assert.Equal(HttpStatusCode.BadRequest, repeated.StatusCode);
+            await AssertStatusAndTimestampsUnchangedAsync(host, saved);
         }
     }
 
@@ -65,11 +67,13 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
+        await AssertStatusAndTimestampsUnchangedAsync(providerHost, booking);
 
         BookingActor?[] denied =
         [
             null,
             new(booking.CustomerId, BookingActorRole.Customer),
+            new(Guid.NewGuid(), BookingActorRole.Customer),
             new(Guid.NewGuid(), BookingActorRole.Provider),
             new(booking.ProviderId, BookingActorRole.Customer)
         ];
@@ -133,6 +137,12 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(expected.Status, saved.Status);
         Assert.True(expected.RequestedAt.EqualsExact(saved.RequestedAt));
         Assert.True(expected.CreatedAtUtc.EqualsExact(saved.CreatedAtUtc));
+        AssertPaymentAndMilestonesUnchanged(expected, saved);
+    }
+
+    private static void AssertPaymentAndMilestonesUnchanged(Booking expected, Booking saved)
+    {
+        Assert.Equal(expected.SelectedPaymentMethod, saved.SelectedPaymentMethod);
         Assert.Equal(expected.WorkConfirmedAtUtc, saved.WorkConfirmedAtUtc);
         Assert.Equal(expected.CashAcknowledgedAtUtc, saved.CashAcknowledgedAtUtc);
         Assert.Equal(expected.CompletedAtUtc, saved.CompletedAtUtc);
