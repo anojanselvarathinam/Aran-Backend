@@ -38,6 +38,41 @@ public sealed partial class JwtBearerValidationTests
         await AssertPaymentUnchangedAsync(host, saved);
     }
 
+    [Fact]
+    public async Task PaymentMethod_RejectsStaleSelectionAndPreservesWinningBookingState()
+    {
+        var booking = CreateBooking();
+        booking.Status = BookingStatus.WorkFinished;
+        booking.WorkConfirmedAtUtc = DateTimeOffset.UnixEpoch.AddDays(1);
+        Assert.Null(booking.SelectedPaymentMethod);
+
+        var pause = new PauseFirstConfirmation();
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking,
+            mapPaymentMethod: true, workInterceptor: pause);
+
+        var token = CreateToken();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var cashRequest = PutPaymentMethodAsync(host, booking.Id, "Cash", token, deadline.Token);
+        try
+        {
+            await pause.Entered.Task.WaitAsync(deadline.Token);
+            using var winner = await PutPaymentMethodAsync(host, booking.Id, "OnlineDemo", token, deadline.Token)
+                .WaitAsync(deadline.Token);
+            Assert.Equal(HttpStatusCode.NoContent, winner.StatusCode);
+        }
+        finally
+        {
+            pause.Resume.TrySetResult();
+        }
+
+        using var stale = await cashRequest.WaitAsync(deadline.Token);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var saved = await ReadBookingAsync(host, booking.Id).WaitAsync(deadline.Token);
+        Assert.Equal(PaymentMethod.OnlineDemo, saved.SelectedPaymentMethod);
+        booking.SelectedPaymentMethod = PaymentMethod.OnlineDemo;
+        await AssertSummaryBookingUnchangedAsync(host, booking).WaitAsync(deadline.Token);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("wrong-signature")]
@@ -125,7 +160,7 @@ public sealed partial class JwtBearerValidationTests
     }
 
     private static async Task<HttpResponseMessage> PutPaymentMethodAsync(
-        WebApplication host, Guid bookingId, string? method, string? token)
+        WebApplication host, Guid bookingId, string? method, string? token, CancellationToken cancellationToken = default)
     {
         using var client = host.GetTestClient();
         using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/nearfix/bookings/{bookingId}/payment-method")
@@ -134,6 +169,6 @@ public sealed partial class JwtBearerValidationTests
         };
         if (token is not null)
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await client.SendAsync(request);
+        return await client.SendAsync(request, cancellationToken);
     }
 }
