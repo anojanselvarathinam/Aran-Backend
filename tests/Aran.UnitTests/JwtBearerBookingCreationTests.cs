@@ -25,7 +25,7 @@ public sealed partial class JwtBearerValidationTests
 
     [Theory]
     [InlineData("2099-01-01T10:00:00Z", 0)]
-    [InlineData("2099-01-01T10:00:00+05:30", 330)]
+    [InlineData("2099-01-01T15:30:00+05:30", 330)]
     public async Task BookingCreation_UsesMappedCustomerAndReturnsOnlySavedIdAndStatus(string requestedAt, int offsetMinutes)
     {
         var actor = new BookingActor(Guid.NewGuid(), BookingActorRole.Customer);
@@ -53,9 +53,12 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(_createCategoryId, saved.CategoryId);
         Assert.Equal(BookingServiceName, saved.ServiceName);
         Assert.Equal(BookingArea, saved.ServiceAreaKey);
-        Assert.True(new DateTimeOffset(2099, 1, 1, 10, 0, 0, TimeSpan.FromMinutes(offsetMinutes))
+        var expectedUtc = new DateTimeOffset(2099, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        Assert.True(expectedUtc.ToOffset(TimeSpan.FromMinutes(offsetMinutes))
             .EqualsExact(saved.RequestedAt));
         Assert.Equal("pending", saved.Status);
+        Assert.Null(saved.SelectedPaymentMethod);
+        Assert.Null(saved.CashAcknowledgedAtUtc);
         Assert.Equal(_createProviderId, Assert.Single(profileLookup.RequestedProviderIds));
     }
 
@@ -95,7 +98,12 @@ public sealed partial class JwtBearerValidationTests
     }
 
     [Theory]
+    [InlineData("missing-provider")]
+    [InlineData("unknown-provider")]
+    [InlineData("missing-category")]
     [InlineData("missing-service")]
+    [InlineData("missing-area")]
+    [InlineData("missing-time")]
     [InlineData("ineligible-service")]
     [InlineData("uncovered-area")]
     [InlineData("wrong-category")]
@@ -147,17 +155,34 @@ public sealed partial class JwtBearerValidationTests
     private object CreateBookingBody(Guid? customerId = null, string? invalidCase = null, string? requestedAt = null) => new
     {
         customerId,
-        providerId = _createProviderId,
-        categoryId = invalidCase == "wrong-category" ? Guid.NewGuid() : _createCategoryId,
+        role = "Customer",
+        providerId = invalidCase switch
+        {
+            "missing-provider" => (Guid?)null,
+            "unknown-provider" => Guid.NewGuid(),
+            _ => _createProviderId
+        },
+        categoryId = invalidCase switch
+        {
+            "missing-category" => (Guid?)null,
+            "wrong-category" => Guid.NewGuid(),
+            _ => _createCategoryId
+        },
         serviceName = invalidCase switch
         {
             "missing-service" => null,
             "ineligible-service" => "Unoffered service",
             _ => BookingServiceName
         },
-        serviceAreaKey = invalidCase == "uncovered-area" ? "uncovered-area" : BookingArea,
+        serviceAreaKey = invalidCase switch
+        {
+            "missing-area" => null,
+            "uncovered-area" => "uncovered-area",
+            _ => BookingArea
+        },
         requestedAt = invalidCase switch
         {
+            "missing-time" => null,
             "offset-free-time" => "2099-01-01T10:00:00",
             "out-of-range-offset" => "2099-01-01T10:00:00+14:01",
             _ => (object?)requestedAt ?? DateTimeOffset.UtcNow.AddDays(invalidCase == "past-time" ? -1 : 1)
