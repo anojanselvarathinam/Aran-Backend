@@ -56,6 +56,7 @@ public sealed partial class JwtBearerValidationTests
         await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapWorkConfirmation: true);
         using var response = await PutWorkConfirmationAsync(host, booking.Id, invalid is null ? null : CreateToken(invalid));
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         await AssertWorkStateAsync(host, booking, null);
     }
 
@@ -71,7 +72,8 @@ public sealed partial class JwtBearerValidationTests
         await AssertWorkStateAsync(owner, booking, null);
 
         BookingActor?[] denied = [null, new(Guid.NewGuid(), BookingActorRole.Customer),
-            new(booking.ProviderId, BookingActorRole.Provider), new(booking.CustomerId, BookingActorRole.Provider)];
+            new(booking.ProviderId, BookingActorRole.Provider), new(Guid.NewGuid(), BookingActorRole.Provider),
+            new(booking.CustomerId, BookingActorRole.Provider)];
         foreach (var actor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapWorkConfirmation: true);
@@ -83,11 +85,15 @@ public sealed partial class JwtBearerValidationTests
         }
     }
 
-    [Fact]
-    public async Task WorkConfirmation_RejectsWrongStageWithoutWriting()
+    [Theory]
+    [InlineData(BookingStatus.Pending)]
+    [InlineData(BookingStatus.ProviderConfirmed)]
+    [InlineData(BookingStatus.OnTheWay)]
+    [InlineData(BookingStatus.Completed)]
+    public async Task WorkConfirmation_RejectsWrongStageWithoutWriting(string status)
     {
         var booking = NewWorkFixture();
-        booking.Status = BookingStatus.OnTheWay;
+        booking.Status = status;
         await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapWorkConfirmation: true);
         using var response = await PutWorkConfirmationAsync(host, booking.Id, CreateToken());
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
