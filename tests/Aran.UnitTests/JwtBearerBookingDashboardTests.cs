@@ -126,6 +126,95 @@ public sealed partial class JwtBearerValidationTests
         Assert.True(unmapped.Headers.CacheControl?.NoStore);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingDashboard_CategoryCountsUsePersistedIdsAndActorScope(bool forProvider)
+    {
+        var pending = CreateBooking();
+        var actor = HistoryActor(pending, forProvider);
+        var firstCategory = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var secondCategory = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var foreignCategory = Guid.NewGuid();
+        pending.CategoryId = secondCategory;
+        var finished = CreateBooking();
+        finished.CustomerId = pending.CustomerId;
+        finished.ProviderId = pending.ProviderId;
+        finished.CategoryId = secondCategory;
+        finished.Status = BookingStatus.WorkFinished;
+        var completed = CreateBooking();
+        completed.CustomerId = pending.CustomerId;
+        completed.ProviderId = pending.ProviderId;
+        completed.CategoryId = firstCategory;
+        completed.Status = BookingStatus.Completed;
+        var foreign = CreateBooking();
+        foreign.CategoryId = foreignCategory;
+        var orphan = CreateBooking();
+        orphan.CustomerId = pending.CustomerId;
+        orphan.ProviderId = pending.ProviderId;
+        orphan.CategoryId = Guid.NewGuid();
+        orphan.ServiceName = "Fixture category";
+
+        await using var host = await CreateTestHostAsync(new RecordingLookup(actor), mapBookingDashboards: true);
+        await SeedDiscoveryCategoryAsync(host, secondCategory, active: true);
+        await SeedDiscoveryCategoryAsync(host, firstCategory, active: false);
+        await SeedDiscoveryCategoryAsync(host, foreignCategory, active: true);
+        await SeedHistoryBookingsAsync(host, [pending, finished, completed, foreign, orphan]);
+
+        var path = DashboardPath(forProvider) + "/categories";
+        var foreignId = forProvider ? foreign.ProviderId : foreign.CustomerId;
+        using var response = await SendAsync(host, CreateToken(), $"{path}?customerId={foreignId}&providerId={foreignId}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Collection(json.RootElement.EnumerateArray(),
+            category => AssertCategoryCounts(category, firstCategory, [0, 0, 0, 0, 1]),
+            category => AssertCategoryCounts(category, secondCategory, [1, 0, 0, 1, 0]));
+        foreach (var booking in new[] { pending, finished, completed, foreign, orphan })
+            await AssertSummaryBookingUnchangedAsync(host, booking);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingDashboard_CategoryCountsEnforceJwtAndRoleAndReturnEmptyArray(bool forProvider)
+    {
+        var path = DashboardPath(forProvider) + "/categories";
+        await using var host = await CreateTestHostAsync(new RecordingLookup(HistoryActor(CreateBooking(), forProvider)),
+            mapBookingDashboards: true);
+        var token = CreateToken();
+        using var empty = await SendAsync(host, token, path);
+        Assert.Equal(HttpStatusCode.OK, empty.StatusCode);
+        Assert.Equal("[]", await empty.Content.ReadAsStringAsync());
+        Assert.True(empty.Headers.CacheControl?.NoStore);
+
+        foreach (var invalid in new[] { null, CreateToken("wrong-signature") })
+        {
+            using var response = await SendAsync(host, invalid, path);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+        }
+
+        using var wrongRole = await SendAsync(host, token, DashboardPath(!forProvider) + "/categories");
+        Assert.Equal(HttpStatusCode.Forbidden, wrongRole.StatusCode);
+        Assert.True(wrongRole.Headers.CacheControl?.NoStore);
+        await using var unmappedHost = await CreateTestHostAsync(new RecordingLookup(), mapBookingDashboards: true);
+        using var unmapped = await SendAsync(unmappedHost, token, path);
+        Assert.Equal(HttpStatusCode.Forbidden, unmapped.StatusCode);
+        Assert.True(unmapped.Headers.CacheControl?.NoStore);
+    }
+
+    private static void AssertCategoryCounts(JsonElement category, Guid id, long[] counts)
+    {
+        string[] statuses = ["pending", "providerConfirmed", "onTheWay", "workFinished", "completed"];
+        Assert.Equal(statuses.Append("categoryId").Append("categoryName").Order(StringComparer.Ordinal),
+            category.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(id, category.GetProperty("categoryId").GetGuid());
+        Assert.Equal("Fixture category", category.GetProperty("categoryName").GetString());
+        Assert.Equal(counts, statuses.Select(status => category.GetProperty(status).GetInt64()));
+    }
+
     private static string DashboardPath(bool forProvider) =>
         (forProvider ? ProviderHistoryPath : CustomerHistoryPath) + "/dashboard";
 

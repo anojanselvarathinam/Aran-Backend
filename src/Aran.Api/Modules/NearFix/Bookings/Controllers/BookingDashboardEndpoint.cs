@@ -10,22 +10,27 @@ namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
 
 internal static class BookingDashboardEndpoint
 {
+    private const int MaxCategoryResults = 100;
+
     public static void MapNearFixBookingDashboards(this IEndpointRouteBuilder endpoints)
     {
         MapDashboard(endpoints, "/api/nearfix/bookings/dashboard", BookingActorRole.Customer);
         MapDashboard(endpoints, "/api/nearfix/provider/bookings/dashboard", BookingActorRole.Provider);
+        MapDashboard(endpoints, "/api/nearfix/bookings/dashboard/categories", BookingActorRole.Customer, byCategory: true);
+        MapDashboard(endpoints, "/api/nearfix/provider/bookings/dashboard/categories", BookingActorRole.Provider, byCategory: true);
     }
 
-    private static void MapDashboard(IEndpointRouteBuilder endpoints, string path, BookingActorRole role) =>
+    private static void MapDashboard(IEndpointRouteBuilder endpoints, string path, BookingActorRole role, bool byCategory = false) =>
         endpoints.MapGet(path, (HttpContext context, [FromServices] JwtBookingActorResolver actorResolver,
-            [FromServices] AranDbContext dbContext) => ReadAsync(role, context, actorResolver, dbContext))
+            [FromServices] AranDbContext dbContext) => ReadAsync(role, byCategory, context, actorResolver, dbContext))
             .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser());
 
     private static async Task<IResult> ReadAsync(
-        BookingActorRole role, HttpContext context, JwtBookingActorResolver actorResolver, AranDbContext dbContext)
+        BookingActorRole role, bool byCategory, HttpContext context,
+        JwtBookingActorResolver actorResolver, AranDbContext dbContext)
     {
         context.Response.Headers.CacheControl = "no-store";
         if (await actorResolver.ResolveAsync(context) is not { } actor || actor.Role != role)
@@ -35,6 +40,9 @@ internal static class BookingDashboardEndpoint
         var scoped = role == BookingActorRole.Customer
             ? bookings.Where(booking => booking.CustomerId == actor.Id)
             : bookings.Where(booking => booking.ProviderId == actor.Id);
+        if (byCategory)
+            return Results.Ok(await ReadCategoryCountsAsync(scoped, dbContext, context.RequestAborted));
+
         var counts = await scoped.GroupBy(booking => booking.Status)
             .Select(group => new { Status = group.Key, Count = group.LongCount() })
             .ToDictionaryAsync(group => group.Status, group => group.Count, context.RequestAborted);
@@ -48,4 +56,28 @@ internal static class BookingDashboardEndpoint
             completed = counts.GetValueOrDefault(BookingStatus.Completed)
         });
     }
+
+    private static Task<List<CategoryBookingCounts>> ReadCategoryCountsAsync(
+        IQueryable<Booking> scoped, AranDbContext dbContext, CancellationToken cancellationToken)
+    {
+        // Historical bookings can still reference inactive categories. Unmatched IDs have no catalog entry.
+        var query = from booking in scoped
+                    join category in dbContext.ServiceCategories.AsNoTracking() on booking.CategoryId equals category.Id
+                    group booking by new { category.Id, category.Name } into categoryBookings
+                    orderby categoryBookings.Key.Name, categoryBookings.Key.Id
+                    select new CategoryBookingCounts(
+                        categoryBookings.Key.Id,
+                        categoryBookings.Key.Name,
+                        categoryBookings.LongCount(booking => booking.Status == BookingStatus.Pending),
+                        categoryBookings.LongCount(booking => booking.Status == BookingStatus.ProviderConfirmed),
+                        categoryBookings.LongCount(booking => booking.Status == BookingStatus.OnTheWay),
+                        categoryBookings.LongCount(booking => booking.Status == BookingStatus.WorkFinished),
+                        categoryBookings.LongCount(booking => booking.Status == BookingStatus.Completed));
+
+        return query.Take(MaxCategoryResults).ToListAsync(cancellationToken);
+    }
+
+    private sealed record CategoryBookingCounts(
+        Guid CategoryId, string CategoryName, long Pending, long ProviderConfirmed, long OnTheWay,
+        long WorkFinished, long Completed);
 }
