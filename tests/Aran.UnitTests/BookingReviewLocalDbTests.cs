@@ -155,6 +155,133 @@ public sealed class BookingReviewLocalDbTests
         }
     }
 
+    [DisposableLocalDbFact]
+    public async Task Get_ReturnsOnlyTheCustomersReviewWithoutChangingStoredData()
+    {
+        await using var connection = BookingSummaryLocalDbTests.CreateDisposableConnection();
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AranDbContext>().UseSqlServer(connection).Options;
+        await BookingSummaryLocalDbTests.VerifyDisposableTargetAsync(connection, options);
+
+        var issuer = $"https://nearfix-verification.invalid/{Guid.NewGuid():N}";
+        var key = CreateSigningKey();
+        var reviewed = CreateBooking(Guid.NewGuid(), Guid.NewGuid());
+        var unreviewed = CreateBooking(reviewed.CustomerId, reviewed.ProviderId);
+        Booking[] fixtures = [reviewed, unreviewed];
+        var ids = fixtures.Select(booking => booking.Id).ToArray();
+        var review = new BookingReview(Guid.NewGuid(), reviewed.Id, reviewed.CustomerId, reviewed.ProviderId,
+            4, "Synthetic readback comment", DateTimeOffset.UnixEpoch.AddDays(1));
+
+        await using var transaction = await connection.BeginTransactionAsync();
+        try
+        {
+            await using (var writer = new AranDbContext(options))
+            {
+                await writer.Database.UseTransactionAsync(transaction);
+                writer.Bookings.AddRange(fixtures);
+                writer.AddRange(review,
+                    Mapping(issuer, "customer", reviewed.CustomerId, BookingActorRole.Customer),
+                    Mapping(issuer, "other-customer", Guid.NewGuid(), BookingActorRole.Customer),
+                    Mapping(issuer, "provider", reviewed.ProviderId, BookingActorRole.Provider));
+                await writer.SaveChangesAsync();
+            }
+
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+            builder.WebHost.UseTestServer();
+            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+                .AddTrustedJwtBearer(issuer, Audience, [key]);
+            builder.Services.AddAuthorization();
+            builder.Services.AddScoped(_ =>
+            {
+                var context = new AranDbContext(options);
+                context.Database.UseTransaction(transaction);
+                return context;
+            });
+            builder.Services.AddScoped<IBookingActorLookup, SqlServerBookingActorLookup>();
+            builder.Services.AddScoped<BookingActorResolver>();
+            builder.Services.AddScoped<JwtBookingActorResolver>();
+
+            await using var app = builder.Build();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapNearFixBookingReviewReadback();
+            await app.StartAsync();
+
+            using var client = app.GetTestClient();
+            var customer = CreateToken(issuer, "customer", key);
+            using var found = await GetAsync(client, reviewed.Id, customer);
+            Assert.Equal(HttpStatusCode.OK, found.StatusCode);
+            Assert.True(found.Headers.CacheControl?.NoStore);
+            using var json = JsonDocument.Parse(await found.Content.ReadAsStringAsync());
+            var body = json.RootElement;
+            Assert.Equal(new[] { "comment", "createdAtUtc", "rating", "reviewId" },
+                body.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(review.Id, body.GetProperty("reviewId").GetGuid());
+            Assert.Equal(review.Rating, body.GetProperty("rating").GetInt32());
+            Assert.Equal(review.Comment, body.GetProperty("comment").GetString());
+            Assert.True(review.CreatedAtUtc.EqualsExact(body.GetProperty("createdAtUtc").GetDateTimeOffset()));
+
+            using var unauthenticated = await GetAsync(client, reviewed.Id, null);
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+            Assert.Equal("Bearer", Assert.Single(unauthenticated.Headers.WwwAuthenticate).Scheme);
+            Assert.True(unauthenticated.Headers.CacheControl?.NoStore);
+
+            (Guid BookingId, string Token)[] concealed =
+            [
+                (Guid.NewGuid(), customer),
+                (unreviewed.Id, customer),
+                (reviewed.Id, CreateToken(issuer, "other-customer", key)),
+                (reviewed.Id, CreateToken(issuer, "provider", key))
+            ];
+            foreach (var (bookingId, token) in concealed)
+            {
+                using var denied = await GetAsync(client, bookingId, token);
+                Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+                Assert.True(denied.Headers.CacheControl?.NoStore);
+                Assert.Null(denied.Content.Headers.ContentType);
+                Assert.Empty(await denied.Content.ReadAsStringAsync());
+            }
+
+            await using var reader = new AranDbContext(options);
+            await reader.Database.UseTransactionAsync(transaction);
+            var persisted = await reader.Bookings.AsNoTracking().Where(row => ids.Contains(row.Id))
+                .ToDictionaryAsync(row => row.Id);
+            Assert.Equal(fixtures.Length, persisted.Count);
+            foreach (var original in fixtures)
+            {
+                var saved = persisted[original.Id];
+                Assert.Equal((original.CustomerId, original.ProviderId, original.CategoryId, original.ServiceName, original.ServiceAreaKey),
+                    (saved.CustomerId, saved.ProviderId, saved.CategoryId, saved.ServiceName, saved.ServiceAreaKey));
+                Assert.Equal((original.Status, original.SelectedPaymentMethod, original.WorkConfirmedAtUtc,
+                    original.CashAcknowledgedAtUtc, original.CompletedAtUtc),
+                    (saved.Status, saved.SelectedPaymentMethod, saved.WorkConfirmedAtUtc,
+                        saved.CashAcknowledgedAtUtc, saved.CompletedAtUtc));
+                Assert.True(original.RequestedAt.EqualsExact(saved.RequestedAt));
+                Assert.True(original.CreatedAtUtc.EqualsExact(saved.CreatedAtUtc));
+            }
+            var savedReview = await reader.Set<BookingReview>().AsNoTracking()
+                .SingleAsync(row => ids.Contains(row.BookingId));
+            Assert.Equal(review, savedReview);
+            Assert.True(review.CreatedAtUtc.EqualsExact(savedReview.CreatedAtUtc));
+        }
+        finally
+        {
+            await transaction.RollbackAsync();
+            await using var reader = new AranDbContext(options);
+            Assert.False(await reader.Bookings.AnyAsync(row => ids.Contains(row.Id)));
+            Assert.False(await reader.Set<BookingReview>().AnyAsync(row => ids.Contains(row.BookingId)));
+            Assert.False(await reader.Set<BookingActorMapping>().AnyAsync(row => row.Issuer == issuer));
+        }
+    }
+
+    private static async Task<HttpResponseMessage> GetAsync(HttpClient client, Guid id, string? token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/nearfix/bookings/{id}/review");
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await client.SendAsync(request);
+    }
+
     private static Booking CreateBooking(Guid customerId, Guid providerId) => new()
     {
         CustomerId = customerId,
