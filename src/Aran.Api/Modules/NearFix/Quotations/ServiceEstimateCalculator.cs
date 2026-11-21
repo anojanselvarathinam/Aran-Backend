@@ -51,7 +51,16 @@ internal static class ServiceEstimateCalculator
         if (prices is not { Labor: decimal labor, InspectionFee: decimal inspectionFee, MaterialsOrParts: decimal parts })
             return new ServiceEstimateResult(ServiceEstimateStatus.PricingUnavailable);
 
-        var estimate = new ServiceEstimate(labor, inspectionFee, parts, labor + inspectionFee + parts);
-        return new ServiceEstimateResult(ServiceEstimateStatus.Available, estimate);
+        try
+        {
+            var amounts = new ItemizedQuotationAmounts(labor, inspectionFee, parts);
+            var estimate = new ServiceEstimate(amounts.Labor, amounts.InspectionFee, amounts.MaterialsOrParts, amounts.Total);
+            return new ServiceEstimateResult(ServiceEstimateStatus.Available, estimate);
+        }
+        catch (OverflowException)
+        {
+            // An unrepresentable total cannot be returned as an estimate.
+            return new ServiceEstimateResult(ServiceEstimateStatus.PricingUnavailable);
+        }
     }
 }

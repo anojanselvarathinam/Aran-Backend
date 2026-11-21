@@ -18,6 +18,9 @@ public sealed partial class JwtBearerValidationTests
     [InlineData("itemized")]
     [InlineData("zero")]
     [InlineData("unavailable")]
+    [InlineData("overflow")]
+    [InlineData("precision-loss")]
+    [InlineData("exact-limit")]
     public async Task ServiceEstimate_ReturnsExactNonbindingResponseWithoutWriting(string scenario)
     {
         var categoryId = Guid.NewGuid();
@@ -26,6 +29,9 @@ public sealed partial class JwtBearerValidationTests
         {
             "zero" => new ServiceEstimatePrices(0, 0, 0),
             "unavailable" => new ServiceEstimatePrices(1000.25m, null, 2000.10m),
+            "overflow" => new ServiceEstimatePrices(decimal.MaxValue, 1m, 0m),
+            "precision-loss" => new ServiceEstimatePrices(decimal.MaxValue - 1m, 0.01m, 0m),
+            "exact-limit" => new ServiceEstimatePrices(decimal.MaxValue - 1m, 0.5m, 0.5m),
             _ => new ServiceEstimatePrices(1000.25m, 180m, 2000.10m)
         };
         var fixture = new EstimateFixture(new ServiceEstimateInput(ProfileInput(categoryId), prices));
@@ -42,7 +48,7 @@ public sealed partial class JwtBearerValidationTests
         var estimate = json.RootElement;
         Assert.Equal("LKR", estimate.GetProperty("currency").GetString());
         var actualFields = estimate.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal);
-        if (scenario == "unavailable")
+        if (scenario is "unavailable" or "overflow" or "precision-loss")
         {
             Assert.Equal(new[] { "currency", "status" }, actualFields);
             Assert.Equal("PricingUnavailable", estimate.GetProperty("status").GetString());
@@ -54,7 +60,13 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(prices.Labor!.Value, estimate.GetProperty("labor").GetDecimal());
             Assert.Equal(prices.InspectionFee!.Value, estimate.GetProperty("inspectionFee").GetDecimal());
             Assert.Equal(prices.MaterialsOrParts!.Value, estimate.GetProperty("materialsOrParts").GetDecimal());
-            Assert.Equal(scenario == "zero" ? 0m : 3180.35m, estimate.GetProperty("total").GetDecimal());
+            var expectedTotal = scenario switch
+            {
+                "zero" => 0m,
+                "exact-limit" => decimal.MaxValue,
+                _ => 3180.35m
+            };
+            Assert.Equal(expectedTotal, estimate.GetProperty("total").GetDecimal());
         }
 
         Assert.Equal(1, fixture.Reads);
