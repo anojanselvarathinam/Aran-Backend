@@ -140,6 +140,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(booking.ServiceName, summary.GetProperty("serviceName").GetString());
         Assert.True(booking.RequestedAt.EqualsExact(summary.GetProperty("requestedAt").GetDateTimeOffset()));
         Assert.Equal("Pending provider confirmation", summary.GetProperty("status").GetString());
+        await AssertSummaryBookingUnchangedAsync(host, booking);
     }
 
     [Theory]
@@ -158,6 +159,7 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
         Assert.Empty(lookup.Calls);
+        await AssertSummaryBookingUnchangedAsync(host, booking);
     }
 
     [Fact]
@@ -174,11 +176,13 @@ public sealed partial class JwtBearerValidationTests
         Assert.Empty(missingBody);
         Assert.Equal("no-store", Assert.Single(missing.Headers.GetValues("Cache-Control")));
         Assert.False(missing.Headers.Contains("Link"));
+        await AssertSummaryBookingUnchangedAsync(customerHost, booking);
 
         BookingActor?[] denied =
         [
             null,
             new BookingActor(Guid.NewGuid(), BookingActorRole.Customer),
+            new BookingActor(Guid.NewGuid(), BookingActorRole.Provider),
             new BookingActor(booking.CustomerId, BookingActorRole.Provider),
             new BookingActor(booking.ProviderId, BookingActorRole.Customer)
         ];
@@ -193,7 +197,23 @@ public sealed partial class JwtBearerValidationTests
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
             Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
             Assert.False(response.Headers.Contains("Link"));
+            await AssertSummaryBookingUnchangedAsync(host, booking);
         }
+    }
+
+    private static async Task AssertSummaryBookingUnchangedAsync(WebApplication host, Booking expected)
+    {
+        var saved = await ReadBookingAsync(host, expected.Id);
+        Assert.Equal(
+            (expected.CustomerId, expected.ProviderId, expected.CategoryId, expected.ServiceName, expected.ServiceAreaKey),
+            (saved.CustomerId, saved.ProviderId, saved.CategoryId, saved.ServiceName, saved.ServiceAreaKey));
+        Assert.Equal(
+            (expected.Status, expected.SelectedPaymentMethod, expected.WorkConfirmedAtUtc,
+                expected.CashAcknowledgedAtUtc, expected.CompletedAtUtc),
+            (saved.Status, saved.SelectedPaymentMethod, saved.WorkConfirmedAtUtc,
+                saved.CashAcknowledgedAtUtc, saved.CompletedAtUtc));
+        Assert.True(expected.RequestedAt.EqualsExact(saved.RequestedAt));
+        Assert.True(expected.CreatedAtUtc.EqualsExact(saved.CreatedAtUtc));
     }
 
     private static string BookingPath(Guid id) => $"/api/nearfix/bookings/{id}";
