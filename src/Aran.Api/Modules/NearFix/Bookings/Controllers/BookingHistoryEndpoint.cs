@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Security;
+using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
@@ -51,13 +52,26 @@ internal static class BookingHistoryEndpoint
                 || pageSize is < 1 or > MaxPageSize))
             return Results.BadRequest();
 
+        string? status = null;
+        if (parameters.TryGetValue("status", out var statuses))
+        {
+            if (statuses.Count != 1 || statuses[0] is not (BookingStatus.Pending or BookingStatus.ProviderConfirmed
+                or BookingStatus.OnTheWay or BookingStatus.WorkFinished or BookingStatus.Completed))
+                return Results.BadRequest();
+
+            status = statuses[0];
+        }
+
         var cancellationToken = httpContext.RequestAborted;
         var bookingsQuery = dbContext.Bookings.AsNoTracking();
         var query = role == BookingActorRole.Customer
             ? bookingsQuery.Where(booking => booking.CustomerId == actor.Id)
             : bookingsQuery.Where(booking => booking.ProviderId == actor.Id);
 
-        // Resolve the page anchor within the same actor scope as the history query.
+        if (status is not null)
+            query = query.Where(booking => booking.Status == status);
+
+        // Resolve the anchor within the same actor and status scope as the page.
         if (parameters.TryGetValue("cursor", out var cursors))
         {
             if (cursors.Count != 1 || !Guid.TryParseExact(cursors[0], "D", out var cursorId) || cursorId == Guid.Empty)
@@ -80,11 +94,15 @@ internal static class BookingHistoryEndpoint
         if (bookings.Count > pageSize)
         {
             bookings.RemoveAt(pageSize);
-            var next = QueryHelpers.AddQueryString(path, new Dictionary<string, string?>
+            var nextParameters = new Dictionary<string, string?>
             {
                 ["limit"] = pageSize.ToString(CultureInfo.InvariantCulture),
                 ["cursor"] = bookings[^1].Id.ToString("D")
-            });
+            };
+            if (status is not null)
+                nextParameters["status"] = status;
+
+            var next = QueryHelpers.AddQueryString(path, nextParameters);
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
 

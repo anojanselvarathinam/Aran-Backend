@@ -232,7 +232,7 @@ public sealed partial class JwtBearerValidationTests
 
     private async Task<WebApplication> CreateTestHostAsync(
         IBookingActorLookup? lookup = null, Booking? booking = null, IBookingProviderProfileLookup? providerLookup = null,
-        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false, TimeProvider? bookingClock = null, IProviderDiscoverySource? discoverySource = null, IProviderProfileDetailsSource? profileSource = null, IServiceEstimateSource? estimateSource = null, bool mapBookingHistory = false, bool mapProviderBookingHistory = false)
+        bool mapBookingStatus = false, bool mapBookingMessageSend = false, bool mapBookingMessageHistory = false, bool mapPaymentMethod = false, bool mapDemoCheckout = false, bool mapWorkConfirmation = false, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workInterceptor = null, bool mapCashAcknowledgment = false, bool mapCompletion = false, bool mapReview = false, TimeProvider? bookingClock = null, IProviderDiscoverySource? discoverySource = null, IProviderProfileDetailsSource? profileSource = null, IServiceEstimateSource? estimateSource = null, bool mapBookingHistory = false, bool mapProviderBookingHistory = false, bool mapBookingDashboards = false)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.WebHost.UseTestServer();
@@ -245,7 +245,7 @@ public sealed partial class JwtBearerValidationTests
             builder.Services.AddSingleton<IProviderProfileDetailsSource>(profileSource);
         if (estimateSource is not null)
             builder.Services.AddSingleton<IServiceEstimateSource>(estimateSource);
-        if (booking is not null || providerLookup is not null || discoverySource is not null || profileSource is not null || estimateSource is not null || mapBookingHistory || mapProviderBookingHistory)
+        if (booking is not null || providerLookup is not null || discoverySource is not null || profileSource is not null || estimateSource is not null || mapBookingHistory || mapProviderBookingHistory || mapBookingDashboards)
         {
             var databaseName = Guid.NewGuid().ToString();
             builder.Services.AddDbContext<AranDbContext>(options =>
@@ -309,6 +309,9 @@ public sealed partial class JwtBearerValidationTests
 
         if (mapProviderBookingHistory)
             app.MapNearFixProviderBookingHistory();
+
+        if (mapBookingDashboards)
+            app.MapNearFixBookingDashboards();
 
         if (discoverySource is not null)
             app.MapNearFixProviderDiscovery();
