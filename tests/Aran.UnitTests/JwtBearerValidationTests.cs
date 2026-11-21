@@ -320,7 +320,10 @@ public sealed partial class JwtBearerValidationTests
             app.MapNearFixBookingCompletion();
 
         if (mapReview)
+        {
             app.MapNearFixBookingReview();
+            app.MapNearFixBookingReviewReadback();
+        }
 
         await app.StartAsync();
         return app;

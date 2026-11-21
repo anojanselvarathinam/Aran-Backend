@@ -1,4 +1,5 @@
 ﻿using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Feedback;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -15,6 +16,37 @@ internal static class BookingReviewEndpoint
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser());
+
+    public static RouteHandlerBuilder MapNearFixBookingReviewReadback(this IEndpointRouteBuilder endpoints) =>
+        endpoints.MapGet("/api/nearfix/bookings/{bookingId:guid}/review", ReadAsync)
+            .WithMetadata(new NoStoreBearerChallenge())
+            .RequireAuthorization(policy => policy
+                .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser());
+
+    private static async Task<IResult> ReadAsync(
+        Guid bookingId,
+        HttpContext httpContext,
+        [FromServices] JwtBookingActorResolver actorResolver,
+        [FromServices] AranDbContext dbContext)
+    {
+        httpContext.Response.Headers.CacheControl = "no-store";
+        if (await actorResolver.ResolveAsync(httpContext) is not { Role: BookingActorRole.Customer } customer)
+            return Results.NotFound();
+
+        var cancellationToken = httpContext.RequestAborted;
+        var booking = await dbContext.Bookings.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == bookingId, cancellationToken);
+        if (booking is null || !customer.IsParticipant(booking))
+            return Results.NotFound();
+
+        var review = await dbContext.Set<BookingReview>().AsNoTracking()
+            .Where(row => row.BookingId == bookingId)
+            .Select(row => new { reviewId = row.Id, row.Rating, row.Comment, row.CreatedAtUtc })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return review is null ? Results.NotFound() : Results.Ok(review);
+    }
 
     private static async Task<IResult> CreateAsync(
         Guid bookingId,

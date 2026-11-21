@@ -123,6 +123,100 @@ public sealed partial class JwtBearerValidationTests
         Assert.Single(reviews, review => review.BookingId == booking.Id);
     }
 
+    [Theory]
+    [InlineData("review comment")]
+    [InlineData(null)]
+    public async Task ReviewReadback_ReturnsExactlyTheCustomersSubmittedReview(string? comment)
+    {
+        var booking = CompletedReviewFixture();
+        await using var host = await CreateTestHostAsync(PaymentCustomer(booking), booking, mapReview: true);
+        var token = CreateToken();
+
+        using var created = await PostReviewAsync(host, booking.Id, token, 5, comment);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var saved = Assert.Single(await ReadReviewsAsync(host));
+
+        using var response = await GetReviewAsync(host, booking.Id, token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var review = body.RootElement;
+        Assert.Equal(new[] { "comment", "createdAtUtc", "rating", "reviewId" },
+            review.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
+        Assert.Equal(saved.Id, review.GetProperty("reviewId").GetGuid());
+        Assert.Equal(5, review.GetProperty("rating").GetInt32());
+        Assert.Equal(comment, review.GetProperty("comment").GetString());
+        Assert.True(saved.CreatedAtUtc.EqualsExact(review.GetProperty("createdAtUtc").GetDateTimeOffset()));
+        await AssertReviewReadbackPreservedStateAsync(host, booking, saved);
+    }
+
+    [Theory]
+    [InlineData("missing-token", HttpStatusCode.Unauthorized)]
+    [InlineData("invalid-token", HttpStatusCode.Unauthorized)]
+    [InlineData("assigned-provider", HttpStatusCode.NotFound)]
+    [InlineData("other-provider", HttpStatusCode.NotFound)]
+    [InlineData("other-customer", HttpStatusCode.NotFound)]
+    [InlineData("unmapped", HttpStatusCode.NotFound)]
+    [InlineData("missing-booking", HttpStatusCode.NotFound)]
+    [InlineData("missing-review", HttpStatusCode.NotFound)]
+    public async Task ReviewReadback_RejectsDeniedOrMissingRequestsWithoutChangingStoredData(
+        string scenario, HttpStatusCode expectedStatus)
+    {
+        var booking = CompletedReviewFixture();
+        BookingActor? actor = scenario switch
+        {
+            "assigned-provider" => new(booking.ProviderId, BookingActorRole.Provider),
+            "other-provider" => new(Guid.NewGuid(), BookingActorRole.Provider),
+            "other-customer" => new(Guid.NewGuid(), BookingActorRole.Customer),
+            "unmapped" => null,
+            _ => new(booking.CustomerId, BookingActorRole.Customer)
+        };
+        await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapReview: true);
+        BookingReview saved;
+        if (scenario == "missing-review")
+        {
+            saved = await SeedUnrelatedReviewAsync(host);
+        }
+        else
+        {
+            saved = new BookingReview(Guid.NewGuid(), booking.Id, booking.CustomerId, booking.ProviderId,
+                4, "Existing review", DateTimeOffset.UnixEpoch);
+            await using var scope = host.Services.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            context.Add(saved);
+            await context.SaveChangesAsync();
+        }
+
+        var token = scenario == "missing-token" ? null : CreateToken(scenario == "invalid-token" ? "wrong-signature" : null);
+        var bookingId = scenario == "missing-booking" ? Guid.NewGuid() : booking.Id;
+        using var response = await GetReviewAsync(host, bookingId, token);
+
+        Assert.Equal(expectedStatus, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Null(response.Content.Headers.ContentType);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+        if (expectedStatus == HttpStatusCode.Unauthorized)
+            Assert.Contains(response.Headers.WwwAuthenticate, challenge => challenge.Scheme == "Bearer");
+        await AssertReviewReadbackPreservedStateAsync(host, booking, saved);
+    }
+
+    private static async Task AssertReviewReadbackPreservedStateAsync(
+        WebApplication host, Booking booking, BookingReview review)
+    {
+        Assert.Equal(review, Assert.Single(await ReadReviewsAsync(host)));
+        await AssertSummaryBookingUnchangedAsync(host, booking);
+    }
+
+    private static async Task<HttpResponseMessage> GetReviewAsync(WebApplication host, Guid id, string? token)
+    {
+        using var client = host.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/nearfix/bookings/{id}/review");
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await client.SendAsync(request);
+    }
+
     private static Booking CompletedReviewFixture()
     {
         var booking = CreateBooking();
