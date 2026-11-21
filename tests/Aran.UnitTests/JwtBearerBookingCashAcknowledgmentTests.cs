@@ -54,6 +54,7 @@ public sealed partial class JwtBearerValidationTests
         await using var host = await CreateTestHostAsync(new RecordingLookup(new BookingActor(booking.ProviderId, BookingActorRole.Provider)), booking, mapCashAcknowledgment: true);
         using var response = await PutCashAcknowledgmentAsync(host, booking.Id, invalid is null ? null : CreateToken(invalid));
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         await AssertCashStateAsync(host, booking, null);
     }
 
@@ -69,7 +70,8 @@ public sealed partial class JwtBearerValidationTests
         await AssertCashStateAsync(owner, booking, null);
 
         BookingActor?[] denied = [null, new(Guid.NewGuid(), BookingActorRole.Provider),
-            new(booking.ProviderId, BookingActorRole.Customer), new(booking.CustomerId, BookingActorRole.Customer)];
+            new(booking.ProviderId, BookingActorRole.Customer), new(booking.CustomerId, BookingActorRole.Customer),
+            new(Guid.NewGuid(), BookingActorRole.Customer)];
         foreach (var actor in denied)
         {
             await using var host = await CreateTestHostAsync(new RecordingLookup(actor), booking, mapCashAcknowledgment: true);
@@ -82,13 +84,22 @@ public sealed partial class JwtBearerValidationTests
     }
 
     [Theory]
+    [InlineData(BookingStatus.Pending, true)]
+    [InlineData(BookingStatus.ProviderConfirmed, true)]
     [InlineData(BookingStatus.OnTheWay, true)]
+    [InlineData(BookingStatus.Completed, true)]
     [InlineData(BookingStatus.WorkFinished, false)]
-    public async Task CashAcknowledgment_RejectsWrongStageOrNonCashWithoutWriting(string status, bool cash)
+    [InlineData(BookingStatus.WorkFinished, null)]
+    public async Task CashAcknowledgment_RejectsWrongStageOrNonCashWithoutWriting(string status, bool? cash)
     {
         var booking = NewCashFixture();
         booking.Status = status;
-        booking.SelectedPaymentMethod = cash ? PaymentMethod.Cash : PaymentMethod.OnlineDemo;
+        booking.SelectedPaymentMethod = cash switch
+        {
+            true => PaymentMethod.Cash,
+            false => PaymentMethod.OnlineDemo,
+            null => null
+        };
         await using var host = await CreateTestHostAsync(new RecordingLookup(new BookingActor(booking.ProviderId, BookingActorRole.Provider)), booking, mapCashAcknowledgment: true);
         using var response = await PutCashAcknowledgmentAsync(host, booking.Id, CreateToken());
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
