@@ -48,7 +48,7 @@ public sealed class JwtTokenService
             throw new ArgumentException("At least one verified role is required.", nameof(verifiedRoles));
         }
 
-        var roleScopes = verifiedRoles.Select(role =>
+        var validatedRoles = verifiedRoles.Select(role =>
         {
             if (role is null ||
                 !AllowedRoleScopes.TryGetValue(role.RoleCode, out var expectedScope) ||
@@ -57,12 +57,29 @@ public sealed class JwtTokenService
                 throw new InvalidOperationException("A login role has an invalid role and scope assignment.");
             }
 
-            return new Dictionary<string, string>(StringComparer.Ordinal)
+            return (RoleCode: role.RoleCode, RoleScope: new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["roleCode"] = role.RoleCode,
                 ["scope"] = role.Scope
-            };
-        }).ToArray();
+            });
+        })
+        .DistinctBy(role => role.RoleCode, StringComparer.Ordinal)
+        .ToArray();
+
+        var roleScopes = validatedRoles
+            .Select(role => role.RoleScope)
+            .ToArray();
+
+        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            [JwtRegisteredClaimNames.Sub] = verifiedUserId.ToString("D"),
+            [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
+            ["role_scopes"] = roleScopes
+        };
+
+        claims["role"] = validatedRoles
+            .Select(role => role.RoleCode)
+            .ToArray();
 
         var issuedAtUtc = DateTimeOffset.UtcNow;
         var expiresAtUtc = issuedAtUtc.Add(AccessTokenLifetime);
@@ -76,12 +93,7 @@ public sealed class JwtTokenService
             SigningCredentials = new SigningCredentials(
                 _signingKey,
                 SecurityAlgorithms.HmacSha256),
-            Claims = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                [JwtRegisteredClaimNames.Sub] = verifiedUserId.ToString("D"),
-                [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
-                ["role_scopes"] = roleScopes
-            }
+            Claims = claims
         };
 
         var encodedToken = new JsonWebTokenHandler().CreateToken(tokenDescriptor);

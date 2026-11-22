@@ -3,8 +3,12 @@ using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
+using Aran.Api.Infrastructure.Security;
+using Aran.Api.Controllers;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
@@ -84,10 +88,35 @@ builder.Services
             ValidateLifetime = true,
             RequireExpirationTime = true,
             RequireSignedTokens = true,
+            RoleClaimType = "role",
             ClockSkew = TimeSpan.FromSeconds(30),
             ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
         };
     });
+
+builder.Services.AddSingleton<IAuthorizationHandler, RoleScopeAuthorizationHandler>();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("SharedAdmin", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("admin", "shared")));
+
+    options.AddPolicy("SharedNormalUser", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("normal_user", "shared")));
+
+    options.AddPolicy("NearFixServiceProvider", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("service_provider", "nearfix")));
+
+    options.AddPolicy("RescueLinkDonor", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("donor", "rescuelink")));
+
+    options.AddPolicy("RescueLinkVolunteer", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("volunteer", "rescuelink")));
+});
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -120,10 +149,54 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // Add Controllers
-builder.Services.AddControllers();
+builder.Services.AddControllers(options =>
+{
+    if (!builder.Environment.IsDevelopment())
+    {
+        options.Conventions.Add(new RemoveDevelopmentAuthTestEndpointConvention());
+    }
+});
 
 // Enable OpenAPI documentation
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options =>
+{
+    options.AddDocumentTransformer((document, _, _) =>
+    {
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??=
+            new Dictionary<string, IOpenApiSecurityScheme>(StringComparer.Ordinal);
+        document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT"
+        };
+
+        return Task.CompletedTask;
+    });
+
+    options.AddOperationTransformer((operation, context, _) =>
+    {
+        var endpointMetadata = context.Description.ActionDescriptor.EndpointMetadata;
+        var requiresAuthorization = endpointMetadata
+            .OfType<IAuthorizeData>()
+            .Any();
+        var allowsAnonymous = endpointMetadata
+            .OfType<IAllowAnonymous>()
+            .Any();
+
+        if (requiresAuthorization && !allowsAnonymous)
+        {
+            operation.Security ??= new List<OpenApiSecurityRequirement>();
+            operation.Security.Add(new OpenApiSecurityRequirement
+            {
+                [new OpenApiSecuritySchemeReference("Bearer", context.Document)] = new List<string>()
+            });
+        }
+
+        return Task.CompletedTask;
+    });
+});
 
 var app = builder.Build();
 
