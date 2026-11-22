@@ -1,6 +1,12 @@
 
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.IdentityModel.Tokens;
+using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,6 +22,102 @@ if (string.IsNullOrWhiteSpace(connectionString))
 
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseNpgsql(connectionString));
+builder.Services.AddApiServices();
+
+var jwtIssuer = builder.Configuration["Jwt:Issuer"];
+var jwtAudience = builder.Configuration["Jwt:Audience"];
+var jwtSigningKeySetting = builder.Configuration["Jwt:SigningKey"];
+
+if (string.IsNullOrWhiteSpace(jwtIssuer))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:Issuer' is missing.");
+}
+
+if (string.IsNullOrWhiteSpace(jwtAudience))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:Audience' is missing.");
+}
+
+if (string.IsNullOrWhiteSpace(jwtSigningKeySetting))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:SigningKey' is missing.");
+}
+
+byte[] jwtSigningKeyBytes;
+try
+{
+    jwtSigningKeyBytes = Convert.FromBase64String(jwtSigningKeySetting);
+}
+catch (FormatException)
+{
+    throw new InvalidOperationException(
+        "Jwt:SigningKey must be a canonical Base64 value containing at least 32 random bytes.");
+}
+
+if (jwtSigningKeyBytes.Length < 32 ||
+    !string.Equals(
+        Convert.ToBase64String(jwtSigningKeyBytes),
+        jwtSigningKeySetting,
+        StringComparison.Ordinal))
+{
+    CryptographicOperations.ZeroMemory(jwtSigningKeyBytes);
+    throw new InvalidOperationException(
+        "Jwt:SigningKey must be a canonical Base64 value containing at least 32 random bytes.");
+}
+
+var jwtSigningKey = new SymmetricSecurityKey(jwtSigningKeyBytes);
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+        options.IncludeErrorDetails = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = jwtSigningKey,
+            ValidateIssuer = true,
+            ValidIssuer = jwtIssuer,
+            ValidateAudience = true,
+            ValidAudience = jwtAudience,
+            ValidateLifetime = true,
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+            ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
+        };
+    });
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("registration", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var normalizedIp = remoteIp is null
+            ? "unknown"
+            : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+
+        return RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey: normalizedIp,
+            factory: _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Too many registration requests. Try again later." },
+            cancellationToken);
+    };
+});
 
 // Add Controllers
 builder.Services.AddControllers();
@@ -89,6 +191,12 @@ if (app.Environment.IsDevelopment())
 
 // HTTPS Redirection
 app.UseHttpsRedirection();
+
+// Endpoint-specific rate limiting requires routing to select the policy first.
+app.UseRouting();
+app.UseRateLimiter();
+
+app.UseAuthentication();
 
 // Authorization
 app.UseAuthorization();
