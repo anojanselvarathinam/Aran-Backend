@@ -18,6 +18,7 @@ internal static class BookingHistoryEndpoint
     private const string ProviderPath = "/api/nearfix/provider/bookings";
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
+    private const int MaxSearchLength = 100;
     private static readonly string[] TimestampFormats =
         ["yyyy-MM-dd'T'HH:mmK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"];
 
@@ -81,6 +82,22 @@ internal static class BookingHistoryEndpoint
             categoryId = id;
         }
 
+        string? search = null;
+        Guid? searchId = null;
+        if (parameters.TryGetValue("search", out var searches))
+        {
+            if (searches.Count != 1 || searches[0] is not { Length: <= MaxSearchLength } value ||
+                string.IsNullOrWhiteSpace(value))
+                return Results.BadRequest();
+
+            search = value.Trim();
+            if (Guid.TryParse(search, out var bookingId))
+            {
+                searchId = bookingId;
+                search = bookingId.ToString("D");
+            }
+        }
+
         var cancellationToken = httpContext.RequestAborted;
         var bookingsQuery = dbContext.Bookings.AsNoTracking();
         var query = role == BookingActorRole.Customer
@@ -98,11 +115,19 @@ internal static class BookingHistoryEndpoint
         if (categoryId is { } category)
             query = query.Where(booking => booking.CategoryId == category);
 
+        if (searchId is { } exactId)
+            query = query.Where(booking => booking.Id == exactId);
+        else if (search is not null)
+            query = query.Where(booking => booking.ServiceName.Contains(search));
+
         var cursorProtector = dataProtection.CreateProtector("NearFix.BookingHistory.Cursor.v1",
             role.ToString(), actor.Id.ToString("D"), status ?? "none", FormatBound(fromUtc) ?? "none", FormatBound(toUtc) ?? "none");
 
         if (categoryId is { } cursorCategory)
             cursorProtector = cursorProtector.CreateProtector($"category:{cursorCategory:D}");
+
+        if (search is not null)
+            cursorProtector = cursorProtector.CreateProtector("search", search);
 
         // Verify the cursor scope, then resolve its anchor within the filtered query.
         if (parameters.TryGetValue("cursor", out var cursors))
@@ -141,6 +166,9 @@ internal static class BookingHistoryEndpoint
 
             if (categoryId is { } nextCategory)
                 nextParameters["categoryId"] = nextCategory.ToString("D");
+
+            if (search is not null)
+                nextParameters["search"] = search;
 
             var next = QueryHelpers.AddQueryString(path, nextParameters);
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
