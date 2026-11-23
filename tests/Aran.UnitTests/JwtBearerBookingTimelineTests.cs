@@ -90,6 +90,53 @@ public sealed partial class JwtBearerValidationTests
             "booking_created", empty.CreatedAtUtc);
         Assert.False(emptyPage.Headers.Contains("Link"));
 
+        const string messageFilter = "&eventType=message_sent";
+        using var creationOnly = await SendAsync(host, token, path + "?eventType=booking_created&limit=1");
+        AssertTimelineEvent(Assert.Single(await ReadTimelineAsync(creationOnly, booking.Id)), "booking_created", createdAt);
+        Assert.False(creationOnly.Headers.Contains("Link"));
+
+        using var allMessages = await SendAsync(host, token, path + "?eventType=message_sent");
+        var expectedMessages = events.Where(entry => entry.GetProperty("type").GetString() == "message_sent")
+            .Select(entry => entry.GetRawText()).ToArray();
+        Assert.Equal(expectedMessages, (await ReadTimelineAsync(allMessages, booking.Id)).Select(entry => entry.GetRawText()));
+
+        var filteredNext = path + "?limit=1" + messageFilter;
+        for (var index = 0; index < expectedMessages.Length; index++)
+        {
+            using var page = await SendAsync(host, token, filteredNext);
+            Assert.Equal(expectedMessages[index], Assert.Single(await ReadTimelineAsync(page, booking.Id)).GetRawText());
+            if (index == expectedMessages.Length - 1)
+            {
+                Assert.False(page.Headers.Contains("Link"));
+                break;
+            }
+
+            filteredNext = TimelineNextLink(page, path);
+            Assert.EndsWith(messageFilter, filteredNext);
+            if (index == 0)
+            {
+                foreach (var invalidScope in new[]
+                {
+                    filteredNext.Replace(messageFilter, ""),
+                    filteredNext.Replace(messageFilter, "&eventType=booking_created"),
+                    firstLink + messageFilter
+                })
+                {
+                    using var rejected = await SendAsync(host, token, invalidScope);
+                    await AssertTimelineBadPaginationAsync(rejected);
+                }
+
+                lookup.Actor = HistoryActor(booking, !forProvider);
+                using var filteredReplay = await SendAsync(host, token, filteredNext);
+                await AssertTimelineBadPaginationAsync(filteredReplay);
+                lookup.Actor = HistoryActor(booking, forProvider);
+            }
+        }
+
+        using var emptyMessages = await SendAsync(host, token, TimelinePath(empty.Id) + "?limit=1" + messageFilter);
+        Assert.Empty(await ReadTimelineAsync(emptyMessages, empty.Id));
+        Assert.False(emptyMessages.Headers.Contains("Link"));
+
         using var challenge = await SendAsync(host, null, path + "?limit=0");
         Assert.Equal(HttpStatusCode.Unauthorized, challenge.StatusCode);
         Assert.Equal("Bearer", Assert.Single(challenge.Headers.WwwAuthenticate).Scheme);
@@ -97,7 +144,7 @@ public sealed partial class JwtBearerValidationTests
 
         foreach (var id in new[] { other.Id, Guid.NewGuid() })
         {
-            using var hidden = await SendAsync(host, token, TimelinePath(id) + "?limit=0");
+            using var hidden = await SendAsync(host, token, TimelinePath(id) + "?eventType=unknown&limit=0");
             await AssertTimelineHiddenAsync(hidden);
         }
 
@@ -171,6 +218,11 @@ public sealed partial class JwtBearerValidationTests
     }
 
     [Theory]
+    [InlineData("?eventType=")]
+    [InlineData("?eventType=unknown")]
+    [InlineData("?eventType=Message_sent")]
+    [InlineData("?eventType=message_sent&eventType=message_sent")]
+    [InlineData("?eventType=booking_created&eventType=message_sent")]
     [InlineData("?limit=0")]
     [InlineData("?limit=101")]
     [InlineData("?limit=1.5")]

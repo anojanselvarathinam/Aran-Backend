@@ -15,6 +15,9 @@ namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
 
 internal static class BookingTimelineEndpoint
 {
+    private const string BookingCreated = "booking_created";
+    private const string MessageSent = "message_sent";
+
     public static RouteHandlerBuilder MapNearFixBookingTimeline(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapGet("/api/nearfix/bookings/{bookingId:guid}/timeline", ReadAsync)
             .WithMetadata(new NoStoreBearerChallenge())
@@ -38,6 +41,15 @@ internal static class BookingTimelineEndpoint
             return Results.NotFound();
 
         var parameters = context.Request.Query;
+        string? eventType = null;
+        if (parameters.TryGetValue("eventType", out var eventTypes))
+        {
+            if (eventTypes.Count != 1 || eventTypes[0] is not (BookingCreated or MessageSent))
+                return Results.BadRequest();
+
+            eventType = eventTypes[0];
+        }
+
         int? limit = null;
         if (parameters.TryGetValue("limit", out var limits))
         {
@@ -48,14 +60,17 @@ internal static class BookingTimelineEndpoint
             limit = size;
         }
 
-        var creation = new TimelineEvent("booking_created", booking.CreatedAtUtc.ToUniversalTime());
-        var includeCreation = true;
+        var creation = new TimelineEvent(BookingCreated, booking.CreatedAtUtc.ToUniversalTime());
+        var includeCreation = eventType != MessageSent;
         var query = dbContext.Set<BookingChatMessage>().AsNoTracking()
             .Where(message => message.BookingId == bookingId);
         var protector = limit is int pageSize
             ? dataProtection.CreateProtector("NearFix.BookingTimeline.Cursor.v1", bookingId.ToString("D"),
                 actor.Id.ToString("D"), actor.Role.ToString(), pageSize.ToString(CultureInfo.InvariantCulture))
             : null;
+        if (protector is not null && eventType is not null)
+            protector = protector.CreateProtector(eventType);
+
         if (parameters.TryGetValue("cursor", out var cursors))
         {
             if (protector is null || cursors.Count != 1 ||
@@ -64,7 +79,7 @@ internal static class BookingTimelineEndpoint
 
             if (messageId is { } id)
             {
-                includeCreation = timestamp < creation.OccurredAtUtc;
+                includeCreation = includeCreation && timestamp < creation.OccurredAtUtc;
                 query = query.Where(message => message.CreatedAtUtc > timestamp ||
                     (message.CreatedAtUtc >= timestamp && message.Id.CompareTo(id) > 0));
             }
@@ -78,6 +93,9 @@ internal static class BookingTimelineEndpoint
             }
         }
 
+        if (eventType == BookingCreated)
+            return Results.Ok(new Timeline(bookingId, [creation]));
+
         var ordered = query.OrderBy(message => message.CreatedAtUtc)
             .ThenBy(message => message.Id)
             .Select(message => new { message.Id, message.CreatedAtUtc });
@@ -85,7 +103,7 @@ internal static class BookingTimelineEndpoint
             .ToListAsync(cancellationToken);
 
         var events = messages.Select(message =>
-            new TimelineEvent("message_sent", message.CreatedAtUtc.ToUniversalTime(), message.Id)).ToList();
+            new TimelineEvent(MessageSent, message.CreatedAtUtc.ToUniversalTime(), message.Id)).ToList();
         if (includeCreation)
         {
             var creationIndex = events.FindIndex(entry => entry.OccurredAtUtc >= creation.OccurredAtUtc);
@@ -99,7 +117,8 @@ internal static class BookingTimelineEndpoint
                 new Dictionary<string, string?>
                 {
                     ["limit"] = count.ToString(CultureInfo.InvariantCulture),
-                    ["cursor"] = WriteCursor(protector!, events[^1])
+                    ["cursor"] = WriteCursor(protector!, events[^1]),
+                    ["eventType"] = eventType
                 });
             context.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
