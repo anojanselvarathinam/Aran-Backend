@@ -295,6 +295,7 @@ public sealed partial class JwtBearerValidationTests
         if (booking is not null)
         {
             app.MapNearFixBookingSummary();
+            app.MapNearFixBookingMilestones();
             await using var scope = app.Services.CreateAsyncScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<AranDbContext>();
             dbContext.Bookings.Add(booking);
