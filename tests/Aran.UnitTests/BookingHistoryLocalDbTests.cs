@@ -14,10 +14,11 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Aran.UnitTests;
 
-public sealed class BookingHistoryLocalDbTests
+public sealed class BookingHistoryLocalDbTests(ITestOutputHelper output)
 {
     [DisposableLocalDbFact]
     public async Task History_PagesBySqlServerOrderWithinEachActorScope()
@@ -53,6 +54,8 @@ public sealed class BookingHistoryLocalDbTests
         pending.Status = BookingStatus.Pending;
         pending.CreatedAtUtc = instant;
         Booking[] fixtures = [second, older, providerOnly, first, customerOnly, pending];
+        foreach (var booking in fixtures)
+            booking.CategoryId = first.CategoryId;
         var fixtureIds = fixtures.Select(booking => booking.Id).ToArray();
 
         await using var transaction = await connection.BeginTransactionAsync();
@@ -68,6 +71,21 @@ public sealed class BookingHistoryLocalDbTests
                     Mapping(issuer, "provider", provider, BookingActorRole.Provider),
                     Mapping(issuer, "other-provider", otherProvider, BookingActorRole.Provider));
                 await writer.SaveChangesAsync();
+            }
+
+            bool matchesUppercase;
+            await using (var probe = new AranDbContext(options))
+            {
+                await probe.Database.UseTransactionAsync(transaction);
+                var collation = await probe.Database.SqlQueryRaw<string>("""
+                    SELECT collation_name AS [Value] FROM sys.columns
+                    WHERE object_id = OBJECT_ID(N'dbo.Bookings') AND name = N'ServiceName'
+                    """).SingleAsync();
+                matchesUppercase = await probe.Database.SqlQuery<bool>($"""
+                    SELECT CAST(CASE WHEN CHARINDEX(N'HISTORY', [ServiceName]) > 0 THEN 1 ELSE 0 END AS bit) AS [Value]
+                    FROM [dbo].[Bookings] WHERE [Id] = {first.Id}
+                    """).SingleAsync();
+                output.WriteLine($"ServiceName collation: {collation}. Uppercase HISTORY matches lowercase history: {matchesUppercase}.");
             }
 
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
@@ -104,9 +122,9 @@ public sealed class BookingHistoryLocalDbTests
             await AssertHistoryAsync(client, providerPath, providerToken, otherProviderToken,
                 [providerOnly, first, second, older, pending], customerOnly);
             await AssertDateRangeAsync(client, customerPath, providerPath, customerToken, providerToken,
-                otherCustomerToken, first, second);
+                otherCustomerToken, first, second, providerOnly, matchesUppercase);
             await AssertDateRangeAsync(client, providerPath, customerPath, providerToken, customerToken,
-                otherProviderToken, first, second);
+                otherProviderToken, first, second, customerOnly, matchesUppercase);
 
             await using var reader = new AranDbContext(options);
             await reader.Database.UseTransactionAsync(transaction);
@@ -173,9 +191,31 @@ public sealed class BookingHistoryLocalDbTests
     }
 
     private static async Task AssertDateRangeAsync(HttpClient client, string path, string oppositePath,
-        string token, string oppositeToken, string otherActorToken, Booking first, Booking second)
+        string token, string oppositeToken, string otherActorToken, Booking first, Booking second, Booking foreign,
+        bool matchesUppercase)
     {
-        const string filters = "&status=work_finished&fromUtc=2030-01-02T14:30:00%2B05:30&toUtc=2030-01-02T05:00:00-05:00";
+        var category = $"&categoryId={first.CategoryId:D}";
+        var filters = "&status=work_finished&fromUtc=2030-01-02T14:30:00%2B05:30&toUtc=2030-01-02T05:00:00-05:00"
+            + category;
+        using var exact = await GetAsync(client, $"{path}?search=%20{second.Id:D}%20{filters}", token);
+        await AssertPageAsync(exact, [second]);
+        foreach (var id in new[] { foreign.Id, Guid.NewGuid() })
+        {
+            using var missing = await GetAsync(client, $"{path}?search={id:D}", token);
+            await AssertPageAsync(missing, []);
+        }
+        using var wrongCategory = await GetAsync(client, $"{path}?search={second.Id:D}&categoryId={Guid.NewGuid():D}", token);
+        await AssertPageAsync(wrongCategory, []);
+
+        using var uppercase = await GetAsync(client, path + "?search=HISTORY" + filters, token);
+        await AssertPageAsync(uppercase, matchesUppercase ? [first, second] : []);
+        foreach (var invalid in new[] { "", "%20", "history&search=history", new string('x', 101) })
+        {
+            using var rejected = await GetAsync(client, $"{path}?search={invalid}", token);
+            await AssertRejectedSearchAsync(rejected);
+        }
+
+        filters += "&search=%20history%20";
         const string from = "fromUtc=2030-01-02T09%3A00%3A00.0000000Z";
         const string to = "toUtc=2030-01-02T10%3A00%3A00.0000000Z";
         using var full = await GetAsync(client, path + "?limit=100" + filters, token);
@@ -190,6 +230,8 @@ public sealed class BookingHistoryLocalDbTests
         Assert.Contains("&status=work_finished", link);
         Assert.Contains(from, link);
         Assert.Contains(to, link);
+        Assert.Contains(category, link);
+        Assert.Contains("&search=history", link);
         var next = link[1..link.IndexOf('>')];
 
         using var continuation = await GetAsync(client, next, token);
@@ -199,6 +241,9 @@ public sealed class BookingHistoryLocalDbTests
         (string Path, string Token)[] mismatches =
         [
             (next, otherActorToken),
+            (next.Replace("&search=history", "&search=story", StringComparison.Ordinal), token),
+            (next.Replace("&search=history", "", StringComparison.Ordinal), token),
+            (next.Replace(category, "", StringComparison.Ordinal), token),
             (oppositePath + next[path.Length..], oppositeToken),
             (next.Replace("&status=work_finished", "", StringComparison.Ordinal), token),
             (next.Replace(from, "fromUtc=2030-01-02T08%3A00%3A00Z", StringComparison.Ordinal), token),
@@ -217,6 +262,14 @@ public sealed class BookingHistoryLocalDbTests
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.True(denied.Headers.CacheControl?.NoStore);
         Assert.Empty(await denied.Content.ReadAsStringAsync());
+    }
+
+    private static async Task AssertRejectedSearchAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+        Assert.False(response.Headers.Contains("Link"));
     }
 
     private static async Task AssertPageAsync(HttpResponseMessage response, Booking[] expected)
