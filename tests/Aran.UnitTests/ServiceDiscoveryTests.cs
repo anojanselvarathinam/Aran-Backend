@@ -1,0 +1,233 @@
+using System.Net;
+using System.Net.Http.Json;
+using Aran.Api.Configuration;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.ServiceCategories;
+using Aran.Api.Modules.NearFix.ServiceDiscovery;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+
+namespace Aran.UnitTests;
+
+public sealed class ServiceDiscoveryTests : IDisposable
+{
+    private const string Route = "/api/service-discovery";
+    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly DbContextOptions<AranDbContext> _options;
+    private readonly IHost _host;
+    private readonly HttpClient _client;
+
+    public ServiceDiscoveryTests()
+    {
+        _connection.Open();
+        _connection.CreateCollation("nearfix_service_category_name_ci",
+            (left, right) => string.Compare(left, right, StringComparison.OrdinalIgnoreCase));
+        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
+        using (var db = new AranDbContext(_options))
+        {
+            db.Database.EnsureCreated();
+        }
+
+        _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer()
+            .ConfigureServices(services =>
+            {
+                services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection));
+                services.AddProviderServices();
+                services.AddServiceDiscoveryServices();
+                services.AddControllers().AddApplicationPart(typeof(ServiceDiscoveryController).Assembly);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+                app.UseEndpoints(endpoints => endpoints.MapControllers());
+            })).Start();
+        _client = _host.GetTestClient();
+    }
+
+    [Fact]
+    public async Task SearchReturnsEmptyResultsWhenNoProvidersMatch()
+    {
+        var results = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>($"{Route}/search");
+        Assert.Empty(results!);
+    }
+
+    [Fact]
+    public async Task KeywordSearchMatchesProviderNameOrCategoryAndExcludesIneligibleProviders()
+    {
+        var plumbing = await SeedCategory("Plumbing");
+        var publicProvider = await SeedProvider("Ava", ProviderVerificationStatus.Verified, true, true, [plumbing]);
+        await SeedProvider("Plumbing Pending", ProviderVerificationStatus.Pending, true, true, [plumbing]);
+        await SeedProvider("Inactive Plumber", ProviderVerificationStatus.Verified, false, true, [plumbing]);
+
+        var byCategory = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?keyword=PLUMB");
+        var byName = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?keyword=ava");
+
+        Assert.Equal(publicProvider.ProviderId, Assert.Single(byCategory!).ProviderId);
+        Assert.Equal(publicProvider.ProviderId, Assert.Single(byName!).ProviderId);
+    }
+
+    [Fact]
+    public async Task CategoryAndAvailabilityFiltersCanBeCombined()
+    {
+        var plumbing = await SeedCategory("Plumbing");
+        var electrical = await SeedCategory("Electrical");
+        var available = await SeedProvider("Available", ProviderVerificationStatus.Verified, true, true, [plumbing]);
+        await SeedProvider("Unavailable", ProviderVerificationStatus.Verified, true, false, [plumbing]);
+        await SeedProvider("Other category", ProviderVerificationStatus.Verified, true, true, [electrical]);
+
+        var results = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?categoryId={plumbing.CategoryId}&isAvailable=true");
+
+        Assert.Equal(available.ProviderId, Assert.Single(results!).ProviderId);
+    }
+
+    [Theory]
+    [InlineData("latitude=1")]
+    [InlineData("longitude=1")]
+    [InlineData("radiusMeters=1000")]
+    [InlineData("latitude=91&longitude=0")]
+    [InlineData("latitude=0&longitude=0&radiusMeters=0")]
+    [InlineData("latitude=0&longitude=0&radiusMeters=100001")]
+    public async Task SearchRejectsInvalidLocationAndRadius(string query)
+    {
+        var response = await _client.GetAsync($"{Route}/search?{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task LocationSearchFiltersByRadiusAndSortsByApproximateDistance()
+    {
+        var category = await SeedCategory("General");
+        var farther = await SeedProvider("Farther", ProviderVerificationStatus.Verified, true, true,
+            [category], latitude: 0, longitude: 0.02);
+        var closer = await SeedProvider("Closer", ProviderVerificationStatus.Verified, true, false,
+            [category], latitude: 0, longitude: 0.01);
+        await SeedProvider("Outside", ProviderVerificationStatus.Verified, true, true,
+            [category], latitude: 0, longitude: 1);
+
+        var results = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?latitude=0&longitude=0&radiusMeters=5000");
+
+        var actual = results!;
+        Assert.Equal(new[] { closer.ProviderId, farther.ProviderId }, actual.Select(provider => provider.ProviderId));
+        Assert.True(actual[0].ApproximateDistanceMeters < actual[1].ApproximateDistanceMeters);
+    }
+
+    [Fact]
+    public async Task SearchPaginationUsesDeterministicOrdering()
+    {
+        var category = await SeedCategory("General");
+        var first = await SeedProvider("Alpha", ProviderVerificationStatus.Verified, true, true, [category]);
+        var second = await SeedProvider("Beta", ProviderVerificationStatus.Verified, true, true, [category]);
+        await SeedProvider("Gamma", ProviderVerificationStatus.Verified, true, true, [category]);
+
+        var pageOne = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?page=1&pageSize=1");
+        var pageTwo = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(
+            $"{Route}/search?page=2&pageSize=1");
+
+        Assert.Equal(first.ProviderId, Assert.Single(pageOne!).ProviderId);
+        Assert.Equal(second.ProviderId, Assert.Single(pageTwo!).ProviderId);
+    }
+
+    [Fact]
+    public async Task PublicSearchDoesNotExposeUserIdOrExactCoordinates()
+    {
+        var category = await SeedCategory("General");
+        var provider = await SeedProvider("Public", ProviderVerificationStatus.Verified, true, true,
+            [category], latitude: 6.9, longitude: 79.8);
+
+        var response = await _client.GetAsync($"{Route}/search?latitude=6.9&longitude=79.8");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Contains(provider.ProviderId.ToString(), json);
+        Assert.DoesNotContain("userId", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("latitude", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("longitude", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CategoryDiscoveryCountsOnlyEligibleProvidersAndOmitsInactiveCategories()
+    {
+        var active = await SeedCategory("Plumbing");
+        await SeedCategory("Inactive category", isActive: false);
+        await SeedProvider("Visible", ProviderVerificationStatus.Verified, true, false, [active]);
+        await SeedProvider("Pending", ProviderVerificationStatus.Pending, true, true, [active]);
+        await SeedProvider("Inactive provider", ProviderVerificationStatus.Verified, false, true, [active]);
+
+        var results = await _client.GetFromJsonAsync<List<ServiceDiscoveryCategoryResponse>>($"{Route}/categories");
+
+        var result = Assert.Single(results!);
+        Assert.Equal(active.CategoryId, result.CategoryId);
+        Assert.Equal(1, result.EligibleProviderCount);
+    }
+
+    private async Task<ServiceCategory> SeedCategory(string name, bool isActive = true)
+    {
+        using var db = new AranDbContext(_options);
+        var category = new ServiceCategory
+        {
+            CategoryId = Guid.NewGuid(),
+            Name = name,
+            IsActive = isActive
+        };
+        db.ServiceCategories.Add(category);
+        await db.SaveChangesAsync();
+        return category;
+    }
+
+    private async Task<Provider> SeedProvider(
+        string displayName,
+        ProviderVerificationStatus verificationStatus,
+        bool isActive,
+        bool isAvailable,
+        IReadOnlyCollection<ServiceCategory> categories,
+        double? latitude = null,
+        double? longitude = null)
+    {
+        using var db = new AranDbContext(_options);
+        var provider = new Provider
+        {
+            ProviderId = Guid.NewGuid(),
+            UserId = Guid.NewGuid(),
+            DisplayName = displayName,
+            ExperienceYears = 2,
+            VerificationStatus = verificationStatus,
+            IsActive = isActive,
+            IsAvailable = isAvailable,
+            Latitude = latitude,
+            Longitude = longitude,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        db.Providers.Add(provider);
+        foreach (var category in categories)
+        {
+            db.ProviderCategories.Add(new ProviderCategory
+            {
+                ProviderId = provider.ProviderId,
+                CategoryId = category.CategoryId
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return provider;
+    }
+
+    public void Dispose()
+    {
+        _client.Dispose();
+        _host.Dispose();
+        _connection.Dispose();
+    }
+}
