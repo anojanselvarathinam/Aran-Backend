@@ -21,6 +21,7 @@ builder.Services.AddDbContext<AranDbContext>(options =>
 // Add Controllers
 builder.Services.AddControllers();
 builder.Services.AddProviderServices();
+builder.Services.AddServiceDiscoveryServices();
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi();

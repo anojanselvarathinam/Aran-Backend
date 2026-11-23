@@ -93,3 +93,14 @@ public sealed record NearbyProviderResponse(
     int ExperienceYears,
     IReadOnlyList<ProviderCategoryResponse> Categories,
     double ApproximateDistanceMeters);
+
+public sealed record ProviderSearchResult(
+    Guid ProviderId,
+    string DisplayName,
+    string? Description,
+    int ExperienceYears,
+    bool IsAvailable,
+    IReadOnlyList<ProviderCategoryResponse> Categories,
+    double? ApproximateDistanceMeters,
+    DateTime CreatedAt,
+    DateTime UpdatedAt);

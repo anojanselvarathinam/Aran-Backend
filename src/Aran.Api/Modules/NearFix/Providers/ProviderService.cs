@@ -23,21 +23,18 @@ public sealed class ProviderService : IProviderService
         Guid? categoryId,
         CancellationToken cancellationToken)
     {
-        ValidatePaging(page, pageSize);
-        ValidateCategoryId(categoryId);
-
-        var providers = await PublicProviders()
-            .Where(provider => categoryId == null || provider.Categories.Any(mapping =>
-                mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive))
-            .OrderBy(provider => provider.DisplayName)
-            .ThenBy(provider => provider.ProviderId)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .Include(provider => provider.Categories)
-                .ThenInclude(mapping => mapping.ServiceCategory)
-            .ToListAsync(cancellationToken);
-
-        return providers.Select(ToResponse).ToList();
+        var providers = await SearchProvidersAsync(null, categoryId, null, null, null, null,
+            page, pageSize, cancellationToken);
+        return providers.Select(provider => new ProviderResponse(
+            provider.ProviderId,
+            provider.DisplayName,
+            provider.Description,
+            provider.ExperienceYears,
+            ProviderVerificationStatus.Verified,
+            provider.IsAvailable,
+            provider.Categories,
+            provider.CreatedAt,
+            provider.UpdatedAt)).ToList();
     }
 
     public async Task<ProviderResponse?> GetProviderByIdAsync(
@@ -61,46 +58,77 @@ public sealed class ProviderService : IProviderService
         Guid? categoryId,
         CancellationToken cancellationToken)
     {
-        ValidateCoordinates(latitude, longitude);
-        if (!double.IsFinite(radiusMeters) || radiusMeters <= 0 || radiusMeters > MaximumNearbyRadiusMeters)
-        {
-            throw new ArgumentOutOfRangeException(nameof(radiusMeters),
-                $"Radius must be greater than 0 and no more than {MaximumNearbyRadiusMeters} meters.");
-        }
+        var providers = await SearchProvidersAsync(null, categoryId, true, latitude, longitude,
+            radiusMeters, page, pageSize, cancellationToken);
+        return providers.Select(provider => new NearbyProviderResponse(
+            provider.ProviderId,
+            provider.DisplayName,
+            provider.Description,
+            provider.ExperienceYears,
+            provider.Categories,
+            provider.ApproximateDistanceMeters!.Value)).ToList();
+    }
 
+    public async Task<IReadOnlyList<ProviderSearchResult>> SearchProvidersAsync(
+        string? keyword,
+        Guid? categoryId,
+        bool? isAvailable,
+        double? latitude,
+        double? longitude,
+        double? radiusMeters,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
         ValidatePaging(page, pageSize);
         ValidateCategoryId(categoryId);
+        ValidateSearchLocation(latitude, longitude, radiusMeters);
 
-        var providers = await PublicProviders()
-            .Where(provider => provider.IsAvailable
-                && provider.Latitude.HasValue
-                && provider.Longitude.HasValue
-                && (categoryId == null || provider.Categories.Any(mapping =>
-                    mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive)))
+        var normalizedKeyword = string.IsNullOrWhiteSpace(keyword)
+            ? null
+            : keyword.Trim().ToLowerInvariant();
+
+        var query = PublicProviders()
+            .Where(provider => categoryId == null || provider.Categories.Any(mapping =>
+                mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive))
+            .Where(provider => !isAvailable.HasValue || provider.IsAvailable == isAvailable.Value)
+            .Where(provider => normalizedKeyword == null
+                || provider.DisplayName.ToLower().Contains(normalizedKeyword)
+                || provider.Categories.Any(mapping => mapping.ServiceCategory.IsActive
+                    && mapping.ServiceCategory.Name.ToLower().Contains(normalizedKeyword)))
             .Include(provider => provider.Categories)
-                .ThenInclude(mapping => mapping.ServiceCategory)
+                .ThenInclude(mapping => mapping.ServiceCategory);
+
+        if (!latitude.HasValue)
+        {
+            var pageOfProviders = await query
+                .OrderBy(provider => provider.DisplayName)
+                .ThenBy(provider => provider.ProviderId)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync(cancellationToken);
+
+            return pageOfProviders.Select(provider => ToSearchResult(provider, null)).ToList();
+        }
+
+        var candidates = await query
+            .Where(provider => provider.Latitude.HasValue && provider.Longitude.HasValue)
             .ToListAsync(cancellationToken);
 
-        return providers
+        return candidates
             .Select(provider => new
             {
                 Provider = provider,
-                Distance = HaversineDistanceMeters(latitude, longitude,
+                Distance = HaversineDistanceMeters(latitude.Value, longitude!.Value,
                     provider.Latitude!.Value, provider.Longitude!.Value)
             })
-            .Where(item => item.Distance <= radiusMeters)
+            .Where(item => !radiusMeters.HasValue || item.Distance <= radiusMeters.Value)
             .OrderBy(item => item.Distance)
             .ThenBy(item => item.Provider.DisplayName)
             .ThenBy(item => item.Provider.ProviderId)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(item => new NearbyProviderResponse(
-                item.Provider.ProviderId,
-                item.Provider.DisplayName,
-                item.Provider.Description,
-                item.Provider.ExperienceYears,
-                ActiveCategories(item.Provider),
-                Math.Round(item.Distance / 100) * 100))
+            .Select(item => ToSearchResult(item.Provider, Math.Round(item.Distance / 100) * 100))
             .ToList();
     }
 
@@ -134,6 +162,17 @@ public sealed class ProviderService : IProviderService
         provider.CreatedAt,
         provider.UpdatedAt);
 
+    private static ProviderSearchResult ToSearchResult(Provider provider, double? distanceMeters) => new(
+        provider.ProviderId,
+        provider.DisplayName,
+        provider.Description,
+        provider.ExperienceYears,
+        provider.IsAvailable,
+        ActiveCategories(provider),
+        distanceMeters,
+        provider.CreatedAt,
+        provider.UpdatedAt);
+
     private static IReadOnlyList<ProviderCategoryResponse> ActiveCategories(Provider provider) => provider.Categories
         .Where(mapping => mapping.ServiceCategory.IsActive)
         .OrderBy(mapping => mapping.ServiceCategory.Name)
@@ -151,6 +190,34 @@ public sealed class ProviderService : IProviderService
         if (!double.IsFinite(longitude) || longitude is < -180 or > 180)
         {
             throw new ArgumentOutOfRangeException(nameof(longitude), "Longitude must be between -180 and 180.");
+        }
+    }
+
+    private static void ValidateSearchLocation(double? latitude, double? longitude, double? radiusMeters)
+    {
+        if (latitude.HasValue != longitude.HasValue)
+        {
+            throw new ArgumentException("Latitude and longitude must be supplied together.");
+        }
+
+        if (latitude.HasValue)
+        {
+            ValidateCoordinates(latitude.Value, longitude!.Value);
+        }
+
+        if (radiusMeters.HasValue)
+        {
+            if (!latitude.HasValue)
+            {
+                throw new ArgumentException("A radius requires a search location.");
+            }
+
+            if (!double.IsFinite(radiusMeters.Value) || radiusMeters.Value <= 0
+                || radiusMeters.Value > MaximumNearbyRadiusMeters)
+            {
+                throw new ArgumentOutOfRangeException(nameof(radiusMeters),
+                    $"Radius must be greater than 0 and no more than {MaximumNearbyRadiusMeters} meters.");
+            }
         }
     }
 
