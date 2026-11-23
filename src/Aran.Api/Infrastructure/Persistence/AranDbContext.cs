@@ -1,5 +1,6 @@
 
 using Aran.Api.Infrastructure.Persistence.Configurations;
+using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,6 +9,10 @@ namespace Aran.Api.Infrastructure.Persistence;
 public class AranDbContext : DbContext
 {
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
+
+    public DbSet<Provider> Providers => Set<Provider>();
+
+    public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
 
     public AranDbContext(
         DbContextOptions<AranDbContext> options)
@@ -28,5 +33,7 @@ public class AranDbContext : DbContext
             deterministic: false);
 
         modelBuilder.ApplyConfiguration(new ServiceCategoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
     }
 }

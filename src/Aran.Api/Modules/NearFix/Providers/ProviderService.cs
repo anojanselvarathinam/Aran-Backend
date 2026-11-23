@@ -1,0 +1,179 @@
+using Aran.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Aran.Api.Modules.NearFix.Providers;
+
+public sealed class ProviderService : IProviderService
+{
+    private const double EarthRadiusMeters = 6_371_000;
+    public const int MaximumPageSize = 100;
+    public const int MaximumPageNumber = 1_000_000;
+    public const double MaximumNearbyRadiusMeters = 100_000;
+
+    private readonly AranDbContext _dbContext;
+
+    public ProviderService(AranDbContext dbContext)
+    {
+        _dbContext = dbContext;
+    }
+
+    public async Task<IReadOnlyList<ProviderResponse>> GetProvidersAsync(
+        int page,
+        int pageSize,
+        Guid? categoryId,
+        CancellationToken cancellationToken)
+    {
+        ValidatePaging(page, pageSize);
+        ValidateCategoryId(categoryId);
+
+        var providers = await PublicProviders()
+            .Where(provider => categoryId == null || provider.Categories.Any(mapping =>
+                mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive))
+            .OrderBy(provider => provider.DisplayName)
+            .ThenBy(provider => provider.ProviderId)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Include(provider => provider.Categories)
+                .ThenInclude(mapping => mapping.ServiceCategory)
+            .ToListAsync(cancellationToken);
+
+        return providers.Select(ToResponse).ToList();
+    }
+
+    public async Task<ProviderResponse?> GetProviderByIdAsync(
+        Guid providerId,
+        CancellationToken cancellationToken)
+    {
+        var provider = await PublicProviders()
+            .Include(item => item.Categories)
+                .ThenInclude(mapping => mapping.ServiceCategory)
+            .SingleOrDefaultAsync(item => item.ProviderId == providerId, cancellationToken);
+
+        return provider is null ? null : ToResponse(provider);
+    }
+
+    public async Task<IReadOnlyList<NearbyProviderResponse>> GetNearbyProvidersAsync(
+        double latitude,
+        double longitude,
+        double radiusMeters,
+        int page,
+        int pageSize,
+        Guid? categoryId,
+        CancellationToken cancellationToken)
+    {
+        ValidateCoordinates(latitude, longitude);
+        if (!double.IsFinite(radiusMeters) || radiusMeters <= 0 || radiusMeters > MaximumNearbyRadiusMeters)
+        {
+            throw new ArgumentOutOfRangeException(nameof(radiusMeters),
+                $"Radius must be greater than 0 and no more than {MaximumNearbyRadiusMeters} meters.");
+        }
+
+        ValidatePaging(page, pageSize);
+        ValidateCategoryId(categoryId);
+
+        var providers = await PublicProviders()
+            .Where(provider => provider.IsAvailable
+                && provider.Latitude.HasValue
+                && provider.Longitude.HasValue
+                && (categoryId == null || provider.Categories.Any(mapping =>
+                    mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive)))
+            .Include(provider => provider.Categories)
+                .ThenInclude(mapping => mapping.ServiceCategory)
+            .ToListAsync(cancellationToken);
+
+        return providers
+            .Select(provider => new
+            {
+                Provider = provider,
+                Distance = HaversineDistanceMeters(latitude, longitude,
+                    provider.Latitude!.Value, provider.Longitude!.Value)
+            })
+            .Where(item => item.Distance <= radiusMeters)
+            .OrderBy(item => item.Distance)
+            .ThenBy(item => item.Provider.DisplayName)
+            .ThenBy(item => item.Provider.ProviderId)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(item => new NearbyProviderResponse(
+                item.Provider.ProviderId,
+                item.Provider.DisplayName,
+                item.Provider.Description,
+                item.Provider.ExperienceYears,
+                ActiveCategories(item.Provider),
+                Math.Round(item.Distance / 100) * 100))
+            .ToList();
+    }
+
+    public static double HaversineDistanceMeters(double latitude1, double longitude1, double latitude2, double longitude2)
+    {
+        var lat1 = DegreesToRadians(latitude1);
+        var lat2 = DegreesToRadians(latitude2);
+        var deltaLatitude = DegreesToRadians(latitude2 - latitude1);
+        var deltaLongitude = DegreesToRadians(longitude2 - longitude1);
+
+        var a = Math.Pow(Math.Sin(deltaLatitude / 2), 2)
+            + Math.Cos(lat1) * Math.Cos(lat2) * Math.Pow(Math.Sin(deltaLongitude / 2), 2);
+        a = Math.Clamp(a, 0, 1);
+        var centralAngle = 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
+        return EarthRadiusMeters * centralAngle;
+    }
+
+    private IQueryable<Provider> PublicProviders() => _dbContext.Providers
+        .AsNoTracking()
+        .Where(provider => provider.IsActive
+            && provider.VerificationStatus == ProviderVerificationStatus.Verified);
+
+    private static ProviderResponse ToResponse(Provider provider) => new(
+        provider.ProviderId,
+        provider.DisplayName,
+        provider.Description,
+        provider.ExperienceYears,
+        provider.VerificationStatus,
+        provider.IsAvailable,
+        ActiveCategories(provider),
+        provider.CreatedAt,
+        provider.UpdatedAt);
+
+    private static IReadOnlyList<ProviderCategoryResponse> ActiveCategories(Provider provider) => provider.Categories
+        .Where(mapping => mapping.ServiceCategory.IsActive)
+        .OrderBy(mapping => mapping.ServiceCategory.Name)
+        .ThenBy(mapping => mapping.CategoryId)
+        .Select(mapping => new ProviderCategoryResponse(mapping.CategoryId, mapping.ServiceCategory.Name))
+        .ToList();
+
+    private static void ValidateCoordinates(double latitude, double longitude)
+    {
+        if (!double.IsFinite(latitude) || latitude is < -90 or > 90)
+        {
+            throw new ArgumentOutOfRangeException(nameof(latitude), "Latitude must be between -90 and 90.");
+        }
+
+        if (!double.IsFinite(longitude) || longitude is < -180 or > 180)
+        {
+            throw new ArgumentOutOfRangeException(nameof(longitude), "Longitude must be between -180 and 180.");
+        }
+    }
+
+    private static void ValidatePaging(int page, int pageSize)
+    {
+        if (page is < 1 or > MaximumPageNumber)
+        {
+            throw new ArgumentOutOfRangeException(nameof(page), $"Page must be between 1 and {MaximumPageNumber}.");
+        }
+
+        if (pageSize is < 1 or > MaximumPageSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageSize), $"Page size must be between 1 and {MaximumPageSize}.");
+        }
+    }
+
+    private static void ValidateCategoryId(Guid? categoryId)
+    {
+        if (categoryId == Guid.Empty)
+        {
+            throw new ArgumentOutOfRangeException(nameof(categoryId), "Category ID must be a non-empty UUID.");
+        }
+    }
+
+    private static double DegreesToRadians(double degrees) => degrees * Math.PI / 180;
+}

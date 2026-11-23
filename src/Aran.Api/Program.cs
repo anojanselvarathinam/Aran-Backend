@@ -1,4 +1,5 @@
 
+using Aran.Api.Configuration;
 using Aran.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,6 +20,7 @@ builder.Services.AddDbContext<AranDbContext>(options =>
 
 // Add Controllers
 builder.Services.AddControllers();
+builder.Services.AddProviderServices();
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi();

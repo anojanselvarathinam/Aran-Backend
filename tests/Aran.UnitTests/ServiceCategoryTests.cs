@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http.Json;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -15,6 +16,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -190,20 +192,40 @@ public sealed class ServiceCategoryTests : IDisposable
     }
 
     [Fact]
-    public void PostgreSqlModelContainsOnlyServiceCategoryObjects()
+    public void PostgreSqlModelContainsNearFixProviderObjectsAndAdditiveMigration()
     {
         // Provider-only SQL generation never opens a connection or applies DDL.
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
-        var entity = Assert.Single(db.Model.GetEntityTypes());
-        Assert.Equal("service_categories", entity.GetTableName());
-        Assert.Equal("nearfix", entity.GetSchema());
-        Assert.Equal(6, entity.GetProperties().Count());
-        Assert.True(Assert.Single(entity.GetIndexes()).IsUnique);
+        var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
+        Assert.Equal(3, entities.Count);
+
+        var categories = entities[nameof(ServiceCategory)];
+        Assert.Equal("service_categories", categories.GetTableName());
+        Assert.Equal("nearfix", categories.GetSchema());
+        Assert.Equal(6, categories.GetProperties().Count());
+        Assert.True(Assert.Single(categories.GetIndexes()).IsUnique);
+
+        var providers = entities[nameof(Provider)];
+        Assert.Equal("providers", providers.GetTableName());
+        Assert.Equal("nearfix", providers.GetSchema());
+        Assert.True(Assert.Single(providers.GetIndexes()).IsUnique);
+        var designProviders = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(Provider));
+        Assert.Equal(5, designProviders!.GetCheckConstraints().Count());
+
+        var providerCategories = entities[nameof(ProviderCategory)];
+        Assert.Equal("provider_categories", providerCategories.GetTableName());
+        Assert.Equal("nearfix", providerCategories.GetSchema());
+        Assert.Equal(2, providerCategories.FindPrimaryKey()!.Properties.Count);
+        Assert.Contains(providerCategories.GetIndexes(), index =>
+            index.Properties.Single().Name == nameof(ProviderCategory.CategoryId));
+
         const string migration = "20261121214713_InitialNearFixServiceCategories";
+        const string providerMigration = "20261123041237_AddNearFixProviders";
         var migrator = db.GetService<IMigrator>();
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
+        var providerSql = migrator.GenerateScript(migration, providerMigration);
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Contains("CREATE COLLATION nearfix.nearfix_service_category_name_ci", sql);
         Assert.DoesNotContain("CREATE COLLATION IF NOT EXISTS", sql);
@@ -220,8 +242,13 @@ public sealed class ServiceCategoryTests : IDisposable
             < rollback.IndexOf("DROP COLLATION", StringComparison.Ordinal));
         Assert.DoesNotContain("CASCADE", rollback);
         Assert.DoesNotContain("DROP SCHEMA", rollback);
+        Assert.Contains("CREATE TABLE nearfix.providers", providerSql);
+        Assert.Contains("CREATE TABLE nearfix.provider_categories", providerSql);
+        Assert.DoesNotContain("DROP TABLE nearfix.service_categories", providerSql);
+        Assert.DoesNotContain("ALTER TABLE nearfix.service_categories", providerSql);
         _output.WriteLine("UP SQL:\n" + sql);
         _output.WriteLine("DOWN SQL:\n" + rollback);
+        _output.WriteLine("PROVIDER MIGRATION SQL:\n" + providerSql);
     }
 
     [Fact]

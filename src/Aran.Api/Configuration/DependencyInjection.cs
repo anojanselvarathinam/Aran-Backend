@@ -1,6 +1,12 @@
 namespace Aran.Api.Configuration;
 
-// TODO: Register completed shared and module services here when implementations are ready.
+using Aran.Api.Modules.NearFix.Providers;
+
 public static class DependencyInjection
 {
+    public static IServiceCollection AddProviderServices(this IServiceCollection services)
+    {
+        services.AddScoped<IProviderService, ProviderService>();
+        return services;
+    }
 }
