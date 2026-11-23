@@ -173,18 +173,26 @@ public sealed partial class JwtBearerValidationTests
         }
     }
 
-    [Fact]
-    public async Task BookingMessageHistory_PaginatesWithoutChangingTheArrayOrSkippingRows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingMessageHistory_PaginatesWithoutChangingTheArrayOrSkippingRows(bool forProvider)
     {
         var booking = CreateBooking();
         var otherBooking = CreateBooking();
         otherBooking.CustomerId = booking.CustomerId;
-        var lookup = new RecordingLookup(new BookingActor(booking.CustomerId, BookingActorRole.Customer));
+        otherBooking.ProviderId = booking.ProviderId;
+        var customer = new BookingActor(booking.CustomerId, BookingActorRole.Customer);
+        var provider = new BookingActor(booking.ProviderId, BookingActorRole.Provider);
+        var lookup = new HistoryParticipantLookup(forProvider ? provider : customer);
         await using var host = await CreateTestHostAsync(lookup, booking, mapBookingMessageHistory: true);
         var time = DateTimeOffset.UnixEpoch;
-        var first = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.CustomerId, "First", time);
-        var second = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.ProviderId, "Second", time.AddSeconds(1));
-        var third = new BookingChatMessage(Guid.NewGuid(), booking.Id, booking.CustomerId, "Third", time.AddSeconds(2));
+        var first = new BookingChatMessage(Guid.Parse("00000000-0000-0000-0000-000000000001"),
+            booking.Id, booking.CustomerId, "First", time);
+        var second = new BookingChatMessage(Guid.Parse("00000000-0000-0000-0000-000000000002"),
+            booking.Id, booking.ProviderId, "Second", time);
+        var third = new BookingChatMessage(Guid.Parse("00000000-0000-0000-0000-000000000003"),
+            booking.Id, booking.CustomerId, "Third", time.ToOffset(TimeSpan.FromHours(5.5)));
         await using (var scope = host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
@@ -226,6 +234,18 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal("no-store", Assert.Single(wrongBooking.Headers.GetValues("Cache-Control")));
         Assert.False(wrongBooking.Headers.Contains("Link"));
 
+        var offset = next.IndexOf("cursor=", StringComparison.Ordinal) + "cursor=".Length;
+        var tampered = next[..offset] + (next[offset] == 'A' ? 'B' : 'A') + next[(offset + 1)..];
+        using var modified = await SendAsync(host, token, tampered);
+        await AssertRejectedMessageCursorAsync(modified);
+
+        lookup.Actor = forProvider ? customer : provider;
+        using var participantPage = await SendAsync(host, token, path + "?limit=2");
+        Assert.Equal(HttpStatusCode.OK, participantPage.StatusCode);
+        Assert.True(participantPage.Headers.Contains("Link"));
+        using var wrongActor = await SendAsync(host, token, next);
+        await AssertRejectedMessageCursorAsync(wrongActor);
+
         await using var verificationScope = host.Services.CreateAsyncScope();
         var verificationContext = verificationScope.ServiceProvider.GetRequiredService<AranDbContext>();
         var savedMessages = await verificationContext.Set<BookingChatMessage>().AsNoTracking().ToListAsync();
@@ -261,6 +281,23 @@ public sealed partial class JwtBearerValidationTests
         await AssertChatStateUnchangedAsync(host, booking, existing);
     }
 
+    private static async Task AssertRejectedMessageCursorAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+        Assert.False(response.Headers.Contains("Link"));
+    }
+
+    private sealed class HistoryParticipantLookup(BookingActor actor) : IBookingActorLookup
+    {
+        public BookingActor Actor { get; set; } = actor;
+
+        public Task<IReadOnlyList<BookingActor>> FindAuthorizedActorsAsync(
+            string issuer, string subject, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BookingActor>>([Actor]);
+    }
+
     private static string MessageHistoryPath(Guid id) => $"/api/nearfix/bookings/{id}/messages";
 
     private static void AssertHistoryItem(JsonElement item, BookingChatMessage message, string role)
@@ -270,6 +307,6 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(message.Id, item.GetProperty("messageId").GetGuid());
         Assert.Equal(role, item.GetProperty("senderRole").GetString());
         Assert.Equal(message.Text, item.GetProperty("text").GetString());
-        Assert.True(message.CreatedAtUtc.EqualsExact(item.GetProperty("createdAtUtc").GetDateTimeOffset()));
+        Assert.True(message.CreatedAtUtc.ToUniversalTime().EqualsExact(item.GetProperty("createdAtUtc").GetDateTimeOffset()));
     }
 }

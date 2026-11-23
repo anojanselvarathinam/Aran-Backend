@@ -1,9 +1,11 @@
 ﻿using System.Buffers.Binary;
 using System.Globalization;
+using System.Security.Cryptography;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -23,7 +25,8 @@ internal static class BookingMessageHistoryEndpoint
         Guid bookingId,
         HttpContext httpContext,
         [FromServices] JwtBookingActorResolver actorResolver,
-        [FromServices] AranDbContext dbContext)
+        [FromServices] AranDbContext dbContext,
+        [FromServices] IDataProtectionProvider dataProtection)
     {
         var actor = await actorResolver.ResolveAsync(httpContext);
         if (actor is not { } participant)
@@ -55,19 +58,21 @@ internal static class BookingMessageHistoryEndpoint
             limit = size;
         }
 
+        var cursorProtector = dataProtection.CreateProtector("NearFix.BookingMessageHistory.Cursor.v1",
+            bookingId.ToString("D"), participant.Id.ToString("D"), participant.Role.ToString());
         var query = dbContext.Set<BookingChatMessage>().AsNoTracking()
             .Where(message => message.BookingId == bookingId);
         if (parameters.TryGetValue("cursor", out var cursors))
         {
             if (limit is null || cursors.Count != 1
-                || !TryReadCursor(cursors[0], bookingId, out var createdAt, out var messageId))
+                || !TryReadCursor(cursorProtector, cursors[0], out var createdAt, out var messageId))
             {
                 httpContext.Response.Headers.CacheControl = "no-store";
                 return Results.BadRequest();
             }
 
             query = query.Where(message => message.CreatedAtUtc > createdAt
-                || (message.CreatedAtUtc == createdAt && message.Id.CompareTo(messageId) > 0));
+                || (message.CreatedAtUtc >= createdAt && message.Id.CompareTo(messageId) > 0));
         }
 
         var ordered = query.OrderBy(message => message.CreatedAtUtc)
@@ -84,7 +89,7 @@ internal static class BookingMessageHistoryEndpoint
                 new Dictionary<string, string?>
                 {
                     ["limit"] = requestedSize.ToString(CultureInfo.InvariantCulture),
-                    ["cursor"] = WriteCursor(bookingId, last.CreatedAtUtc, last.Id)
+                    ["cursor"] = WriteCursor(cursorProtector, last.CreatedAtUtc, last.Id)
                 });
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
         }
@@ -99,45 +104,46 @@ internal static class BookingMessageHistoryEndpoint
         }));
     }
 
-    // The cursor encodes booking ID, UTC ticks, and message ID in a fixed-width payload.
-    private const int CursorLength = 40;
+    private const int CursorPayloadLength = sizeof(long) + 16;
 
-    private static string WriteCursor(Guid bookingId, DateTimeOffset createdAt, Guid messageId)
+    private static string WriteCursor(IDataProtector protector, DateTimeOffset createdAt, Guid messageId)
     {
-        Span<byte> payload = stackalloc byte[CursorLength];
-        bookingId.TryWriteBytes(payload[..16]);
-        BinaryPrimitives.WriteInt64BigEndian(payload[16..24], createdAt.UtcTicks);
-        messageId.TryWriteBytes(payload[24..]);
-        return WebEncoders.Base64UrlEncode(payload);
+        var payload = new byte[CursorPayloadLength];
+        BinaryPrimitives.WriteInt64BigEndian(payload, createdAt.UtcTicks);
+        messageId.TryWriteBytes(payload.AsSpan(sizeof(long)));
+        return WebEncoders.Base64UrlEncode(protector.Protect(payload));
     }
 
-    private static bool TryReadCursor(string? cursor, Guid bookingId, out DateTimeOffset createdAt, out Guid messageId)
+    private static bool TryReadCursor(IDataProtector protector, string? cursor,
+        out DateTimeOffset createdAt, out Guid messageId)
     {
         createdAt = default;
         messageId = default;
-        if (cursor is not { Length: 54 })
+        if (string.IsNullOrEmpty(cursor) || cursor.Length > 512)
             return false;
 
         byte[] payload;
         try
         {
-            payload = WebEncoders.Base64UrlDecode(cursor);
+            var encoded = WebEncoders.Base64UrlDecode(cursor);
+            if (WebEncoders.Base64UrlEncode(encoded) != cursor)
+                return false;
+            payload = protector.Unprotect(encoded);
         }
-        catch (FormatException)
+        catch (Exception error) when (error is FormatException or CryptographicException)
         {
             return false;
         }
 
-        if (payload.Length != CursorLength || WebEncoders.Base64UrlEncode(payload) != cursor
-            || new Guid(payload.AsSpan(0, 16)) != bookingId)
+        if (payload.Length != CursorPayloadLength)
             return false;
 
-        var ticks = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(16, 8));
+        var ticks = BinaryPrimitives.ReadInt64BigEndian(payload);
         if (ticks < 0 || ticks > DateTimeOffset.MaxValue.Ticks)
             return false;
 
         createdAt = new DateTimeOffset(ticks, TimeSpan.Zero);
-        messageId = new Guid(payload.AsSpan(24));
+        messageId = new Guid(payload.AsSpan(sizeof(long)));
         return true;
     }
 
