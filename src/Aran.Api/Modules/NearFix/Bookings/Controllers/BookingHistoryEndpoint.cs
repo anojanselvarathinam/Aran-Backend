@@ -72,6 +72,15 @@ internal static class BookingHistoryEndpoint
             !TryReadBound(parameters, "toUtc", out var toUtc) || fromUtc > toUtc)
             return Results.BadRequest();
 
+        Guid? categoryId = null;
+        if (parameters.TryGetValue("categoryId", out var categories))
+        {
+            if (categories.Count != 1 || !Guid.TryParse(categories[0], out var id) || id == Guid.Empty)
+                return Results.BadRequest();
+
+            categoryId = id;
+        }
+
         var cancellationToken = httpContext.RequestAborted;
         var bookingsQuery = dbContext.Bookings.AsNoTracking();
         var query = role == BookingActorRole.Customer
@@ -86,8 +95,14 @@ internal static class BookingHistoryEndpoint
         if (toUtc is { } to)
             query = query.Where(booking => booking.CreatedAtUtc <= to);
 
+        if (categoryId is { } category)
+            query = query.Where(booking => booking.CategoryId == category);
+
         var cursorProtector = dataProtection.CreateProtector("NearFix.BookingHistory.Cursor.v1",
             role.ToString(), actor.Id.ToString("D"), status ?? "none", FormatBound(fromUtc) ?? "none", FormatBound(toUtc) ?? "none");
+
+        if (categoryId is { } cursorCategory)
+            cursorProtector = cursorProtector.CreateProtector($"category:{cursorCategory:D}");
 
         // Verify the cursor scope, then resolve its anchor within the filtered query.
         if (parameters.TryGetValue("cursor", out var cursors))
@@ -123,6 +138,9 @@ internal static class BookingHistoryEndpoint
                 nextParameters["fromUtc"] = FormatBound(fromUtc);
             if (toUtc.HasValue)
                 nextParameters["toUtc"] = FormatBound(toUtc);
+
+            if (categoryId is { } nextCategory)
+                nextParameters["categoryId"] = nextCategory.ToString("D");
 
             var next = QueryHelpers.AddQueryString(path, nextParameters);
             httpContext.Response.Headers.Link = $"<{next}>; rel=\"next\"";
