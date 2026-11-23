@@ -39,9 +39,15 @@ public sealed class BookingCategoryDashboardLocalDbTests
         var foreign = new ServiceCategory { Id = Guid.NewGuid(), Name = "Foreign", IsActive = true };
         ServiceCategory[] categories = [last, second, first, foreign];
         var categoryIds = categories.Select(category => category.Id).ToArray();
+        var start = DateTimeOffset.UnixEpoch.AddDays(1);
+        var end = start.AddDays(1);
         Booking[] bookings =
         [
-            CreateBooking(customer, provider, first.Id, BookingStatus.Completed),
+            CreateBooking(customer, provider, first.Id, BookingStatus.Completed, start.ToOffset(TimeSpan.FromHours(5.5))),
+            CreateBooking(customer, provider, first.Id, BookingStatus.WorkFinished, end),
+            CreateBooking(customer, provider, first.Id, BookingStatus.Pending, start.AddTicks(-1)),
+            CreateBooking(customer, provider, first.Id, BookingStatus.OnTheWay, end.AddTicks(1)),
+            CreateBooking(otherCustomer, otherProvider, first.Id, BookingStatus.ProviderConfirmed, start),
             CreateBooking(customer, otherProvider, second.Id, BookingStatus.Pending),
             CreateBooking(customer, otherProvider, second.Id, BookingStatus.Pending),
             CreateBooking(otherCustomer, provider, second.Id, BookingStatus.OnTheWay),
@@ -104,7 +110,7 @@ public sealed class BookingCategoryDashboardLocalDbTests
                 Assert.True(found.Headers.CacheControl?.NoStore);
                 using var json = JsonDocument.Parse(await found.Content.ReadAsStringAsync());
                 Assert.Collection(json.RootElement.EnumerateArray(),
-                    row => AssertCategory(row, first, [0, 0, 0, 0, 1]),
+                    row => AssertCategory(row, first, [1, 0, 1, 1, 1]),
                     row => AssertCategory(row, second, secondCounts),
                     row => AssertCategory(row, last, [0, 1, 0, 1, 0]));
 
@@ -113,10 +119,38 @@ public sealed class BookingCategoryDashboardLocalDbTests
                 Assert.Equal("Bearer", Assert.Single(missing.Headers.WwwAuthenticate).Scheme);
                 Assert.True(missing.Headers.CacheControl?.NoStore);
 
-                using var denied = await GetAsync(client, path, wrongRole);
-                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-                Assert.True(denied.Headers.CacheControl?.NoStore);
-                Assert.Empty(await denied.Content.ReadAsStringAsync());
+                var filters = $"?fromUtc=1970-01-02T05:30:00%2B05:30&toUtc=1970-01-02T19:00:00-05:00&categoryId={first.Id:D}";
+                var totalsPath = path[..^"/categories".Length];
+                using var filtered = await GetAsync(client, path + filters, owner);
+                Assert.Equal(HttpStatusCode.OK, filtered.StatusCode);
+                Assert.True(filtered.Headers.CacheControl?.NoStore);
+                using var filteredJson = JsonDocument.Parse(await filtered.Content.ReadAsStringAsync());
+                AssertCategory(Assert.Single(filteredJson.RootElement.EnumerateArray()), first, [0, 0, 0, 1, 1]);
+
+                using var totals = await GetAsync(client, totalsPath + filters, owner);
+                Assert.Equal(HttpStatusCode.OK, totals.StatusCode);
+                Assert.True(totals.Headers.CacheControl?.NoStore);
+                using var totalsJson = JsonDocument.Parse(await totals.Content.ReadAsStringAsync());
+                AssertCounts(totalsJson.RootElement, [0, 0, 0, 1, 1]);
+
+                foreach (var route in new[] { path, totalsPath })
+                {
+                    using var denied = await GetAsync(client, route + filters, wrongRole);
+                    Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                    Assert.True(denied.Headers.CacheControl?.NoStore);
+                    Assert.Empty(await denied.Content.ReadAsStringAsync());
+
+                    foreach (var invalid in new[] { "?fromUtc=", "?toUtc=1970-01-03T00:00:00",
+                        "?fromUtc=1970-01-03T00:00:00Z&toUtc=1970-01-02T00:00:00Z",
+                        "?fromUtc=1970-01-02T00:00:00Z&fromUtc=1970-01-02T00:00:00Z",
+                        "?categoryId=invalid", $"?categoryId={first.Id:D}&categoryId={first.Id:D}" })
+                    {
+                        using var rejected = await GetAsync(client, route + invalid, owner);
+                        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+                        Assert.True(rejected.Headers.CacheControl?.NoStore);
+                        Assert.Empty(await rejected.Content.ReadAsStringAsync());
+                    }
+                }
             }
 
             await using var reader = new AranDbContext(options);
@@ -142,11 +176,13 @@ public sealed class BookingCategoryDashboardLocalDbTests
         }
     }
 
-    private static Booking CreateBooking(Guid customer, Guid provider, Guid category, string status) =>
+    private static Booking CreateBooking(Guid customer, Guid provider, Guid category, string status,
+        DateTimeOffset? createdAt = null) =>
         new()
         {
             CustomerId = customer, ProviderId = provider, CategoryId = category, Status = status,
             ServiceName = "Synthetic dashboard booking", ServiceAreaKey = "synthetic-private-area",
+            CreatedAtUtc = createdAt ?? DateTimeOffset.UnixEpoch.AddDays(1),
             RequestedAt = DateTimeOffset.UnixEpoch.AddDays(1)
         };
 
@@ -165,11 +201,16 @@ public sealed class BookingCategoryDashboardLocalDbTests
 
     private static void AssertCategory(JsonElement row, ServiceCategory category, long[] expected)
     {
-        string[] statuses = ["pending", "providerConfirmed", "onTheWay", "workFinished", "completed"];
-        Assert.Equal(statuses.Append("categoryId").Append("categoryName").Order(StringComparer.Ordinal),
-            row.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         Assert.Equal(category.Id, row.GetProperty("categoryId").GetGuid());
         Assert.Equal(category.Name, row.GetProperty("categoryName").GetString());
+        AssertCounts(row, expected, "categoryId", "categoryName");
+    }
+
+    private static void AssertCounts(JsonElement row, long[] expected, params string[] extraFields)
+    {
+        string[] statuses = ["pending", "providerConfirmed", "onTheWay", "workFinished", "completed"];
+        Assert.Equal(statuses.Concat(extraFields).Order(StringComparer.Ordinal),
+            row.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         Assert.Equal(expected, statuses.Select(status => row.GetProperty(status).GetInt64()));
     }
 
