@@ -334,6 +334,7 @@ public sealed partial class JwtBearerValidationTests
             app.MapNearFixBookingLatestMessage();
             app.MapNearFixBookingMessageCount();
             app.MapNearFixBookingMessageBatchCount();
+            app.MapNearFixBookingTimeline();
         }
 
         if (mapPaymentMethod)
