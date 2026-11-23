@@ -26,7 +26,9 @@ internal static class BookingDashboardEndpoint
             .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
-                .RequireAuthenticatedUser());
+                .RequireAuthenticatedUser())
+            .Produces(401).Produces(403)
+            .Produces(200, byCategory ? typeof(CategoryBookingCounts[]) : typeof(BookingCounts));
 
     private static async Task<IResult> ReadAsync(
         BookingActorRole role, bool byCategory, HttpContext context,
@@ -47,14 +49,9 @@ internal static class BookingDashboardEndpoint
             .Select(group => new { Status = group.Key, Count = group.LongCount() })
             .ToDictionaryAsync(group => group.Status, group => group.Count, context.RequestAborted);
 
-        return Results.Ok(new
-        {
-            pending = counts.GetValueOrDefault(BookingStatus.Pending),
-            providerConfirmed = counts.GetValueOrDefault(BookingStatus.ProviderConfirmed),
-            onTheWay = counts.GetValueOrDefault(BookingStatus.OnTheWay),
-            workFinished = counts.GetValueOrDefault(BookingStatus.WorkFinished),
-            completed = counts.GetValueOrDefault(BookingStatus.Completed)
-        });
+        return Results.Ok(new BookingCounts(counts.GetValueOrDefault(BookingStatus.Pending),
+            counts.GetValueOrDefault(BookingStatus.ProviderConfirmed), counts.GetValueOrDefault(BookingStatus.OnTheWay),
+            counts.GetValueOrDefault(BookingStatus.WorkFinished), counts.GetValueOrDefault(BookingStatus.Completed)));
     }
 
     private static Task<List<CategoryBookingCounts>> ReadCategoryCountsAsync(
@@ -76,6 +73,8 @@ internal static class BookingDashboardEndpoint
 
         return query.Take(MaxCategoryResults).ToListAsync(cancellationToken);
     }
+
+    private sealed record BookingCounts(long Pending, long ProviderConfirmed, long OnTheWay, long WorkFinished, long Completed);
 
     private sealed record CategoryBookingCounts(
         Guid CategoryId, string CategoryName, long Pending, long ProviderConfirmed, long OnTheWay,

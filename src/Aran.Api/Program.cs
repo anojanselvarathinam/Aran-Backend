@@ -38,6 +38,24 @@ builder.Services.AddOpenApi(options =>
         if (metadata.OfType<IAllowAnonymous>().Any())
             return;
 
+        if (metadata.OfType<NearFixDevelopmentStartup.QueryFields>().LastOrDefault() is { } fields)
+        {
+            operation.Parameters ??= [];
+            foreach (var name in fields.Names)
+            {
+                operation.Parameters.Add(new OpenApiParameter
+                {
+                    Name = name,
+                    In = ParameterLocation.Query,
+                    Schema = new OpenApiSchema
+                    {
+                        Type = name == "limit" ? JsonSchemaType.Integer : JsonSchemaType.String,
+                        Format = name switch { "categoryId" => "uuid", "fromUtc" or "toUtc" => "date-time", _ => null }
+                    }
+                });
+            }
+        }
+
         var authorizationData = metadata.OfType<IAuthorizeData>().ToArray();
         var policies = metadata.OfType<AuthorizationPolicy>().ToArray();
         if (authorizationData.Length == 0 && policies.Length == 0)
@@ -68,6 +86,13 @@ var connectionString = builder.Configuration.GetConnectionString("AranDb")
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseSqlServer(connectionString));
 var bookingSummaryEnabled = builder.AddNearFixBookingSummary();
+var developmentApiEnabled = NearFixDevelopmentStartup.IsEnabled(builder);
+if (developmentApiEnabled)
+{
+    if (!bookingSummaryEnabled)
+        builder.AddNearFixBookingAuthentication();
+    builder.Services.AddNearFixDevelopmentServices();
+}
 var app = builder.Build();
 
 // Enable Swagger UI only in Development
@@ -90,14 +115,19 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 // Authentication and authorization
-if (bookingSummaryEnabled)
+if (bookingSummaryEnabled || developmentApiEnabled)
     app.UseAuthentication();
 app.UseAuthorization();
 
 // Map API Controllers
 app.MapControllers();
-app.MapNearFixServiceCategories();
-if (bookingSummaryEnabled)
+var serviceCategories = app.MapNearFixServiceCategories();
+if (developmentApiEnabled)
+{
+    serviceCategories.Produces<ServiceCategoryListItem[]>();
+    app.MapNearFixDevelopmentApi();
+}
+else if (bookingSummaryEnabled)
     app.MapNearFixBookingSummary();
 
 // Start Application

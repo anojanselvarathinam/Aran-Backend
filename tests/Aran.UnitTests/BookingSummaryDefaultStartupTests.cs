@@ -283,6 +283,139 @@ public sealed class BookingSummaryDefaultStartupTests
         }, builder => builder.UseEnvironment("Development"));
     }
 
+    [Theory]
+    [InlineData("Development", true)]
+    [InlineData("Development", false)]
+    [InlineData("Production", true)]
+    public async Task NearFixDevelopmentApi_RespectsOptInAndUsesRealBearer(string environment, bool enabled)
+    {
+        const string issuer = "https://nearfix-dev-tests.example.test/";
+        const string audience = "nearfix-development-tests";
+        using var rsa = RSA.Create(2048);
+        var pem = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(pem, rsa.ExportSubjectPublicKeyInfoPem());
+            await WithIsolatedStartupAsync(false, async factory =>
+            {
+                using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+                {
+                    BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+                });
+                var routesEnabled = environment == "Development" && enabled;
+                var id = Guid.NewGuid();
+                var endpoints = new (string Path, string Method, string Success)[]
+                {
+                    ("/api/nearfix/bookings", "get", "200"),
+                    ("/api/nearfix/provider/bookings", "get", "200"),
+                    ("/api/nearfix/bookings/dashboard", "get", "200"),
+                    ("/api/nearfix/provider/bookings/dashboard", "get", "200"),
+                    ("/api/nearfix/bookings/dashboard/categories", "get", "200"),
+                    ("/api/nearfix/provider/bookings/dashboard/categories", "get", "200"),
+                    ("/api/nearfix/bookings/{bookingId}", "get", "200"),
+                    ("/api/nearfix/bookings/{bookingId}/messages", "get", "200"),
+                    ("/api/nearfix/bookings/{bookingId}/messages", "post", "201"),
+                    ("/api/nearfix/bookings/{bookingId}/status", "patch", "204"),
+                    ("/api/nearfix/bookings/{bookingId}/cash-acknowledgment", "put", "204"),
+                    ("/api/nearfix/bookings/{bookingId}/payment-method", "put", "204"),
+                    ("/api/nearfix/bookings/{bookingId}/online-demo-checkout", "post", "200"),
+                    ("/api/nearfix/bookings/{bookingId}/work-confirmation", "put", "204"),
+                    ("/api/nearfix/bookings/{bookingId}/completion", "put", "204"),
+                    ("/api/nearfix/bookings/{bookingId}/review", "post", "201"),
+                    ("/api/nearfix/bookings/{bookingId}/review", "get", "200")
+                };
+                foreach (var (path, method, _) in endpoints)
+                {
+                    using var request = new HttpRequestMessage(new HttpMethod(method.ToUpperInvariant()),
+                        path.Replace("{bookingId}", id.ToString("D")));
+                    using var response = await client.SendAsync(request);
+                    Assert.Equal(routesEnabled ? HttpStatusCode.Unauthorized : HttpStatusCode.NotFound, response.StatusCode);
+                    if (routesEnabled)
+                    {
+                        Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+                        Assert.True(response.Headers.CacheControl?.NoStore);
+                    }
+                }
+
+                using var openApi = await client.GetAsync("/openapi/v1.json");
+                if (environment != "Development")
+                {
+                    Assert.Equal(HttpStatusCode.NotFound, openApi.StatusCode);
+                    return;
+                }
+                Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
+                using var document = JsonDocument.Parse(await openApi.Content.ReadAsStringAsync());
+                if (!enabled)
+                {
+                    AssertDevelopmentOpenApi(document.RootElement, summaryEnabled: false);
+                    return;
+                }
+
+                var schemes = factory.Services.GetRequiredService<Microsoft.AspNetCore.Authentication.IAuthenticationSchemeProvider>();
+                var scheme = Assert.Single(await schemes.GetAllSchemesAsync());
+                Assert.Equal(typeof(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerHandler), scheme.HandlerType);
+
+                using var invalidRequest = new HttpRequestMessage(HttpMethod.Get, "/api/nearfix/bookings");
+                invalidRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-token");
+                using var invalid = await client.SendAsync(invalidRequest);
+                Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+
+                var paths = document.RootElement.GetProperty("paths");
+                foreach (var (path, method, success) in endpoints)
+                {
+                    var operation = paths.GetProperty(path).GetProperty(method);
+                    Assert.True(Assert.Single(operation.GetProperty("security").EnumerateArray()).TryGetProperty("Bearer", out _));
+                    foreach (var code in new[] { success, "401", "403" })
+                        Assert.True(operation.GetProperty("responses").TryGetProperty(code, out _), $"{method} {path}: {code}");
+                }
+                Assert.False(paths.GetProperty("/api/nearfix/bookings").TryGetProperty("post", out _));
+                Assert.DoesNotContain(paths.EnumerateObject(), path => path.Name.StartsWith("/api/nearfix/providers", StringComparison.Ordinal));
+                var history = paths.GetProperty("/api/nearfix/bookings").GetProperty("get");
+                Assert.Equal(6, history.GetProperty("parameters").GetArrayLength());
+                Assert.True(paths.GetProperty("/api/nearfix/bookings/{bookingId}/status")
+                    .GetProperty("patch").TryGetProperty("requestBody", out _));
+                Assert.False(paths.GetProperty("/api/nearfix/service-categories").GetProperty("get").TryGetProperty("security", out _));
+
+                var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+                {
+                    Issuer = issuer, Audience = audience, Expires = DateTime.UtcNow.AddMinutes(5),
+                    SigningCredentials = new SigningCredentials(new RsaSecurityKey(rsa), SecurityAlgorithms.RsaSha256),
+                    Claims = new Dictionary<string, object> { ["sub"] = "mapped-provider", ["role"] = "Customer" }
+                });
+                using var deniedRequest = new HttpRequestMessage(HttpMethod.Put, $"/api/nearfix/bookings/{id:D}/completion");
+                deniedRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                using var denied = await client.SendAsync(deniedRequest);
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.True(denied.Headers.CacheControl?.NoStore);
+            }, builder =>
+            {
+                builder.UseEnvironment(environment);
+                if (enabled)
+                    builder.UseSetting("NearFix:DevelopmentApi:Enabled", "true");
+                if (enabled && environment == "Development")
+                {
+                    builder.UseSetting(IssuerKey, issuer);
+                    builder.UseSetting("Authentication:Jwt:Audience", audience);
+                    builder.UseSetting("Authentication:Jwt:SigningKeySource", "RsaPublicKeyPemFile");
+                    builder.UseSetting("Authentication:Jwt:SigningKeyPath", pem);
+                    builder.ConfigureServices(services => services.AddSingleton<IBookingActorLookup, DevelopmentTestActorLookup>());
+                }
+            });
+        }
+        finally
+        {
+            File.Delete(pem);
+        }
+    }
+
+    private sealed class DevelopmentTestActorLookup : IBookingActorLookup
+    {
+        public Task<IReadOnlyList<BookingActor>> FindAuthorizedActorsAsync(
+            string issuer, string subject, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BookingActor>>(subject == "mapped-provider"
+                ? [new BookingActor(Guid.NewGuid(), BookingActorRole.Provider)] : []);
+    }
+
     private static void AssertDevelopmentOpenApi(JsonElement document, bool summaryEnabled)
     {
         var bearer = document.GetProperty("components").GetProperty("securitySchemes").GetProperty("Bearer");
@@ -345,6 +478,7 @@ public sealed class BookingSummaryDefaultStartupTests
     {
         var key = name.Replace("__", ":");
         return key.EndsWith(EnabledKey, StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("NearFix:DevelopmentApi:Enabled", StringComparison.OrdinalIgnoreCase)
             || key.EndsWith(IssuerKey, StringComparison.OrdinalIgnoreCase);
     }
 }

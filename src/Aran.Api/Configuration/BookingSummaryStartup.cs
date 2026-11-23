@@ -27,6 +27,13 @@ internal static class BookingSummaryStartup
         if (!enabled)
             return false;
 
+        builder.AddNearFixBookingAuthentication();
+        return true;
+    }
+
+    internal static void AddNearFixBookingAuthentication(this WebApplicationBuilder builder)
+    {
+        var configuration = builder.Configuration;
         var issuer = GetRequiredSetting(configuration, IssuerKey);
         if (!Uri.TryCreate(issuer, UriKind.Absolute, out var issuerUri) ||
             issuerUri.Scheme != Uri.UriSchemeHttps || !issuerUri.IsWellFormedOriginalString() ||
@@ -45,7 +52,6 @@ internal static class BookingSummaryStartup
         builder.Services.AddScoped<IBookingActorLookup, SqlServerBookingActorLookup>();
         builder.Services.AddScoped<BookingActorResolver>();
         builder.Services.AddScoped<JwtBookingActorResolver>();
-        return true;
     }
 
     private static string GetRequiredSetting(IConfiguration configuration, string key)
