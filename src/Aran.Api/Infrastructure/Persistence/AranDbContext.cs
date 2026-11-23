@@ -1,3 +1,4 @@
+
 using Aran.Api.Infrastructure.Persistence.Configurations;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
