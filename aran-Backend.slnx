@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="src/Aran.Api/Aran.Api.csproj" />
+  <Project Path="tests/Aran.UnitTests/Aran.UnitTests.csproj" />
 </Solution>

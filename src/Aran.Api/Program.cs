@@ -1,6 +1,6 @@
 
-using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Configuration;
+using Aran.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -148,7 +148,7 @@ builder.Services.AddRateLimiter(options =>
     };
 });
 
-// Add Controllers
+ // Add Controllers
 builder.Services.AddControllers(options =>
 {
     if (!builder.Environment.IsDevelopment())
@@ -156,6 +156,11 @@ builder.Services.AddControllers(options =>
         options.Conventions.Add(new RemoveDevelopmentAuthTestEndpointConvention());
     }
 });
+
+// NearFix Service Registration
+builder.Services.AddProviderServices();
+builder.Services.AddServiceDiscoveryServices();
+
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi(options =>
