@@ -19,9 +19,6 @@ internal static class BookingHistoryEndpoint
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
     private const int MaxSearchLength = 100;
-    private static readonly string[] TimestampFormats =
-        ["yyyy-MM-dd'T'HH:mmK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"];
-
     public static RouteHandlerBuilder MapNearFixCustomerBookingHistory(this IEndpointRouteBuilder endpoints) =>
         MapHistory(endpoints, CustomerPath, BookingActorRole.Customer);
 
@@ -69,8 +66,8 @@ internal static class BookingHistoryEndpoint
             status = statuses[0];
         }
 
-        if (!TryReadBound(parameters, "fromUtc", out var fromUtc) ||
-            !TryReadBound(parameters, "toUtc", out var toUtc) || fromUtc > toUtc)
+        if (!BookingCreationDateFilter.TryReadBound(parameters, "fromUtc", out var fromUtc) ||
+            !BookingCreationDateFilter.TryReadBound(parameters, "toUtc", out var toUtc) || fromUtc > toUtc)
             return Results.BadRequest();
 
         Guid? categoryId = null;
@@ -175,22 +172,6 @@ internal static class BookingHistoryEndpoint
         }
 
         return Results.Ok(bookings.Select(booking => BookingProgressService.Read(booking, actor)).ToArray());
-    }
-
-    private static bool TryReadBound(IQueryCollection query, string key, out DateTimeOffset? bound)
-    {
-        bound = null;
-        if (!query.TryGetValue(key, out var values))
-            return true;
-
-        if (values.Count != 1 || values[0] is not { } value ||
-            !(value.EndsWith('Z') || (value.Length >= 6 && value[^6] is '+' or '-' && value[^3] == ':')) ||
-            !DateTimeOffset.TryParseExact(value, TimestampFormats, CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var timestamp))
-            return false;
-
-        bound = timestamp.ToUniversalTime();
-        return true;
     }
 
     private static string? FormatBound(DateTimeOffset? timestamp) =>

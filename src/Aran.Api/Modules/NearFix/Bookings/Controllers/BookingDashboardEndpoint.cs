@@ -23,11 +23,12 @@ internal static class BookingDashboardEndpoint
     private static void MapDashboard(IEndpointRouteBuilder endpoints, string path, BookingActorRole role, bool byCategory = false) =>
         endpoints.MapGet(path, (HttpContext context, [FromServices] JwtBookingActorResolver actorResolver,
             [FromServices] AranDbContext dbContext) => ReadAsync(role, byCategory, context, actorResolver, dbContext))
-            .WithMetadata(new NoStoreBearerChallenge())
+            .WithMetadata(new NoStoreBearerChallenge(),
+                new Aran.Api.Configuration.NearFixDevelopmentStartup.QueryFields(["fromUtc", "toUtc", "categoryId"]))
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser())
-            .Produces(401).Produces(403)
+            .Produces(400).Produces(401).Produces(403)
             .Produces(200, byCategory ? typeof(CategoryBookingCounts[]) : typeof(BookingCounts));
 
     private static async Task<IResult> ReadAsync(
@@ -38,10 +39,29 @@ internal static class BookingDashboardEndpoint
         if (await actorResolver.ResolveAsync(context) is not { } actor || actor.Role != role)
             return Results.StatusCode(StatusCodes.Status403Forbidden);
 
+        var query = context.Request.Query;
+        if (!BookingCreationDateFilter.TryReadBound(query, "fromUtc", out var fromUtc) ||
+            !BookingCreationDateFilter.TryReadBound(query, "toUtc", out var toUtc) || fromUtc > toUtc)
+            return Results.BadRequest();
+
         var bookings = dbContext.Bookings.AsNoTracking();
         var scoped = role == BookingActorRole.Customer
             ? bookings.Where(booking => booking.CustomerId == actor.Id)
             : bookings.Where(booking => booking.ProviderId == actor.Id);
+        if (fromUtc is { } from)
+            scoped = scoped.Where(booking => booking.CreatedAtUtc >= from);
+        if (toUtc is { } to)
+            scoped = scoped.Where(booking => booking.CreatedAtUtc <= to);
+
+        // Scope dashboard drill-downs to the same persisted category ID used by booking history.
+        if (query.TryGetValue("categoryId", out var categories))
+        {
+            if (categories.Count != 1 || !Guid.TryParse(categories[0], out var categoryId) || categoryId == Guid.Empty)
+                return Results.BadRequest();
+
+            scoped = scoped.Where(booking => booking.CategoryId == categoryId);
+        }
+
         if (byCategory)
             return Results.Ok(await ReadCategoryCountsAsync(scoped, dbContext, context.RequestAborted));
 

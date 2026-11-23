@@ -215,6 +215,126 @@ public sealed partial class JwtBearerValidationTests
         Assert.Equal(counts, statuses.Select(status => category.GetProperty(status).GetInt64()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingDashboard_FiltersBothViewsByInclusiveCreationDatesWithinActorScope(bool forProvider)
+    {
+        var lower = CreateBooking();
+        lower.CategoryId = Guid.NewGuid();
+        lower.CreatedAtUtc = DateTimeOffset.UnixEpoch.ToOffset(TimeSpan.FromHours(5.5));
+        var upper = CreateBooking();
+        var outside = CreateBooking();
+        foreach (var booking in new[] { upper, outside })
+        {
+            booking.CustomerId = lower.CustomerId;
+            booking.ProviderId = lower.ProviderId;
+            booking.CategoryId = lower.CategoryId;
+            booking.Status = BookingStatus.Completed;
+        }
+        upper.CreatedAtUtc = DateTimeOffset.UnixEpoch.AddDays(1);
+        outside.CreatedAtUtc = upper.CreatedAtUtc.AddTicks(1);
+        var foreign = CreateBooking();
+        foreign.CategoryId = lower.CategoryId;
+        foreign.CreatedAtUtc = lower.CreatedAtUtc;
+        var actor = HistoryActor(lower, forProvider);
+        await using var host = await CreateTestHostAsync(new RecordingLookup(actor), mapBookingDashboards: true);
+        await SeedDiscoveryCategoryAsync(host, lower.CategoryId, active: false);
+        await SeedHistoryBookingsAsync(host, [lower, upper, outside, foreign]);
+
+        var path = DashboardPath(forProvider);
+        const string range = "?fromUtc=1970-01-01T05:30:00%2B05:30&toUtc=1970-01-02T00:00:00Z";
+        var token = CreateToken();
+        using var summary = await SendAsync(host, token, path + range);
+        await AssertDashboardAsync(summary, [1, 0, 0, 0, 1]);
+        using var categories = await SendAsync(host, token, path + "/categories" + range);
+        Assert.Equal(HttpStatusCode.OK, categories.StatusCode);
+        Assert.True(categories.Headers.CacheControl?.NoStore);
+        using var body = JsonDocument.Parse(await categories.Content.ReadAsStringAsync());
+        AssertCategoryCounts(Assert.Single(body.RootElement.EnumerateArray()), lower.CategoryId, [1, 0, 0, 0, 1]);
+
+        using var denied = await SendAsync(host, token, DashboardPath(!forProvider) + range);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.True(denied.Headers.CacheControl?.NoStore);
+    }
+
+    [Theory]
+    [InlineData("?fromUtc=")]
+    [InlineData("?toUtc=1970-01-02T00:00:00")]
+    [InlineData("?fromUtc=1970-01-01T00:00:00Z&fromUtc=1970-01-01T00:00:00Z")]
+    [InlineData("?fromUtc=1970-01-02T00:00:00Z&toUtc=1970-01-01T00:00:00Z")]
+    public async Task BookingDashboard_RejectsInvalidCreationDates(string query)
+    {
+        await using var host = await CreateTestHostAsync(PaymentCustomer(CreateBooking()), mapBookingDashboards: true);
+        using var response = await SendAsync(host, CreateToken(), DashboardPath(false) + query);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookingDashboard_CategoryFilterDrillsDownWithinActorScope(bool forProvider)
+    {
+        var owned = CreateBooking();
+        owned.CategoryId = Guid.NewGuid();
+        owned.CreatedAtUtc = DateTimeOffset.UnixEpoch;
+        var otherCategory = CreateBooking();
+        otherCategory.CustomerId = owned.CustomerId;
+        otherCategory.ProviderId = owned.ProviderId;
+        otherCategory.CategoryId = Guid.NewGuid();
+        otherCategory.CreatedAtUtc = owned.CreatedAtUtc;
+        var outsideWindow = CreateBooking();
+        outsideWindow.CustomerId = owned.CustomerId;
+        outsideWindow.ProviderId = owned.ProviderId;
+        outsideWindow.CategoryId = owned.CategoryId;
+        outsideWindow.CreatedAtUtc = owned.CreatedAtUtc.AddTicks(-1);
+        var foreign = CreateBooking();
+        foreign.CategoryId = owned.CategoryId;
+        foreign.CreatedAtUtc = owned.CreatedAtUtc;
+
+        await using var host = await CreateTestHostAsync(new RecordingLookup(HistoryActor(owned, forProvider)),
+            mapBookingDashboards: true);
+        await SeedDiscoveryCategoryAsync(host, owned.CategoryId, active: false);
+        await SeedDiscoveryCategoryAsync(host, otherCategory.CategoryId, active: true);
+        await SeedHistoryBookingsAsync(host, [owned, otherCategory, outsideWindow, foreign]);
+
+        var path = DashboardPath(forProvider);
+        var query = $"?categoryId={owned.CategoryId:D}&fromUtc=1970-01-01T00:00:00Z";
+        var token = CreateToken();
+        using var totals = await SendAsync(host, token, path + query);
+        await AssertDashboardAsync(totals, [1, 0, 0, 0, 0]);
+        using var categories = await SendAsync(host, token, path + "/categories" + query);
+        Assert.Equal(HttpStatusCode.OK, categories.StatusCode);
+        Assert.True(categories.Headers.CacheControl?.NoStore);
+        using var json = JsonDocument.Parse(await categories.Content.ReadAsStringAsync());
+        AssertCategoryCounts(Assert.Single(json.RootElement.EnumerateArray()), owned.CategoryId, [1, 0, 0, 0, 0]);
+
+        using var empty = await SendAsync(host, token, $"{path}?categoryId={Guid.NewGuid():D}");
+        await AssertDashboardAsync(empty, [0, 0, 0, 0, 0]);
+        using var unauthorized = await SendAsync(host, null, path + query);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        Assert.Equal("Bearer", Assert.Single(unauthorized.Headers.WwwAuthenticate).Scheme);
+        Assert.True(unauthorized.Headers.CacheControl?.NoStore);
+        using var wrongRole = await SendAsync(host, token, DashboardPath(!forProvider) + query);
+        Assert.Equal(HttpStatusCode.Forbidden, wrongRole.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("invalid")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    [InlineData("00000000-0000-0000-0000-000000000001&categoryId=00000000-0000-0000-0000-000000000001")]
+    public async Task BookingDashboard_RejectsInvalidCategoryFilter(string value)
+    {
+        await using var host = await CreateTestHostAsync(PaymentCustomer(CreateBooking()), mapBookingDashboards: true);
+        using var response = await SendAsync(host, CreateToken(), $"{DashboardPath(false)}?categoryId={value}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+    }
+
     private static string DashboardPath(bool forProvider) =>
         (forProvider ? ProviderHistoryPath : CustomerHistoryPath) + "/dashboard";
 
