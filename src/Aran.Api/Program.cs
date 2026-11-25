@@ -2,6 +2,15 @@
 using Aran.Api.Configuration;
 using Aran.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
+using Aran.Api.Infrastructure.Security;
+using Aran.Api.Controllers;
+using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,14 +26,182 @@ if (string.IsNullOrWhiteSpace(connectionString))
 
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseNpgsql(connectionString));
+builder.Services.AddApiServices();
 
-// Add Controllers
-builder.Services.AddControllers();
+var jwtIssuer = builder.Configuration["Jwt:Issuer"];
+var jwtAudience = builder.Configuration["Jwt:Audience"];
+var jwtSigningKeySetting = builder.Configuration["Jwt:SigningKey"];
+
+if (string.IsNullOrWhiteSpace(jwtIssuer))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:Issuer' is missing.");
+}
+
+if (string.IsNullOrWhiteSpace(jwtAudience))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:Audience' is missing.");
+}
+
+if (string.IsNullOrWhiteSpace(jwtSigningKeySetting))
+{
+    throw new InvalidOperationException("Required JWT configuration setting 'Jwt:SigningKey' is missing.");
+}
+
+byte[] jwtSigningKeyBytes;
+try
+{
+    jwtSigningKeyBytes = Convert.FromBase64String(jwtSigningKeySetting);
+}
+catch (FormatException)
+{
+    throw new InvalidOperationException(
+        "Jwt:SigningKey must be a canonical Base64 value containing at least 32 random bytes.");
+}
+
+if (jwtSigningKeyBytes.Length < 32 ||
+    !string.Equals(
+        Convert.ToBase64String(jwtSigningKeyBytes),
+        jwtSigningKeySetting,
+        StringComparison.Ordinal))
+{
+    CryptographicOperations.ZeroMemory(jwtSigningKeyBytes);
+    throw new InvalidOperationException(
+        "Jwt:SigningKey must be a canonical Base64 value containing at least 32 random bytes.");
+}
+
+var jwtSigningKey = new SymmetricSecurityKey(jwtSigningKeyBytes);
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+        options.IncludeErrorDetails = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = jwtSigningKey,
+            ValidateIssuer = true,
+            ValidIssuer = jwtIssuer,
+            ValidateAudience = true,
+            ValidAudience = jwtAudience,
+            ValidateLifetime = true,
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            RoleClaimType = "role",
+            ClockSkew = TimeSpan.FromSeconds(30),
+            ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
+        };
+    });
+
+builder.Services.AddSingleton<IAuthorizationHandler, RoleScopeAuthorizationHandler>();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("SharedAdmin", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("admin", "shared")));
+
+    options.AddPolicy("SharedNormalUser", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("normal_user", "shared")));
+
+    options.AddPolicy("NearFixServiceProvider", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("service_provider", "nearfix")));
+
+    options.AddPolicy("RescueLinkDonor", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("donor", "rescuelink")));
+
+    options.AddPolicy("RescueLinkVolunteer", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("volunteer", "rescuelink")));
+});
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("registration", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var normalizedIp = remoteIp is null
+            ? "unknown"
+            : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+
+        return RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey: normalizedIp,
+            factory: _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Too many registration requests. Try again later." },
+            cancellationToken);
+    };
+});
+
+ // Add Controllers
+builder.Services.AddControllers(options =>
+{
+    if (!builder.Environment.IsDevelopment())
+    {
+        options.Conventions.Add(new RemoveDevelopmentAuthTestEndpointConvention());
+    }
+});
+
+// NearFix Service Registration
 builder.Services.AddProviderServices();
 builder.Services.AddServiceDiscoveryServices();
 
+
 // Enable OpenAPI documentation
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options =>
+{
+    options.AddDocumentTransformer((document, _, _) =>
+    {
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??=
+            new Dictionary<string, IOpenApiSecurityScheme>(StringComparer.Ordinal);
+        document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT"
+        };
+
+        return Task.CompletedTask;
+    });
+
+    options.AddOperationTransformer((operation, context, _) =>
+    {
+        var endpointMetadata = context.Description.ActionDescriptor.EndpointMetadata;
+        var requiresAuthorization = endpointMetadata
+            .OfType<IAuthorizeData>()
+            .Any();
+        var allowsAnonymous = endpointMetadata
+            .OfType<IAllowAnonymous>()
+            .Any();
+
+        if (requiresAuthorization && !allowsAnonymous)
+        {
+            operation.Security ??= new List<OpenApiSecurityRequirement>();
+            operation.Security.Add(new OpenApiSecurityRequirement
+            {
+                [new OpenApiSecuritySchemeReference("Bearer", context.Document)] = new List<string>()
+            });
+        }
+
+        return Task.CompletedTask;
+    });
+});
 
 var app = builder.Build();
 
@@ -92,6 +269,12 @@ if (app.Environment.IsDevelopment())
 
 // HTTPS Redirection
 app.UseHttpsRedirection();
+
+// Endpoint-specific rate limiting requires routing to select the policy first.
+app.UseRouting();
+app.UseRateLimiter();
+
+app.UseAuthentication();
 
 // Authorization
 app.UseAuthorization();

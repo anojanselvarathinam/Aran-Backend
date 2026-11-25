@@ -1,5 +1,6 @@
 
 using Aran.Api.Infrastructure.Persistence.Configurations;
+using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
@@ -8,14 +9,19 @@ namespace Aran.Api.Infrastructure.Persistence;
 
 public class AranDbContext : DbContext
 {
+    // NearFix Entities
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
-
     public DbSet<Provider> Providers => Set<Provider>();
-
     public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
 
-    public AranDbContext(
-        DbContextOptions<AranDbContext> options)
+    // Authentication Entities
+    public DbSet<User> Users => Set<User>();
+    public DbSet<Role> Roles => Set<Role>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
+    public DbSet<UserCredential> UserCredentials => Set<UserCredential>();
+    public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+
+    public AranDbContext(DbContextOptions<AranDbContext> options)
         : base(options)
     {
     }
@@ -24,7 +30,7 @@ public class AranDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // Ignore case while retaining accent differences for category names.
+        // NearFix category collation
         modelBuilder.HasCollation(
             "nearfix",
             ServiceCategoryConfiguration.NameCollation,
@@ -32,8 +38,16 @@ public class AranDbContext : DbContext
             provider: "icu",
             deterministic: false);
 
+        // NearFix configurations
         modelBuilder.ApplyConfiguration(new ServiceCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
+
+        // Authentication configurations
+        modelBuilder.ApplyConfiguration(new UserConfiguration());
+        modelBuilder.ApplyConfiguration(new RoleConfiguration());
+        modelBuilder.ApplyConfiguration(new UserRoleConfiguration());
+        modelBuilder.ApplyConfiguration(new UserCredentialConfiguration());
+        modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
     }
 }
