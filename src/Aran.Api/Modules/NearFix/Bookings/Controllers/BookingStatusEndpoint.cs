@@ -1,4 +1,5 @@
 ﻿using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
@@ -10,6 +11,7 @@ internal static class BookingStatusEndpoint
 {
     public static RouteHandlerBuilder MapNearFixBookingStatus(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapPatch("/api/nearfix/bookings/{bookingId:guid}/status", AdvanceAsync)
+            .WithMetadata(new NoStoreBearerChallenge())
             .RequireAuthorization(policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser());
@@ -21,6 +23,7 @@ internal static class BookingStatusEndpoint
         [FromServices] JwtBookingActorResolver actorResolver,
         [FromServices] AranDbContext dbContext)
     {
+        httpContext.Response.Headers.CacheControl = "no-store";
         var actor = await actorResolver.ResolveAsync(httpContext);
         if (actor is not { Role: BookingActorRole.Provider } provider)
             return Results.NotFound();

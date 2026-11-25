@@ -27,12 +27,14 @@ public sealed partial class JwtBearerValidationTests
             using var response = await PatchStatusAsync(host, booking.Id, nextStatus, token);
 
             Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
             var saved = await ReadBookingAsync(host, booking.Id);
             Assert.Equal(nextStatus, saved.Status);
             AssertPaymentAndMilestonesUnchanged(booking, saved);
 
             using var repeated = await PatchStatusAsync(host, booking.Id, nextStatus, token);
             Assert.Equal(HttpStatusCode.BadRequest, repeated.StatusCode);
+            Assert.True(repeated.Headers.CacheControl?.NoStore);
             await AssertStatusAndTimestampsUnchangedAsync(host, saved);
         }
     }
@@ -50,6 +52,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await PatchStatusAsync(host, booking.Id, BookingStatus.ProviderConfirmed, token);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
         Assert.Equal("Bearer", Assert.Single(response.Headers.WwwAuthenticate).Scheme);
         Assert.Empty(lookup.Calls);
         await AssertStatusAndTimestampsUnchangedAsync(host, booking);
@@ -65,6 +68,7 @@ public sealed partial class JwtBearerValidationTests
 
         using var missing = await PatchStatusAsync(providerHost, Guid.NewGuid(), BookingStatus.ProviderConfirmed, token);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.True(missing.Headers.CacheControl?.NoStore);
         var missingBody = await missing.Content.ReadAsStringAsync();
         Assert.Empty(missingBody);
         await AssertStatusAndTimestampsUnchangedAsync(providerHost, booking);
@@ -84,6 +88,7 @@ public sealed partial class JwtBearerValidationTests
             using var response = await PatchStatusAsync(host, booking.Id, BookingStatus.ProviderConfirmed, token);
 
             Assert.Equal(missing.StatusCode, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
             Assert.Equal(missing.Content.Headers.ContentType, response.Content.Headers.ContentType);
             Assert.Equal(missingBody, await response.Content.ReadAsStringAsync());
             await AssertStatusAndTimestampsUnchangedAsync(host, booking);
@@ -106,6 +111,7 @@ public sealed partial class JwtBearerValidationTests
         using var response = await PatchStatusAsync(host, booking.Id, next, CreateToken());
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
         await AssertStatusAndTimestampsUnchangedAsync(host, booking);
     }
 
