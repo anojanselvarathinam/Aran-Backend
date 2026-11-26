@@ -10,18 +10,18 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
     {
         builder.ToTable("users", "public", table =>
         {
-            table.HasCheckConstraint("ck_users_login_identifier_non_empty", "btrim(login_identifier) <> ''");
-            table.HasCheckConstraint("ck_users_normalized_login_identifier_non_empty", "btrim(normalized_login_identifier) <> ''");
+            table.HasCheckConstraint("users_login_not_empty", "length(trim(login_identifier)) > 0");
+            table.HasCheckConstraint("users_normalized_login_not_empty", "length(trim(normalized_login_identifier)) > 0");
             table.HasCheckConstraint(
                 "users_valid_account_status",
-                "account_status IN ('pending', 'active', 'inactive', 'suspended')");
+                "account_status = ANY (ARRAY['pending'::text, 'active'::text, 'inactive'::text, 'suspended'::text])");
         });
 
-        builder.HasKey(x => x.UserId);
+        builder.HasKey(x => x.UserId).HasName("users_pkey");
         builder.Property(x => x.UserId).HasColumnName("user_id").HasColumnType("uuid").HasDefaultValueSql("gen_random_uuid()");
         builder.Property(x => x.LoginIdentifier).HasColumnName("login_identifier").HasColumnType("text").IsRequired();
         builder.Property(x => x.NormalizedLoginIdentifier).HasColumnName("normalized_login_identifier").HasColumnType("text").IsRequired();
-        builder.HasIndex(x => x.NormalizedLoginIdentifier).IsUnique().HasDatabaseName("ux_users_normalized_login_identifier");
+        builder.HasIndex(x => x.NormalizedLoginIdentifier).IsUnique().HasDatabaseName("users_normalized_login_identifier_key");
         builder.Property(x => x.AccountStatus).HasColumnName("account_status").HasColumnType("text").HasDefaultValue("active").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").HasDefaultValueSql("now()").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone").HasDefaultValueSql("now()").IsRequired();
