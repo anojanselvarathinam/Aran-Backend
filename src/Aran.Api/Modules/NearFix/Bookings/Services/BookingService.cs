@@ -54,6 +54,7 @@ public sealed class BookingService
             ServiceName = serviceName,
             ServiceAreaKey = areaKey,
             RequestedAt = requestedAt,
+            RequestedAtOffsetMinutes = (short)requestedAt.Offset.TotalMinutes,
             CreatedAtUtc = createdAtUtc
         };
     }

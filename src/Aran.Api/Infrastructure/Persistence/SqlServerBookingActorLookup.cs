@@ -22,7 +22,8 @@ internal sealed class SqlServerBookingActorLookup(AranDbContext context) : IBook
         string issuer, string subject, CancellationToken cancellationToken)
     {
         if (issuer.Length > BookingActorMapping.MaxIdentityLength ||
-            subject.Length > BookingActorMapping.MaxIdentityLength)
+            subject.Length > BookingActorMapping.MaxIdentityLength ||
+            (context.Database.IsNpgsql() && (issuer.Contains('\0') || subject.Contains('\0'))))
             return [];
 
         var candidates = await context.Set<BookingActorMapping>()

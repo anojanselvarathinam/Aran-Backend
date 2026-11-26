@@ -38,6 +38,11 @@ public sealed class BookingSummaryDefaultStartupTests
         {
             var configuration = (IConfigurationRoot)factory.Services.GetRequiredService<IConfiguration>();
             Assert.DoesNotContain(configuration.Providers, provider => provider.TryGet(EnabledKey, out _));
+            using var scope = factory.Services.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            Assert.True(dbContext.Database.IsNpgsql());
+            Assert.Equal(OfflinePostgreSqlTestConfiguration.FakeConnectionString, dbContext.Database.GetConnectionString());
+            Assert.EndsWith("_InitialPostgreSqlSchema", Assert.Single(dbContext.Database.GetMigrations()));
 
             var endpoints = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
             Assert.Contains(endpoints, endpoint => endpoint.RoutePattern.RawText == "/api/nearfix/service-categories");
@@ -158,7 +163,7 @@ public sealed class BookingSummaryDefaultStartupTests
         }
     }
 
-    [NormalStartupLocalDbFact]
+    [Fact(Skip = "Legacy SQL Server startup test. Production startup now selects PostgreSQL.")]
     public async Task NormalStartup_AuthorizesBookingSummaryWithSqlServerActorMappings()
     {
         await using var connection = BookingSummaryLocalDbTests.CreateDisposableConnection();
@@ -254,15 +259,6 @@ public sealed class BookingSummaryDefaultStartupTests
         using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/nearfix/bookings/{bookingId:D}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return await client.SendAsync(request);
-    }
-
-    private sealed class NormalStartupLocalDbFactAttribute : FactAttribute
-    {
-        public NormalStartupLocalDbFactAttribute()
-        {
-            if (Environment.GetEnvironmentVariable("ARAN_RUN_BOOKING_NORMAL_STARTUP_LOCALDB_HTTP_TEST") != "1")
-                Skip = "Opt in only after verifying the designated private disposable LocalDB database.";
-        }
     }
 
 
@@ -458,7 +454,7 @@ public sealed class BookingSummaryDefaultStartupTests
             {
                 builder.UseContentRoot(contentRoot.FullName);
                 builder.UseEnvironment("Testing");
-                builder.UseSetting("ConnectionStrings:AranDb", "Server=unused.invalid;Database=Unused");
+                OfflinePostgreSqlTestConfiguration.Configure(builder);
                 if (enableSummary)
                     builder.UseSetting(EnabledKey, "true");
                 configure?.Invoke(builder);

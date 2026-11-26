@@ -1,4 +1,4 @@
-﻿using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Feedback;
 using Aran.Api.Modules.NearFix.ServiceCategories;
@@ -9,6 +9,11 @@ namespace Aran.Api.Infrastructure.Persistence;
 public class AranDbContext : DbContext
 {
     public AranDbContext(DbContextOptions<AranDbContext> options)
+        : this((DbContextOptions)options)
+    {
+    }
+
+    protected AranDbContext(DbContextOptions options)
         : base(options)
     {
     }
@@ -21,6 +26,13 @@ public class AranDbContext : DbContext
         base.OnModelCreating(modelBuilder);
 
         var booking = modelBuilder.Entity<Booking>();
+        if (Database.IsNpgsql())
+        {
+            booking.Property(entity => entity.RequestedAt)
+                .HasConversion(value => value.ToUniversalTime(), value => value);
+            booking.Property(entity => entity.RequestedAtOffsetMinutes);
+        }
+
         booking.Property(entity => entity.Status).IsConcurrencyToken();
         booking.Property(entity => entity.SelectedPaymentMethod).IsConcurrencyToken();
         booking.Property(entity => entity.WorkConfirmedAtUtc).IsConcurrencyToken();
@@ -53,6 +65,27 @@ public class AranDbContext : DbContext
             .HasMaxLength(BookingReviewService.MaxCommentLength);
 
         var actorMapping = modelBuilder.Entity<BookingActorMapping>();
+        if (Database.IsNpgsql())
+        {
+            actorMapping.Property(entity => entity.Issuer)
+                .HasMaxLength(BookingActorMapping.MaxIdentityLength)
+                .UseCollation("C");
+            actorMapping.Property(entity => entity.Subject)
+                .HasMaxLength(BookingActorMapping.MaxIdentityLength)
+                .UseCollation("C");
+            actorMapping.HasIndex(entity => new { entity.Issuer, entity.Subject }).IsUnique();
+
+            // A valid 400 UTF-16 code-unit identity needs at most 1,200 UTF-8 bytes.
+            // Bound the key size even when mappings are populated outside the API.
+            actorMapping.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_BookingActorMapping_IssuerBytes", "octet_length(\"Issuer\") <= 1200");
+                table.HasCheckConstraint("CK_BookingActorMapping_SubjectBytes", "octet_length(\"Subject\") <= 1200");
+            });
+            return;
+        }
+
+        // Legacy SQL Server model used by the LocalDB fixtures.
         actorMapping.Property(entity => entity.Issuer)
             .HasMaxLength(BookingActorMapping.MaxIdentityLength)
             .IsUnicode()

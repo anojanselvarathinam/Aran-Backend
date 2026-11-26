@@ -67,14 +67,14 @@ public sealed class ServiceCategoryEndpointTests
         return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
-            builder.UseSetting("ConnectionStrings:AranDb", "Server=unused.invalid;Database=Unused");
             builder.UseSetting("NearFix:BookingSummary:Enabled", "false");
             builder.ConfigureTestServices(services =>
             {
-                services.RemoveAll<IDbContextOptionsConfiguration<AranDbContext>>();
-                services.RemoveAll<DbContextOptions<AranDbContext>>();
-                services.AddDbContext<AranDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                services.RemoveAll<IDbContextOptionsConfiguration<PostgreSqlAranDbContext>>();
+                services.RemoveAll<DbContextOptions<PostgreSqlAranDbContext>>();
+                services.AddDbContext<AranDbContext, PostgreSqlAranDbContext>(options => options.UseInMemoryDatabase(databaseName));
             });
+            OfflinePostgreSqlTestConfiguration.Configure(builder);
         });
     }
 

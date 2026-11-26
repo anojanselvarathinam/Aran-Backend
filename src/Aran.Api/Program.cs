@@ -80,11 +80,11 @@ builder.Services.AddOpenApi(options =>
         }
     });
 });
-var connectionString = builder.Configuration.GetConnectionString("AranDb")
-    ?? throw new InvalidOperationException("ConnectionStrings:AranDb is missing.");
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is missing.");
 
-builder.Services.AddDbContext<AranDbContext>(options =>
-    options.UseSqlServer(connectionString));
+builder.Services.AddDbContext<AranDbContext, PostgreSqlAranDbContext>(options =>
+    options.UseNpgsql(connectionString));
 var bookingSummaryEnabled = builder.AddNearFixBookingSummary();
 var developmentApiEnabled = NearFixDevelopmentStartup.IsEnabled(builder);
 if (developmentApiEnabled)

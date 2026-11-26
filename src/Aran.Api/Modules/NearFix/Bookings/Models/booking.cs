@@ -12,6 +12,7 @@ public class Booking
     public string ServiceName { get; set; } = string.Empty;
     public string ServiceAreaKey { get; set; } = string.Empty;
     public DateTimeOffset RequestedAt { get; set; }
+    internal short? RequestedAtOffsetMinutes { get; set; }
     public string Status { get; set; } = BookingStatus.Pending;
     internal PaymentMethod? SelectedPaymentMethod { get; set; }
 

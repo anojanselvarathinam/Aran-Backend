@@ -42,7 +42,10 @@ internal static class BookingProgressService
             _ => throw new InvalidOperationException("The booking has an unsupported progress status.")
         };
 
-        return new BookingSummary(booking.Id, booking.ServiceName, booking.RequestedAt, statusLabel);
+        var requestedAt = booking.RequestedAtOffsetMinutes is short offset
+            ? booking.RequestedAt.ToOffset(TimeSpan.FromMinutes(offset))
+            : booking.RequestedAt;
+        return new BookingSummary(booking.Id, booking.ServiceName, requestedAt, statusLabel);
     }
 
     public static void Advance(Booking booking, BookingActor actor, string nextStatus)

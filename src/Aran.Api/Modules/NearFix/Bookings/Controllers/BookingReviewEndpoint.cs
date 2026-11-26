@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Aran.Api.Modules.NearFix.Bookings.Controllers;
 
@@ -88,7 +89,12 @@ internal static class BookingReviewEndpoint
         {
             await dbContext.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException error) when (error.InnerException is SqlException sql &&
+        catch (DbUpdateException error) when (error.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            TableName: nameof(BookingReview),
+            ConstraintName: "IX_BookingReview_BookingId"
+        } || error.InnerException is SqlException sql &&
             sql.Errors.Cast<SqlError>().Any(item => item.Number == 2601 &&
                 item.Message.Contains("'IX_BookingReview_BookingId'", StringComparison.Ordinal) &&
                 item.Message.Contains("'dbo.BookingReview'", StringComparison.Ordinal)))
