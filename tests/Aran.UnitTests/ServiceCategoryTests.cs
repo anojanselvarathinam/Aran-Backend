@@ -16,6 +16,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -41,8 +42,7 @@ public sealed class ServiceCategoryTests : IDisposable
         _output = output;
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
-        _connection.CreateCollation("nearfix_service_category_name_ci",
-            (left, right) => string.Compare(left, right, StringComparison.OrdinalIgnoreCase));
+        SqliteTestCompatibility.Register(_connection);
         _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
         using (var db = new AranDbContext(_options))
         {
@@ -198,7 +198,8 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(3, entities.Count);
+        Assert.Equal(new[] { "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+            entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
         Assert.Equal("service_categories", categories.GetTableName());
@@ -226,7 +227,28 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        Assert.False(db.Database.HasPendingModelChanges());
+        // Authentication was merged without an EF migration. Require the snapshot
+        // difference to contain exactly those additions, with no NearFix changes.
+        var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
+        var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
+        var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
+            snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+        Assert.Equal(new[] { "roles", "user_credentials", "user_profiles", "user_roles", "users" },
+            changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
+        Assert.Equal(new[] { "IX_user_roles_role_id", "ux_roles_role_code", "ux_users_normalized_login_identifier" },
+            changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name).ToArray());
+        Assert.Equal("public", Assert.Single(changes.OfType<EnsureSchemaOperation>()).Name);
+        Assert.All(changes, change =>
+        {
+            Assert.True(change is CreateTableOperation or CreateIndexOperation or EnsureSchemaOperation);
+            Assert.Equal("public", change switch
+            {
+                CreateTableOperation table => table.Schema,
+                CreateIndexOperation index => index.Schema,
+                EnsureSchemaOperation schema => schema.Name,
+                _ => null
+            });
+        });
         Assert.Contains("CREATE COLLATION nearfix.nearfix_service_category_name_ci", sql);
         Assert.DoesNotContain("CREATE COLLATION IF NOT EXISTS", sql);
         Assert.Contains("COLLATE nearfix.nearfix_service_category_name_ci", sql);
