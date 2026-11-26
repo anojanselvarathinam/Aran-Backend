@@ -9,6 +9,7 @@ namespace Aran.Api.Infrastructure.Persistence;
 
 public class AranDbContext : DbContext
 {
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     // NearFix Entities
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Provider> Providers => Set<Provider>();
@@ -26,9 +27,41 @@ public class AranDbContext : DbContext
     {
     }
 
+    public override int SaveChanges() => SaveChanges(acceptAllChangesOnSuccess: true);
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        ProtectAuditHistory();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        => SaveChangesAsync(acceptAllChangesOnSuccess: true, cancellationToken);
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ProtectAuditHistory();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void ProtectAuditHistory()
+    {
+        // Tracked EF operations only. Raw SQL, bulk operations and database privileges
+        // require separate database-level enforcement after migration reconciliation.
+        foreach (var entry in ChangeTracker.Entries<AuditLog>())
+        {
+            // Check audit entries even when the caller disabled automatic change detection.
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing audit records cannot be modified or deleted.");
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
 
         // NearFix category collation
         modelBuilder.HasCollation(

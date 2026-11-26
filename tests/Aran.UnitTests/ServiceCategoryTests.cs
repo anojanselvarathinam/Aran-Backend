@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -227,16 +227,83 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // Authentication was merged without an EF migration. Require the snapshot
-        // difference to contain exactly those additions, with no NearFix changes.
+        // Authentication and audit persistence have no EF migrations yet. Require
+        // exactly their expected additions, with no NearFix changes or destructive operations.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
             snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
-        Assert.Equal(new[] { "roles", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "audit_logs", "roles", "user_credentials", "user_profiles", "user_roles", "users" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
-        Assert.Equal(new[] { "IX_user_roles_role_id", "ux_roles_role_code", "ux_users_normalized_login_identifier" },
-            changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name).ToArray());
+        Assert.Equal(new[] { "IX_user_roles_role_id", "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
+                "ix_audit_logs_history", "ix_audit_logs_module_history", "ux_roles_role_code", "ux_users_normalized_login_identifier" },
+            changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        Assert.Equal(14, changes.Count); // Six tables, seven indexes, one schema.
+        var tables = changes.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
+        var authenticationColumns = new Dictionary<string, string[]>
+        {
+            ["users"] = ["user_id", "login_identifier", "normalized_login_identifier", "account_status", "created_at", "updated_at", "last_login_at"],
+            ["roles"] = ["role_id", "role_code", "scope", "description"],
+            ["user_credentials"] = ["user_id", "password_hash", "password_changed_at", "created_at"],
+            ["user_profiles"] = ["user_id", "display_name", "profile_image_url", "created_at", "updated_at"],
+            ["user_roles"] = ["user_id", "role_id", "assigned_at"]
+        };
+        foreach (var (tableName, columns) in authenticationColumns)
+        {
+            var table = tables[tableName];
+            Assert.Equal(columns.OrderBy(name => name), table.Columns.Select(column => column.Name).OrderBy(name => name));
+            Assert.Equal(tableName == "roles" ? new[] { "role_id" }
+                : tableName == "user_roles" ? new[] { "user_id", "role_id" } : new[] { "user_id" }, table.PrimaryKey!.Columns);
+        }
+        Assert.Equal(new[] { "ck_user_credentials_password_hash_non_empty", "ck_user_profiles_display_name_non_empty",
+                "ck_users_login_identifier_non_empty", "ck_users_normalized_login_identifier_non_empty",
+                "roles_valid_role_scope", "users_valid_account_status" },
+            tables.Values.Where(table => table.Name != "audit_logs").SelectMany(table => table.CheckConstraints)
+                .Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        var authenticationForeignKeys = tables.Values.Where(table => table.Name != "audit_logs")
+            .SelectMany(table => table.ForeignKeys).ToArray();
+        Assert.Equal(4, authenticationForeignKeys.Length);
+        Assert.All(authenticationForeignKeys, foreignKey =>
+        {
+            Assert.Equal("public", foreignKey.PrincipalSchema);
+            Assert.Equal(foreignKey.Table == "user_roles" && foreignKey.Columns.Single() == "role_id" ? "roles" : "users",
+                foreignKey.PrincipalTable);
+            Assert.Equal(foreignKey.Columns, foreignKey.PrincipalColumns);
+            Assert.Equal(foreignKey.PrincipalTable == "roles" ? ReferentialAction.Restrict : ReferentialAction.Cascade, foreignKey.OnDelete);
+        });
+
+        var audit = tables["audit_logs"];
+        Assert.Equal("pk_audit_logs", audit.PrimaryKey!.Name);
+        Assert.Equal(new[] { "audit_id" }, audit.PrimaryKey.Columns);
+        Assert.Empty(audit.ForeignKeys); // Deleting actors/entities cannot erase history.
+        Assert.Equal(new (string Name, string? Type, bool Nullable)[]
+        {
+            ("action", "character varying(32)", false), ("actor_user_id", "uuid", true), ("audit_id", "uuid", false),
+            ("created_at", "timestamp with time zone", false), ("entity_id", "uuid", true),
+            ("entity_type", "character varying(64)", false), ("module", "character varying(32)", false),
+            ("new_values", "jsonb", true), ("old_values", "jsonb", true)
+        }, audit.Columns.OrderBy(column => column.Name, StringComparer.Ordinal)
+            .Select(column => (column.Name, column.ColumnType, column.IsNullable)));
+        Assert.Equal("CURRENT_TIMESTAMP", audit.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
+        Assert.Equal(new[] { "ck_audit_logs_action", "ck_audit_logs_entity_type", "ck_audit_logs_module" },
+            audit.CheckConstraints.Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        var expectedIndexes = new Dictionary<string, (string Table, string[] Columns, bool Unique)>
+        {
+            ["IX_user_roles_role_id"] = ("user_roles", ["role_id"], false),
+            ["ux_roles_role_code"] = ("roles", ["role_code"], true),
+            ["ux_users_normalized_login_identifier"] = ("users", ["normalized_login_identifier"], true),
+            ["ix_audit_logs_history"] = ("audit_logs", ["created_at", "audit_id"], false),
+            ["ix_audit_logs_actor_history"] = ("audit_logs", ["actor_user_id", "created_at", "audit_id"], false),
+            ["ix_audit_logs_module_history"] = ("audit_logs", ["module", "created_at", "audit_id"], false),
+            ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false)
+        };
+        Assert.All(changes.OfType<CreateIndexOperation>(), index =>
+        {
+            var expected = expectedIndexes[index.Name];
+            Assert.Equal(expected.Table, index.Table);
+            Assert.Equal(expected.Columns, index.Columns);
+            Assert.Equal(expected.Unique, index.IsUnique);
+        });
         Assert.Equal("public", Assert.Single(changes.OfType<EnsureSchemaOperation>()).Name);
         Assert.All(changes, change =>
         {
