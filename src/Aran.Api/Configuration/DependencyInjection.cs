@@ -4,6 +4,7 @@ using Aran.Api.Infrastructure.Security;
 using Aran.Api.Services;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Aran.Api.Configuration;
 
@@ -11,11 +12,21 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddApiServices(this IServiceCollection services)
     {
+        services.AddAuditLogServices();
         services.AddSingleton<PasswordHashingService>();
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRegistrationService, RegistrationService>();
         services.AddSingleton<JwtTokenService>();
 
+        return services;
+    }
+
+    public static IServiceCollection AddAuditLogServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddScoped<AuditLogService>();
+        services.AddScoped<IAuditLogWriter>(provider => provider.GetRequiredService<AuditLogService>());
+        services.AddScoped<IAuditLogReader>(provider => provider.GetRequiredService<AuditLogService>());
         return services;
     }
 
