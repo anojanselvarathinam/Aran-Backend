@@ -31,6 +31,10 @@ public class AranDbContext : DbContext
             booking.Property(entity => entity.RequestedAt)
                 .HasConversion(value => value.ToUniversalTime(), value => value);
             booking.Property(entity => entity.RequestedAtOffsetMinutes);
+
+            var category = modelBuilder.Entity<ServiceCategory>();
+            category.ToTable("service_categories", "nearfix");
+            category.Property(entity => entity.Id).HasColumnName("category_id");
         }
 
         booking.Property(entity => entity.Status).IsConcurrencyToken();

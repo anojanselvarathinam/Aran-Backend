@@ -1,6 +1,7 @@
 ﻿using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -10,6 +11,19 @@ namespace Aran.UnitTests;
 
 public sealed class PostgreSqlBookingMappingTests
 {
+    [Fact]
+    public void ActiveCategoryQuery_UsesTeamSchemaAndCategoryId()
+    {
+        using var context = new AranDbContextFactory().CreateDbContext([]);
+        var sql = ServiceCategoryQueries.Active(context)
+            .Select(category => new { category.Id, category.Name })
+            .ToQueryString();
+
+        Assert.Contains("FROM nearfix.service_categories", sql);
+        Assert.Contains(".category_id", sql);
+        Assert.Contains(".is_active", sql);
+    }
+
     [Fact]
     public void Model_StoresUtcAndPreservesRequestedOffsetForSummary()
     {
