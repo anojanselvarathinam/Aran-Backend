@@ -23,6 +23,243 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<int>("FailedAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("failed_attempts");
+
+                    b.Property<byte[]>("OtpHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("otp_hash");
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("email_otp_challenges", "public", t =>
+                        {
+                            t.HasCheckConstraint("ck_email_otp_challenges_consumed_at_after_creation", "consumed_at IS NULL OR consumed_at >= created_at");
+
+                            t.HasCheckConstraint("ck_email_otp_challenges_expiry_after_creation", "expires_at > created_at");
+
+                            t.HasCheckConstraint("ck_email_otp_challenges_failed_attempts_range", "failed_attempts BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("ck_email_otp_challenges_otp_hash_length", "octet_length(otp_hash) = 32");
+
+                            t.HasCheckConstraint("ck_email_otp_challenges_sent_at_after_creation", "sent_at IS NULL OR sent_at >= created_at");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
+                {
+                    b.Property<Guid>("RoleId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("role_id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<string>("RoleCode")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("role_code");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("scope");
+
+                    b.HasKey("RoleId")
+                        .HasName("roles_pkey");
+
+                    b.HasIndex("RoleCode")
+                        .IsUnique()
+                        .HasDatabaseName("roles_role_code_key");
+
+                    b.ToTable("roles", "public", t =>
+                        {
+                            t.HasCheckConstraint("roles_valid_role_scope", "((role_code = 'admin'::text AND scope = 'shared'::text) OR (role_code = 'normal_user'::text AND scope = 'shared'::text) OR (role_code = 'service_provider'::text AND scope = 'nearfix'::text) OR (role_code = 'donor'::text AND scope = 'rescuelink'::text) OR (role_code = 'volunteer'::text AND scope = 'rescuelink'::text))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.User", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("AccountStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("active")
+                        .HasColumnName("account_status");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("LastLoginAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_login_at");
+
+                    b.Property<string>("LoginIdentifier")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("login_identifier");
+
+                    b.Property<string>("NormalizedLoginIdentifier")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("normalized_login_identifier");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("UserId")
+                        .HasName("users_pkey");
+
+                    b.HasIndex("NormalizedLoginIdentifier")
+                        .IsUnique()
+                        .HasDatabaseName("users_normalized_login_identifier_key");
+
+                    b.ToTable("users", "public", t =>
+                        {
+                            t.HasCheckConstraint("users_login_not_empty", "length(trim(login_identifier)) > 0");
+
+                            t.HasCheckConstraint("users_normalized_login_not_empty", "length(trim(normalized_login_identifier)) > 0");
+
+                            t.HasCheckConstraint("users_valid_account_status", "account_status = ANY (ARRAY['pending'::text, 'active'::text, 'inactive'::text, 'suspended'::text])");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserCredential", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("PasswordChangedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("password_changed_at");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("password_hash");
+
+                    b.HasKey("UserId")
+                        .HasName("user_credentials_pkey");
+
+                    b.ToTable("user_credentials", "public", t =>
+                        {
+                            t.HasCheckConstraint("credentials_password_hash_not_empty", "length(trim(password_hash)) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserProfile", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("text")
+                        .HasColumnName("display_name");
+
+                    b.Property<string>("ProfileImageUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("profile_image_url");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("UserId")
+                        .HasName("user_profiles_pkey");
+
+                    b.ToTable("user_profiles", "public", t =>
+                        {
+                            t.HasCheckConstraint("user_profiles_name_length", "length(display_name) <= 100");
+
+                            t.HasCheckConstraint("user_profiles_name_not_empty", "length(trim(display_name)) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserRole", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("role_id");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("assigned_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("UserId", "RoleId")
+                        .HasName("user_roles_pkey");
+
+                    b.HasIndex("RoleId");
+
+                    b.ToTable("user_roles", "public");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
                 {
                     b.Property<Guid>("ProviderId")
@@ -167,6 +404,62 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("service_categories", "nearfix");
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserCredential", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithOne("Credential")
+                        .HasForeignKey("Aran.Api.Infrastructure.Persistence.Entities.UserCredential", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("user_credentials_user_fk");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserProfile", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithOne("Profile")
+                        .HasForeignKey("Aran.Api.Infrastructure.Persistence.Entities.UserProfile", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("user_profiles_user_fk");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserRole", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.Role", "Role")
+                        .WithMany("UserRoles")
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("user_roles_role_fk");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithMany("UserRoles")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("user_roles_user_fk");
+
+                    b.Navigation("Role");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderCategory", b =>
                 {
                     b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCategory", "ServiceCategory")
@@ -186,6 +479,20 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Provider");
 
                     b.Navigation("ServiceCategory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
+                {
+                    b.Navigation("UserRoles");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.User", b =>
+                {
+                    b.Navigation("Credential");
+
+                    b.Navigation("Profile");
+
+                    b.Navigation("UserRoles");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>

@@ -21,6 +21,7 @@ public class AranDbContext : DbContext
     public DbSet<UserRole> UserRoles => Set<UserRole>();
     public DbSet<UserCredential> UserCredentials => Set<UserCredential>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+    public DbSet<EmailOtpChallenge> EmailOtpChallenges => Set<EmailOtpChallenge>();
 
     public AranDbContext(DbContextOptions<AranDbContext> options)
         : base(options)
@@ -82,5 +83,6 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new UserRoleConfiguration());
         modelBuilder.ApplyConfiguration(new UserCredentialConfiguration());
         modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
+        modelBuilder.ApplyConfiguration(new EmailOtpChallengeConfiguration());
     }
 }
