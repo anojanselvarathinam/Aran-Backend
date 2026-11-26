@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "Notification", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -227,18 +227,19 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // Authentication and audit persistence have no EF migrations yet. Require
+        // Authentication, audit and notification persistence have no EF migrations yet. Require
         // exactly their expected additions, with no NearFix changes or destructive operations.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
             snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
-        Assert.Equal(new[] { "audit_logs", "roles", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "audit_logs", "notifications", "roles", "user_credentials", "user_profiles", "user_roles", "users" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
         Assert.Equal(new[] { "IX_user_roles_role_id", "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
-                "ix_audit_logs_history", "ix_audit_logs_module_history", "ux_roles_role_code", "ux_users_normalized_login_identifier" },
+                "ix_audit_logs_history", "ix_audit_logs_module_history", "ix_notifications_user_history", "ix_notifications_user_unread_history",
+                "ux_roles_role_code", "ux_users_normalized_login_identifier" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Equal(14, changes.Count); // Six tables, seven indexes, one schema.
+        Assert.Equal(17, changes.Count); // Seven tables, nine indexes, one schema.
         var tables = changes.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
         var authenticationColumns = new Dictionary<string, string[]>
         {
@@ -258,9 +259,9 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal(new[] { "ck_user_credentials_password_hash_non_empty", "ck_user_profiles_display_name_non_empty",
                 "ck_users_login_identifier_non_empty", "ck_users_normalized_login_identifier_non_empty",
                 "roles_valid_role_scope", "users_valid_account_status" },
-            tables.Values.Where(table => table.Name != "audit_logs").SelectMany(table => table.CheckConstraints)
+            tables.Values.Where(table => authenticationColumns.ContainsKey(table.Name)).SelectMany(table => table.CheckConstraints)
                 .Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
-        var authenticationForeignKeys = tables.Values.Where(table => table.Name != "audit_logs")
+        var authenticationForeignKeys = tables.Values.Where(table => authenticationColumns.ContainsKey(table.Name))
             .SelectMany(table => table.ForeignKeys).ToArray();
         Assert.Equal(4, authenticationForeignKeys.Length);
         Assert.All(authenticationForeignKeys, foreignKey =>
@@ -287,6 +288,32 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal("CURRENT_TIMESTAMP", audit.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
         Assert.Equal(new[] { "ck_audit_logs_action", "ck_audit_logs_entity_type", "ck_audit_logs_module" },
             audit.CheckConstraints.Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        var notifications = tables["notifications"];
+        Assert.Equal("pk_notifications", notifications.PrimaryKey!.Name);
+        Assert.Equal(new[] { "notification_id" }, notifications.PrimaryKey.Columns);
+        Assert.Equal(new (string Name, string? Type, bool Nullable)[]
+        {
+            ("created_at", "timestamp with time zone", false), ("is_read", "boolean", false),
+            ("message", "character varying(500)", false), ("module", "character varying(32)", false),
+            ("notification_id", "uuid", false), ("notification_type", "character varying(64)", false),
+            ("read_at", "timestamp with time zone", true), ("reference_id", "uuid", true),
+            ("title", "character varying(150)", false), ("user_id", "uuid", false)
+        }, notifications.Columns.OrderBy(column => column.Name, StringComparer.Ordinal)
+            .Select(column => (column.Name, column.ColumnType, column.IsNullable)));
+        Assert.Equal(false, notifications.Columns.Single(column => column.Name == "is_read").DefaultValue);
+        Assert.Equal("CURRENT_TIMESTAMP", notifications.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
+        var recipientForeignKey = Assert.Single(notifications.ForeignKeys);
+        Assert.Equal("fk_notifications_users_user_id", recipientForeignKey.Name);
+        Assert.Equal("public", recipientForeignKey.PrincipalSchema);
+        Assert.Equal("users", recipientForeignKey.PrincipalTable);
+        Assert.Equal(new[] { "user_id" }, recipientForeignKey.Columns);
+        Assert.Equal(new[] { "user_id" }, recipientForeignKey.PrincipalColumns);
+        Assert.Equal(ReferentialAction.Cascade, recipientForeignKey.OnDelete);
+        Assert.Equal(new[] { "ck_notifications_message_non_empty", "ck_notifications_read_state",
+                "ck_notifications_title_non_empty", "ck_notifications_type_module" },
+            notifications.CheckConstraints.Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        Assert.Equal("(is_read = TRUE AND read_at IS NOT NULL) OR (is_read = FALSE AND read_at IS NULL)",
+            notifications.CheckConstraints.Single(check => check.Name == "ck_notifications_read_state").Sql);
         var expectedIndexes = new Dictionary<string, (string Table, string[] Columns, bool Unique)>
         {
             ["IX_user_roles_role_id"] = ("user_roles", ["role_id"], false),
@@ -295,7 +322,9 @@ public sealed class ServiceCategoryTests : IDisposable
             ["ix_audit_logs_history"] = ("audit_logs", ["created_at", "audit_id"], false),
             ["ix_audit_logs_actor_history"] = ("audit_logs", ["actor_user_id", "created_at", "audit_id"], false),
             ["ix_audit_logs_module_history"] = ("audit_logs", ["module", "created_at", "audit_id"], false),
-            ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false)
+            ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false),
+            ["ix_notifications_user_history"] = ("notifications", ["user_id", "created_at", "notification_id"], false),
+            ["ix_notifications_user_unread_history"] = ("notifications", ["user_id", "is_read", "created_at", "notification_id"], false)
         };
         Assert.All(changes.OfType<CreateIndexOperation>(), index =>
         {
@@ -304,6 +333,10 @@ public sealed class ServiceCategoryTests : IDisposable
             Assert.Equal(expected.Columns, index.Columns);
             Assert.Equal(expected.Unique, index.IsUnique);
         });
+        Assert.Equal(new[] { false, true, true }, changes.OfType<CreateIndexOperation>()
+            .Single(index => index.Name == "ix_notifications_user_history").IsDescending);
+        Assert.Equal(new[] { false, false, true, true }, changes.OfType<CreateIndexOperation>()
+            .Single(index => index.Name == "ix_notifications_user_unread_history").IsDescending);
         Assert.Equal("public", Assert.Single(changes.OfType<EnsureSchemaOperation>()).Name);
         Assert.All(changes, change =>
         {
