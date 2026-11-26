@@ -26,8 +26,7 @@ public sealed class ProviderTests : IDisposable
     public ProviderTests()
     {
         _connection.Open();
-        _connection.CreateCollation("nearfix_service_category_name_ci",
-            (left, right) => string.Compare(left, right, StringComparison.OrdinalIgnoreCase));
+        SqliteTestCompatibility.Register(_connection);
         _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
         using (var db = new AranDbContext(_options))
         {
