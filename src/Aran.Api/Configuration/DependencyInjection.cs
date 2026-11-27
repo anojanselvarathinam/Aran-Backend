@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddNotificationServices();
         services.AddProfileServices();
         services.AddRoleApplicationServices();
+        services.AddRoleManagementServices();
         services.AddSingleton<PasswordHashingService>();
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRegistrationService, RegistrationService>();
@@ -76,6 +77,15 @@ public static class DependencyInjection
         return services;
     }
 
+    public static IServiceCollection AddRoleManagementServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<RoleManagementService>();
+        services.AddScoped<IRoleCatalog>(provider => provider.GetRequiredService<RoleManagementService>());
+        services.AddScoped<IRoleManagementService>(provider => provider.GetRequiredService<RoleManagementService>());
+        return services;
+    }
     public static IServiceCollection AddServiceDiscoveryServices(this IServiceCollection services)
     {
         services.AddScoped<IServiceDiscoveryService, ServiceDiscoveryService>();
