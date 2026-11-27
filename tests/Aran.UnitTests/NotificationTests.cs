@@ -41,7 +41,7 @@ public sealed class NotificationTests : IDisposable
     {
         _connection.Open();
         SqliteTestCompatibility.Register(_connection);
-        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options;
         using (var db = new AranDbContext(_options))
         {
             db.Database.EnsureCreated();
@@ -52,7 +52,7 @@ public sealed class NotificationTests : IDisposable
         }
         _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
         {
-            services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection));
+            services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
             services.AddSingleton<TimeProvider>(_clock);
             services.AddNotificationServices();
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>

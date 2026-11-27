@@ -28,7 +28,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
     {
         _connection.Open();
         SqliteTestCompatibility.Register(_connection);
-        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options;
         using (var db = new AranDbContext(_options))
         {
             db.Database.EnsureCreated();
@@ -37,7 +37,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
         _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer()
             .ConfigureServices(services =>
             {
-                services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection));
+                services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
                 services.AddProviderServices();
                 services.AddServiceDiscoveryServices();
                 services.AddControllers().AddApplicationPart(typeof(ServiceDiscoveryController).Assembly);

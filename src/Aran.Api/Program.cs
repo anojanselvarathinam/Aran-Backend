@@ -9,6 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Controllers;
+using Aran.Api.Services;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
@@ -139,11 +140,54 @@ builder.Services.AddRateLimiter(options =>
             });
     });
 
+    options.AddPolicy("otp-request", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var normalizedIp = remoteIp is null
+            ? "unknown"
+            : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+
+        return RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey: normalizedIp,
+            factory: _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 3,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+
+    options.AddPolicy("otp-verify", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var normalizedIp = remoteIp is null ? "unknown" : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+        return RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey: normalizedIp,
+            factory: _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(5),
+                SegmentsPerWindow = 5,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        var policyName = context.HttpContext.GetEndpoint()?.Metadata
+            .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
+        var message = policyName switch
+        {
+            "otp-request" => "Too many OTP requests. Try again later.",
+            "otp-verify" => "Too many OTP verification attempts. Try again later.",
+            _ => "Too many registration requests. Try again later."
+        };
         await context.HttpContext.Response.WriteAsJsonAsync(
-            new { message = "Too many registration requests. Try again later." },
+            new { message },
             cancellationToken);
     };
 });
@@ -254,6 +298,62 @@ if (app.Environment.IsDevelopment())
 // Enable Swagger UI only in Development
 if (app.Environment.IsDevelopment())
 {
+    var smtpTestCooldownLock = new object();
+    var smtpTestNextAllowedAt = DateTimeOffset.MinValue;
+
+    app.MapPost("/api/health/smtp-test", async (
+        IEmailSender emailSender,
+        IConfiguration configuration,
+        CancellationToken cancellationToken) =>
+    {
+        var recipientEmail = configuration["Smtp:Username"];
+        if (string.IsNullOrWhiteSpace(recipientEmail))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "SMTP test email could not be sent.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        lock (smtpTestCooldownLock)
+        {
+            if (now < smtpTestNextAllowedAt)
+            {
+                return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+            }
+
+            smtpTestNextAllowedAt = now.AddSeconds(30);
+        }
+
+        try
+        {
+            await emailSender.SendEmailAsync(
+                recipientEmail,
+                "Aran SMTP Test",
+                "Gmail SMTP integration test from Team Olympus.",
+                cancellationToken);
+
+            return Results.Ok(new { message = "SMTP test email sent." });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "SMTP test email could not be sent.");
+        }
+    })
+    .RequireAuthorization("SharedAdmin")
+    .WithName("SmtpTest")
+    .WithTags("Health")
+    .WithSummary("Send a development SMTP test email to the configured SMTP account.")
+    .Produces(StatusCodes.Status200OK)
+    .Produces(StatusCodes.Status429TooManyRequests)
+    .Produces(StatusCodes.Status500InternalServerError);
+
     // Generate OpenAPI JSON
     app.MapOpenApi();
 
