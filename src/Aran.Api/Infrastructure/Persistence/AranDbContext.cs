@@ -11,6 +11,7 @@ public class AranDbContext : DbContext
 {
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<RoleApplication> RoleApplications => Set<RoleApplication>();
     // NearFix Entities
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Provider> Providers => Set<Provider>();
@@ -65,6 +66,7 @@ public class AranDbContext : DbContext
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
         modelBuilder.ApplyConfiguration(new NotificationConfiguration());
+        modelBuilder.ApplyConfiguration(new RoleApplicationConfiguration());
 
         // NearFix category collation
         modelBuilder.HasCollation(

@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "RoleApplication", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -227,18 +227,20 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // Authentication (including secured OTP) is now in the snapshot. Only Audit Logs
-        // and Notifications remain pending; no authentication/NearFix drift is permitted.
+        // Only Audit Logs, Notifications and approved Role Applications additions remain
+        // pending; no authentication/NearFix/profile drift is permitted.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
             snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
-        Assert.Equal(new[] { "audit_logs", "notifications" },
+        Assert.Equal(new[] { "audit_logs", "notifications", "role_applications" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
         Assert.Equal(new[] { "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
-                "ix_audit_logs_history", "ix_audit_logs_module_history", "ix_notifications_user_history", "ix_notifications_user_unread_history" },
+                "ix_audit_logs_history", "ix_audit_logs_module_history", "ix_notifications_user_history", "ix_notifications_user_unread_history",
+                "ix_role_applications_reviewed_by", "ix_role_applications_role_id", "ix_role_applications_status_history",
+                "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Equal(8, changes.Count); // Two tables and six indexes; public already exists.
+        Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
         Assert.Equal(new[] { "EmailOtpChallenge", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
@@ -259,7 +261,7 @@ public sealed class ServiceCategoryTests : IDisposable
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "providers", "roles",
+        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "providers", "role_applications", "roles",
                 "service_categories", "user_credentials", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
@@ -372,7 +374,12 @@ public sealed class ServiceCategoryTests : IDisposable
             ["ix_audit_logs_module_history"] = ("audit_logs", ["module", "created_at", "audit_id"], false),
             ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false),
             ["ix_notifications_user_history"] = ("notifications", ["user_id", "created_at", "notification_id"], false),
-            ["ix_notifications_user_unread_history"] = ("notifications", ["user_id", "is_read", "created_at", "notification_id"], false)
+            ["ix_notifications_user_unread_history"] = ("notifications", ["user_id", "is_read", "created_at", "notification_id"], false),
+            ["ux_role_applications_pending"] = ("role_applications", ["user_id", "role_id"], true),
+            ["ix_role_applications_user_history"] = ("role_applications", ["user_id", "created_at", "application_id"], false),
+            ["ix_role_applications_status_history"] = ("role_applications", ["status", "created_at", "application_id"], false),
+            ["ix_role_applications_role_id"] = ("role_applications", ["role_id"], false),
+            ["ix_role_applications_reviewed_by"] = ("role_applications", ["reviewed_by"], false)
         };
         var publicIndexes = allOperations.OfType<CreateIndexOperation>().Where(index => index.Schema == "public").ToArray();
         Assert.Equal(expectedIndexes.Keys.OrderBy(name => name, StringComparer.Ordinal),
