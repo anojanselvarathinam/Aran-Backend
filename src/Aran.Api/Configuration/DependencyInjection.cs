@@ -21,6 +21,7 @@ public static class DependencyInjection
         services.AddScoped<IEmailOtpRequestService, EmailOtpRequestService>();
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
         services.AddAuditLogServices();
+        services.AddNotificationServices();
         services.AddSingleton<PasswordHashingService>();
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRegistrationService, RegistrationService>();
@@ -35,6 +36,16 @@ public static class DependencyInjection
         services.AddScoped<AuditLogService>();
         services.AddScoped<IAuditLogWriter>(provider => provider.GetRequiredService<AuditLogService>());
         services.AddScoped<IAuditLogReader>(provider => provider.GetRequiredService<AuditLogService>());
+        return services;
+    }
+
+    public static IServiceCollection AddNotificationServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<NotificationService>();
+        services.AddScoped<INotificationWriter>(provider => provider.GetRequiredService<NotificationService>());
+        services.AddScoped<INotificationInbox>(provider => provider.GetRequiredService<NotificationService>());
         return services;
     }
 

@@ -43,7 +43,7 @@ public sealed class ServiceCategoryTests : IDisposable
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
         SqliteTestCompatibility.Register(_connection);
-        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options;
         using (var db = new AranDbContext(_options))
         {
             db.Database.EnsureCreated();
@@ -52,7 +52,7 @@ public sealed class ServiceCategoryTests : IDisposable
         _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer()
             .ConfigureServices(services =>
             {
-                services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection));
+                services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
                 services.AddControllers().AddApplicationPart(typeof(ServiceCategoriesController).Assembly);
             })
             .Configure(app =>
@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -227,19 +227,41 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // Authentication and audit persistence have no EF migrations yet. Require
-        // exactly their expected additions, with no NearFix changes or destructive operations.
+        // Authentication (including secured OTP) is now in the snapshot. Only Audit Logs
+        // and Notifications remain pending; no authentication/NearFix drift is permitted.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
             snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
-        Assert.Equal(new[] { "audit_logs", "roles", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "audit_logs", "notifications" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
-        Assert.Equal(new[] { "IX_user_roles_role_id", "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
-                "ix_audit_logs_history", "ix_audit_logs_module_history", "ux_roles_role_code", "ux_users_normalized_login_identifier" },
+        Assert.Equal(new[] { "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
+                "ix_audit_logs_history", "ix_audit_logs_module_history", "ix_notifications_user_history", "ix_notifications_user_unread_history" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Equal(14, changes.Count); // Six tables, seven indexes, one schema.
-        var tables = changes.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
+        Assert.Equal(8, changes.Count); // Two tables and six indexes; public already exists.
+        Assert.Equal(new[] { "EmailOtpChallenge", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+            snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
+        Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
+                "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges" },
+            db.Database.GetMigrations());
+        var assembly = db.GetService<IMigrationsAssembly>();
+        var securedOtpMigration = assembly.CreateMigration(assembly.Migrations["20261126163906_SecureEmailOtpChallenges"],
+            db.Database.ProviderName!);
+        var securedOtpModel = db.GetService<IModelRuntimeInitializer>().Initialize(securedOtpMigration.TargetModel);
+        Assert.Empty(db.GetService<IMigrationsModelDiffer>().GetDifferences(
+            securedOtpModel.GetRelationalModel(), snapshotModel.GetRelationalModel()));
+        var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
+        Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
+        Assert.Contains("ALTER TABLE public.email_otp_challenges ENABLE ROW LEVEL SECURITY", otpSecuritySql);
+        Assert.Contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_otp_challenges TO postgres", otpSecuritySql);
+        // Retain the authentication assertions against the complete model, since those
+        // tables must no longer appear among pending create operations.
+        var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
+            db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+        var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
+        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "providers", "roles",
+                "service_categories", "user_credentials", "user_profiles", "user_roles", "users" },
+            tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
         {
             ["users"] = ["user_id", "login_identifier", "normalized_login_identifier", "account_status", "created_at", "updated_at", "last_login_at"],
@@ -255,12 +277,11 @@ public sealed class ServiceCategoryTests : IDisposable
             Assert.Equal(tableName == "roles" ? new[] { "role_id" }
                 : tableName == "user_roles" ? new[] { "user_id", "role_id" } : new[] { "user_id" }, table.PrimaryKey!.Columns);
         }
-        Assert.Equal(new[] { "ck_user_credentials_password_hash_non_empty", "ck_user_profiles_display_name_non_empty",
-                "ck_users_login_identifier_non_empty", "ck_users_normalized_login_identifier_non_empty",
-                "roles_valid_role_scope", "users_valid_account_status" },
-            tables.Values.Where(table => table.Name != "audit_logs").SelectMany(table => table.CheckConstraints)
+        Assert.Equal(new[] { "credentials_password_hash_not_empty", "roles_valid_role_scope", "user_profiles_name_length",
+                "user_profiles_name_not_empty", "users_login_not_empty", "users_normalized_login_not_empty", "users_valid_account_status" },
+            tables.Values.Where(table => authenticationColumns.ContainsKey(table.Name)).SelectMany(table => table.CheckConstraints)
                 .Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
-        var authenticationForeignKeys = tables.Values.Where(table => table.Name != "audit_logs")
+        var authenticationForeignKeys = tables.Values.Where(table => authenticationColumns.ContainsKey(table.Name))
             .SelectMany(table => table.ForeignKeys).ToArray();
         Assert.Equal(4, authenticationForeignKeys.Length);
         Assert.All(authenticationForeignKeys, foreignKey =>
@@ -271,6 +292,34 @@ public sealed class ServiceCategoryTests : IDisposable
             Assert.Equal(foreignKey.Columns, foreignKey.PrincipalColumns);
             Assert.Equal(foreignKey.PrincipalTable == "roles" ? ReferentialAction.Restrict : ReferentialAction.Cascade, foreignKey.OnDelete);
         });
+
+        var otp = tables["email_otp_challenges"];
+        Assert.Equal("public", otp.Schema);
+        Assert.Equal(new[] { "user_id" }, otp.PrimaryKey!.Columns);
+        Assert.Equal(new (string Name, string? Type, bool Nullable)[]
+        {
+            ("consumed_at", "timestamp with time zone", true), ("created_at", "timestamp with time zone", false),
+            ("expires_at", "timestamp with time zone", false), ("failed_attempts", "integer", false),
+            ("otp_hash", "bytea", false), ("sent_at", "timestamp with time zone", true), ("user_id", "uuid", false)
+        }, otp.Columns.OrderBy(column => column.Name, StringComparer.Ordinal)
+            .Select(column => (column.Name, column.ColumnType, column.IsNullable)));
+        Assert.Equal("now()", otp.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
+        Assert.Equal(0, otp.Columns.Single(column => column.Name == "failed_attempts").DefaultValue);
+        Assert.Equal(new[]
+        {
+            ("ck_email_otp_challenges_consumed_at_after_creation", "consumed_at IS NULL OR consumed_at >= created_at"),
+            ("ck_email_otp_challenges_expiry_after_creation", "expires_at > created_at"),
+            ("ck_email_otp_challenges_failed_attempts_range", "failed_attempts BETWEEN 0 AND 5"),
+            ("ck_email_otp_challenges_otp_hash_length", "octet_length(otp_hash) = 32"),
+            ("ck_email_otp_challenges_sent_at_after_creation", "sent_at IS NULL OR sent_at >= created_at")
+        }, otp.CheckConstraints.OrderBy(check => check.Name, StringComparer.Ordinal).Select(check => (check.Name, check.Sql)));
+        var otpForeignKey = Assert.Single(otp.ForeignKeys);
+        Assert.Equal("public", otpForeignKey.PrincipalSchema);
+        Assert.Equal("users", otpForeignKey.PrincipalTable);
+        Assert.Equal(new[] { "user_id" }, otpForeignKey.Columns);
+        Assert.Equal(new[] { "user_id" }, otpForeignKey.PrincipalColumns);
+        Assert.Equal(ReferentialAction.Cascade, otpForeignKey.OnDelete);
+        Assert.DoesNotContain(allOperations.OfType<CreateIndexOperation>(), index => index.Table == "email_otp_challenges");
 
         var audit = tables["audit_logs"];
         Assert.Equal("pk_audit_logs", audit.PrimaryKey!.Name);
@@ -287,27 +336,62 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal("CURRENT_TIMESTAMP", audit.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
         Assert.Equal(new[] { "ck_audit_logs_action", "ck_audit_logs_entity_type", "ck_audit_logs_module" },
             audit.CheckConstraints.Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        var notifications = tables["notifications"];
+        Assert.Equal("pk_notifications", notifications.PrimaryKey!.Name);
+        Assert.Equal(new[] { "notification_id" }, notifications.PrimaryKey.Columns);
+        Assert.Equal(new (string Name, string? Type, bool Nullable)[]
+        {
+            ("created_at", "timestamp with time zone", false), ("is_read", "boolean", false),
+            ("message", "character varying(500)", false), ("module", "character varying(32)", false),
+            ("notification_id", "uuid", false), ("notification_type", "character varying(64)", false),
+            ("read_at", "timestamp with time zone", true), ("reference_id", "uuid", true),
+            ("title", "character varying(150)", false), ("user_id", "uuid", false)
+        }, notifications.Columns.OrderBy(column => column.Name, StringComparer.Ordinal)
+            .Select(column => (column.Name, column.ColumnType, column.IsNullable)));
+        Assert.Equal(false, notifications.Columns.Single(column => column.Name == "is_read").DefaultValue);
+        Assert.Equal("CURRENT_TIMESTAMP", notifications.Columns.Single(column => column.Name == "created_at").DefaultValueSql);
+        var recipientForeignKey = Assert.Single(notifications.ForeignKeys);
+        Assert.Equal("fk_notifications_users_user_id", recipientForeignKey.Name);
+        Assert.Equal("public", recipientForeignKey.PrincipalSchema);
+        Assert.Equal("users", recipientForeignKey.PrincipalTable);
+        Assert.Equal(new[] { "user_id" }, recipientForeignKey.Columns);
+        Assert.Equal(new[] { "user_id" }, recipientForeignKey.PrincipalColumns);
+        Assert.Equal(ReferentialAction.Cascade, recipientForeignKey.OnDelete);
+        Assert.Equal(new[] { "ck_notifications_message_non_empty", "ck_notifications_read_state",
+                "ck_notifications_title_non_empty", "ck_notifications_type_module" },
+            notifications.CheckConstraints.Select(check => check.Name).OrderBy(name => name, StringComparer.Ordinal));
+        Assert.Equal("(is_read = TRUE AND read_at IS NOT NULL) OR (is_read = FALSE AND read_at IS NULL)",
+            notifications.CheckConstraints.Single(check => check.Name == "ck_notifications_read_state").Sql);
         var expectedIndexes = new Dictionary<string, (string Table, string[] Columns, bool Unique)>
         {
             ["IX_user_roles_role_id"] = ("user_roles", ["role_id"], false),
-            ["ux_roles_role_code"] = ("roles", ["role_code"], true),
-            ["ux_users_normalized_login_identifier"] = ("users", ["normalized_login_identifier"], true),
+            ["roles_role_code_key"] = ("roles", ["role_code"], true),
+            ["users_normalized_login_identifier_key"] = ("users", ["normalized_login_identifier"], true),
             ["ix_audit_logs_history"] = ("audit_logs", ["created_at", "audit_id"], false),
             ["ix_audit_logs_actor_history"] = ("audit_logs", ["actor_user_id", "created_at", "audit_id"], false),
             ["ix_audit_logs_module_history"] = ("audit_logs", ["module", "created_at", "audit_id"], false),
-            ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false)
+            ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false),
+            ["ix_notifications_user_history"] = ("notifications", ["user_id", "created_at", "notification_id"], false),
+            ["ix_notifications_user_unread_history"] = ("notifications", ["user_id", "is_read", "created_at", "notification_id"], false)
         };
-        Assert.All(changes.OfType<CreateIndexOperation>(), index =>
+        var publicIndexes = allOperations.OfType<CreateIndexOperation>().Where(index => index.Schema == "public").ToArray();
+        Assert.Equal(expectedIndexes.Keys.OrderBy(name => name, StringComparer.Ordinal),
+            publicIndexes.Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal));
+        Assert.All(publicIndexes, index =>
         {
             var expected = expectedIndexes[index.Name];
             Assert.Equal(expected.Table, index.Table);
             Assert.Equal(expected.Columns, index.Columns);
             Assert.Equal(expected.Unique, index.IsUnique);
         });
-        Assert.Equal("public", Assert.Single(changes.OfType<EnsureSchemaOperation>()).Name);
+        Assert.Equal(new[] { false, true, true }, changes.OfType<CreateIndexOperation>()
+            .Single(index => index.Name == "ix_notifications_user_history").IsDescending);
+        Assert.Equal(new[] { false, false, true, true }, changes.OfType<CreateIndexOperation>()
+            .Single(index => index.Name == "ix_notifications_user_unread_history").IsDescending);
+        Assert.Empty(changes.OfType<EnsureSchemaOperation>());
         Assert.All(changes, change =>
         {
-            Assert.True(change is CreateTableOperation or CreateIndexOperation or EnsureSchemaOperation);
+            Assert.True(change is CreateTableOperation or CreateIndexOperation);
             Assert.Equal("public", change switch
             {
                 CreateTableOperation table => table.Schema,
