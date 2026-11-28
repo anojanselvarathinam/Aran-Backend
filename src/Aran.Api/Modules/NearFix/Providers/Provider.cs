@@ -33,6 +33,11 @@ public class Provider
 
     public bool IsActive { get; set; } = true;
 
+    public DateTime? OfflineSinceUtc { get; set; }
+    public Guid? InactivityCycleId { get; set; }
+    // Null on legacy deactivations: never assume those are safe to reactivate.
+    public string? DeactivationReason { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

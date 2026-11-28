@@ -67,6 +67,8 @@ public sealed class ProviderServiceCatalogTests : IDisposable
             services.AddDbContext<AranDbContext>((sp, options) => options.UseSqlite(sp.GetRequiredService<SqliteConnection>())
                 .AddInterceptors(SqliteTestCompatibility.SchemaCommands));
             services.AddProviderServices();
+            services.AddSingleton<Aran.Api.Services.IEmailSender, SyntheticEmailSender>();
+            services.AddSingleton<IProviderJobState, SyntheticProviderJobState>();
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {
                 options.MapInboundClaims = false;

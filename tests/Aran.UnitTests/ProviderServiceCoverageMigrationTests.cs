@@ -25,7 +25,7 @@ public sealed class ProviderServiceCoverageMigrationTests
         var assembly = db.GetService<IMigrationsAssembly>();
         var initializer = db.GetService<IModelRuntimeInitializer>();
         var before = initializer.Initialize(assembly.CreateMigration(assembly.Migrations[Previous], db.Database.ProviderName!).TargetModel, designTime: true);
-        var model = db.GetService<IDesignTimeModel>().Model;
+        var model = initializer.Initialize(assembly.CreateMigration(assembly.Migrations[Current], db.Database.ProviderName!).TargetModel, designTime: true);
         var differ = db.GetService<IMigrationsModelDiffer>();
         var expected = differ.GetDifferences(before.GetRelationalModel(), model.GetRelationalModel());
         var actual = Migration().UpOperations;
@@ -41,7 +41,7 @@ public sealed class ProviderServiceCoverageMigrationTests
         var generator = db.GetService<IMigrationsSqlGenerator>();
         Assert.Equal(generator.Generate(expected, model).Select(x => x.CommandText), generator.Generate(actual, model).Select(x => x.CommandText));
         var snapshot = initializer.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
-        Assert.Empty(differ.GetDifferences(snapshot.GetRelationalModel(), model.GetRelationalModel()));
+        Assert.Empty(differ.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
         Assert.False(db.Database.HasPendingModelChanges());
     }
 

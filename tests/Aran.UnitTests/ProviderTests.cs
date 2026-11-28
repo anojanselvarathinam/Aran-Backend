@@ -38,6 +38,7 @@ public sealed class ProviderTests : IDisposable
             {
                 services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
                 services.AddScoped<IProviderService, ProviderService>();
+                services.AddSingleton<IProviderJobState, SyntheticProviderJobState>();
                 services.AddControllers().AddApplicationPart(typeof(ProvidersController).Assembly);
             })
             .Configure(app =>

@@ -70,6 +70,13 @@ public static class DependencyInjection
         services.AddScoped<IServiceCatalog, ServiceCatalog>();
         services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
         services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
+        services.TryAddScoped<IProviderJobState, UnavailableProviderJobState>();
+        services.AddScoped<ProviderAvailabilityStore>();
+        services.AddScoped<IProviderAvailabilityService, ProviderAvailabilityService>();
+        services.TryAddScoped<IProviderReminderSender, ProviderReminderSender>();
+        services.AddScoped<ProviderInactivityProcessor>();
+        services.AddOptions<ProviderInactivityOptions>().BindConfiguration("NearFix:Inactivity");
+        services.AddHostedService<ProviderInactivityWorker>();
 
         return services;
     }

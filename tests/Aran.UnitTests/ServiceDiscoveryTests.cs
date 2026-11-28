@@ -23,6 +23,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
     private readonly DbContextOptions<AranDbContext> _options;
     private readonly IHost _host;
     private readonly HttpClient _client;
+    private readonly SyntheticProviderJobState _jobs = new();
 
     public ServiceDiscoveryTests()
     {
@@ -39,6 +40,8 @@ public sealed class ServiceDiscoveryTests : IDisposable
             {
                 services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
                 services.AddProviderServices();
+                services.AddSingleton<Aran.Api.Services.IEmailSender, SyntheticEmailSender>();
+                services.AddSingleton<IProviderJobState>(_jobs);
                 services.AddServiceDiscoveryServices();
                 services.AddControllers().AddApplicationPart(typeof(ServiceDiscoveryController).Assembly);
             })
@@ -108,7 +111,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
         var category = await SeedCategory("General");
         var farther = await SeedProvider("Farther", ProviderVerificationStatus.Verified, true, true,
             [category], latitude: 0, longitude: 0.02);
-        var closer = await SeedProvider("Closer", ProviderVerificationStatus.Verified, true, false,
+        var closer = await SeedProvider("Closer", ProviderVerificationStatus.Verified, true, true,
             [category], latitude: 0, longitude: 0.01);
         await SeedProvider("Outside", ProviderVerificationStatus.Verified, true, true,
             [category], latitude: 0, longitude: 1);
@@ -160,7 +163,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
     {
         var active = await SeedCategory("Plumbing");
         await SeedCategory("Inactive category", isActive: false);
-        await SeedProvider("Visible", ProviderVerificationStatus.Verified, true, false, [active]);
+        await SeedProvider("Visible", ProviderVerificationStatus.Verified, true, true, [active]);
         await SeedProvider("Pending", ProviderVerificationStatus.Pending, true, true, [active]);
         await SeedProvider("Inactive provider", ProviderVerificationStatus.Verified, false, true, [active]);
 
@@ -207,6 +210,21 @@ public sealed class ServiceDiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task CategoryCountsIncludeKnownBusyButExcludeOfflineAndUnknown()
+    {
+        var category = await SeedCategory("Availability");
+        await SeedProvider("Available", ProviderVerificationStatus.Verified, true, true, [category]);
+        var busy = await SeedProvider("Busy", ProviderVerificationStatus.Verified, true, false, [category]);
+        await SeedProvider("Offline", ProviderVerificationStatus.Verified, true, false, [category]);
+        var unknown = await SeedProvider("Unknown", ProviderVerificationStatus.Verified, true, true, [category]);
+        _jobs.Set(busy.ProviderId, new ProviderJobState(true, Guid.NewGuid()));
+        _jobs.Set(unknown.ProviderId, ProviderJobState.Unavailable);
+        var result = Assert.Single((await _client.GetFromJsonAsync<List<ServiceDiscoveryCategoryResponse>>(
+            $"{Route}/categories"))!);
+        Assert.Equal(2, result.EligibleProviderCount);
+    }
+
+    [Fact]
     public async Task LocationWithoutSearchRadiusStillEnforcesProviderCoverageButBrowsingDoesNot()
     {
         var category = await SeedCategory("Coverage");
@@ -219,6 +237,34 @@ public sealed class ServiceDiscoveryTests : IDisposable
         var located = await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>($"{Route}/search?latitude=0&longitude=0");
         Assert.Equal(configured.ProviderId, Assert.Single(located!).ProviderId);
         Assert.Equal(3, (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>($"{Route}/search"))!.Count);
+    }
+
+    [Fact]
+    public async Task AvailablePrecedesAuthoritativeBusyAndOfflineIsExcludedBeforePaging()
+    {
+        var category = await SeedCategory("Availability");
+        var busyNear = await SeedProvider("Busy near", ProviderVerificationStatus.Verified, true, false,
+            [category], 0, 0.001, 100);
+        var availableNear = await SeedProvider("Available near", ProviderVerificationStatus.Verified, true, true,
+            [category], 0, 0.01, 100);
+        var availableFar = await SeedProvider("Available far", ProviderVerificationStatus.Verified, true, true,
+            [category], 0, 0.02, 100);
+        await SeedProvider("Offline", ProviderVerificationStatus.Verified, true, false,
+            [category], 0, 0, 100);
+        var unknown = await SeedProvider("Unknown", ProviderVerificationStatus.Verified, true, true,
+            [category], 0, 0, 100);
+        _jobs.Set(busyNear.ProviderId, new ProviderJobState(true, Guid.NewGuid()));
+        _jobs.Set(unknown.ProviderId, ProviderJobState.Unavailable);
+        var query = $"{Route}/search?latitude=0&longitude=0&radiusMeters=5000&categoryId={category.CategoryId}";
+        var results = (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(query))!;
+        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId },
+            results.Select(x => x.ProviderId));
+        Assert.Equal(new[] { "Available", "Available", "Busy" }, results.Select(x => x.Availability));
+        var page = (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(query + "&page=3&pageSize=1"))!;
+        Assert.Equal(busyNear.ProviderId, Assert.Single(page).ProviderId);
+        var nearby = (await _client.GetFromJsonAsync<List<NearbyProviderResponse>>(
+            $"/api/providers/nearby?latitude=0&longitude=0&radiusMeters=5000&categoryId={category.CategoryId}"))!;
+        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId }, nearby.Select(x => x.ProviderId));
     }
 
     private async Task<ServiceCategory> SeedCategory(string name, bool isActive = true)

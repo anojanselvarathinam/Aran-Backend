@@ -18,6 +18,9 @@ public class AranDbContext : DbContext
     public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
     public DbSet<ServiceCatalogEntry> Services => Set<ServiceCatalogEntry>();
     public DbSet<ProviderServiceRegistration> ProviderServices => Set<ProviderServiceRegistration>();
+    public DbSet<ProviderInactivityReminder> ProviderInactivityReminders => Set<ProviderInactivityReminder>();
+    public DbSet<ProviderReminderAttempt> ProviderReminderAttempts => Set<ProviderReminderAttempt>();
+    public DbSet<ProviderReactivationRequest> ProviderReactivationRequests => Set<ProviderReactivationRequest>();
 
     // Authentication Entities
     public DbSet<User> Users => Set<User>();
@@ -84,6 +87,9 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderServiceRegistrationConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderInactivityReminderConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderReminderAttemptConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderReactivationRequestConfiguration());
 
         // Authentication configurations
         modelBuilder.ApplyConfiguration(new UserConfiguration());

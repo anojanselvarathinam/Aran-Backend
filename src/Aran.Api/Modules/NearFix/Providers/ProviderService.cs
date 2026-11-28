@@ -12,9 +12,12 @@ public sealed class ProviderService : IProviderService
 
     private readonly AranDbContext _dbContext;
 
-    public ProviderService(AranDbContext dbContext)
+    private readonly IProviderJobState _jobs;
+
+    public ProviderService(AranDbContext dbContext, IProviderJobState jobs)
     {
         _dbContext = dbContext;
+        _jobs = jobs;
     }
 
     public async Task<IReadOnlyList<ProviderResponse>> GetProvidersAsync(
@@ -34,7 +37,7 @@ public sealed class ProviderService : IProviderService
             provider.IsAvailable,
             provider.Categories,
             provider.CreatedAt,
-            provider.UpdatedAt)).ToList();
+            provider.UpdatedAt) { Availability = provider.Availability }).ToList();
     }
 
     public async Task<ProviderResponse?> GetProviderByIdAsync(
@@ -46,7 +49,9 @@ public sealed class ProviderService : IProviderService
                 .ThenInclude(mapping => mapping.ServiceCategory)
             .SingleOrDefaultAsync(item => item.ProviderId == providerId, cancellationToken);
 
-        return provider is null ? null : ToResponse(provider);
+        if (provider is null) return null;
+        var state = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(providerId, cancellationToken));
+        return ToResponse(provider) with { IsAvailable = state == "Available", Availability = state };
     }
 
     public async Task<IReadOnlyList<NearbyProviderResponse>> GetNearbyProvidersAsync(
@@ -58,7 +63,7 @@ public sealed class ProviderService : IProviderService
         Guid? categoryId,
         CancellationToken cancellationToken)
     {
-        var providers = await SearchProvidersAsync(null, categoryId, true, latitude, longitude,
+        var providers = await SearchProvidersAsync(null, categoryId, null, latitude, longitude,
             radiusMeters, page, pageSize, cancellationToken);
         return providers.Select(provider => new NearbyProviderResponse(
             provider.ProviderId,
@@ -66,7 +71,7 @@ public sealed class ProviderService : IProviderService
             provider.Description,
             provider.ExperienceYears,
             provider.Categories,
-            provider.ApproximateDistanceMeters!.Value)).ToList();
+            provider.ApproximateDistanceMeters!.Value) { Availability = provider.Availability, IsAvailable = provider.IsAvailable }).ToList();
     }
 
     public async Task<IReadOnlyList<ProviderSearchResult>> SearchProvidersAsync(
@@ -91,7 +96,6 @@ public sealed class ProviderService : IProviderService
         var query = PublicProviders()
             .Where(provider => categoryId == null || provider.Categories.Any(mapping =>
                 mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive))
-            .Where(provider => !isAvailable.HasValue || provider.IsAvailable == isAvailable.Value)
             .Where(provider => normalizedKeyword == null
                 || provider.DisplayName.ToLower().Contains(normalizedKeyword)
                 || provider.Categories.Any(mapping => mapping.ServiceCategory.IsActive
@@ -99,43 +103,30 @@ public sealed class ProviderService : IProviderService
             .Include(provider => provider.Categories)
                 .ThenInclude(mapping => mapping.ServiceCategory);
 
-        if (!latitude.HasValue)
-        {
-            var pageOfProviders = await query
-                .OrderBy(provider => provider.DisplayName)
-                .ThenBy(provider => provider.ProviderId)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync(cancellationToken);
-
-            return pageOfProviders.Select(provider => ToSearchResult(provider, null)).ToList();
-        }
-
-        var candidates = await query
-            .Where(provider => provider.Latitude >= -90 && provider.Latitude <= 90
+        if (latitude.HasValue)
+            query = query.Where(provider => provider.Latitude >= -90 && provider.Latitude <= 90
                 && provider.Longitude >= -180 && provider.Longitude <= 180
                 && provider.ServiceRadiusKm >= 1 && provider.ServiceRadiusKm <= 100)
-            .ToListAsync(cancellationToken);
+                .Include(provider => provider.Categories).ThenInclude(mapping => mapping.ServiceCategory);
 
-        return candidates
-            .Select(provider => new
-            {
-                Provider = provider,
-                Distance = HaversineDistanceMeters(latitude.Value, longitude!.Value,
-                    provider.Latitude!.Value, provider.Longitude!.Value)
-            })
-            // Eligibility uses the raw distance from the registered location, never the rounded public value.
-            .Where(item => item.Distance <= item.Provider.ServiceRadiusKm!.Value * 1000d
-                && (!radiusMeters.HasValue || item.Distance <= radiusMeters.Value))
-            .OrderBy(item => item.Distance)
-            .ThenBy(item => item.Provider.DisplayName)
-            .ThenBy(item => item.Provider.ProviderId)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .Select(item => ToSearchResult(item.Provider, Math.Round(item.Distance / 100) * 100))
-            .ToList();
+        var candidates = await query.ToListAsync(cancellationToken);
+        var eligible = new List<(Provider Provider, string Status, double? Distance)>();
+        foreach (var provider in candidates)
+        {
+            var status = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(provider.ProviderId, cancellationToken));
+            if (status is not ("Available" or "Busy") || (isAvailable.HasValue && isAvailable.Value != (status == "Available"))) continue;
+            double? distance = latitude.HasValue ? HaversineDistanceMeters(latitude.Value, longitude!.Value,
+                provider.Latitude!.Value, provider.Longitude!.Value) : null;
+            if (distance.HasValue && (distance.Value > provider.ServiceRadiusKm!.Value * 1000d
+                || (radiusMeters.HasValue && distance.Value > radiusMeters.Value))) continue;
+            eligible.Add((provider, status, distance));
+        }
+        return eligible.OrderBy(x => x.Status == "Busy").ThenBy(x => x.Distance)
+            .ThenBy(x => x.Provider.DisplayName).ThenBy(x => x.Provider.ProviderId)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(x => ToSearchResult(x.Provider, x.Distance.HasValue ? Math.Round(x.Distance.Value / 100) * 100 : null)
+                with { IsAvailable = x.Status == "Available", Availability = x.Status }).ToList();
     }
-
     public static double HaversineDistanceMeters(double latitude1, double longitude1, double latitude2, double longitude2)
     {
         var lat1 = DegreesToRadians(latitude1);

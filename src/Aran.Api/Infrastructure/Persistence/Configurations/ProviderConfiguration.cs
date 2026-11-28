@@ -15,6 +15,8 @@ public sealed class ProviderConfiguration : IEntityTypeConfiguration<Provider>
             table.HasCheckConstraint("ck_providers_longitude_range", "longitude IS NULL OR (longitude >= -180 AND longitude <= 180)");
             table.HasCheckConstraint("ck_providers_coordinates_together", "(latitude IS NULL) = (longitude IS NULL)");
             table.HasCheckConstraint("ck_providers_service_radius_km", "service_radius_km IS NULL OR service_radius_km BETWEEN 1 AND 100");
+            table.HasCheckConstraint("ck_providers_offline_cycle", "(offline_since_utc IS NULL) = (inactivity_cycle_id IS NULL) AND (NOT is_available OR offline_since_utc IS NULL)");
+            table.HasCheckConstraint("ck_providers_deactivation_reason", "deactivation_reason IS NULL OR (NOT is_active AND deactivation_reason IN ('Inactivity', 'Administrative'))");
             table.HasCheckConstraint("ck_providers_verification_status", "verification_status IN ('Pending', 'Verified', 'Rejected')");
         });
 
@@ -61,6 +63,10 @@ public sealed class ProviderConfiguration : IEntityTypeConfiguration<Provider>
         builder.Property(provider => provider.ServiceRadiusKm)
             .HasColumnName("service_radius_km")
             .HasColumnType("integer");
+
+        builder.Property(x => x.OfflineSinceUtc).HasColumnName("offline_since_utc").HasColumnType("timestamp with time zone");
+        builder.Property(x => x.InactivityCycleId).HasColumnName("inactivity_cycle_id").HasColumnType("uuid");
+        builder.Property(x => x.DeactivationReason).HasColumnName("deactivation_reason").HasMaxLength(32);
 
         builder.Property(provider => provider.VerificationStatus)
             .HasColumnName("verification_status")

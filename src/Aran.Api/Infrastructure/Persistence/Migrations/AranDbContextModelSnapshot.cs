@@ -513,6 +513,11 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+                    b.Property<string>("DeactivationReason")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("deactivation_reason");
+
                     b.Property<string>("Description")
                         .HasColumnType("text")
                         .HasColumnName("description");
@@ -526,6 +531,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<int>("ExperienceYears")
                         .HasColumnType("integer")
                         .HasColumnName("experience_years");
+
+                    b.Property<Guid?>("InactivityCycleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("inactivity_cycle_id");
 
                     b.Property<bool>("IsActive")
                         .ValueGeneratedOnAdd()
@@ -546,6 +555,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<double?>("Longitude")
                         .HasColumnType("double precision")
                         .HasColumnName("longitude");
+
+                    b.Property<DateTime?>("OfflineSinceUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("offline_since_utc");
 
                     b.Property<int?>("ServiceRadiusKm")
                         .HasColumnType("integer")
@@ -580,11 +593,15 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_providers_coordinates_together", "(latitude IS NULL) = (longitude IS NULL)");
 
+                            t.HasCheckConstraint("ck_providers_deactivation_reason", "deactivation_reason IS NULL OR (NOT is_active AND deactivation_reason IN ('Inactivity', 'Administrative'))");
+
                             t.HasCheckConstraint("ck_providers_experience_years_nonnegative", "experience_years >= 0");
 
                             t.HasCheckConstraint("ck_providers_latitude_range", "latitude IS NULL OR (latitude >= -90 AND latitude <= 90)");
 
                             t.HasCheckConstraint("ck_providers_longitude_range", "longitude IS NULL OR (longitude >= -180 AND longitude <= 180)");
+
+                            t.HasCheckConstraint("ck_providers_offline_cycle", "(offline_since_utc IS NULL) = (inactivity_cycle_id IS NULL) AND (NOT is_available OR offline_since_utc IS NULL)");
 
                             t.HasCheckConstraint("ck_providers_service_radius_km", "service_radius_km IS NULL OR service_radius_km BETWEEN 1 AND 100");
 
@@ -609,6 +626,164 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_provider_categories_category_id");
 
                     b.ToTable("provider_categories", "nearfix");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderInactivityReminder", b =>
+                {
+                    b.Property<Guid>("ReminderId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("reminder_id");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt_count");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("confirmed_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("CycleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cycle_id");
+
+                    b.Property<DateTime?>("NextAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at_utc");
+
+                    b.Property<DateTime>("OfflineSinceUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("offline_since_utc");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("SubmittedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at_utc");
+
+                    b.HasKey("ReminderId");
+
+                    b.HasIndex("ProviderId", "CycleId")
+                        .IsUnique();
+
+                    b.ToTable("provider_inactivity_reminders", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_provider_reminder_attempts", "attempt_count BETWEEN 0 AND 3");
+
+                            t.HasCheckConstraint("ck_provider_reminder_confirmation", "confirmed_at_utc IS NULL OR (submitted_at_utc IS NOT NULL AND confirmed_at_utc >= submitted_at_utc)");
+
+                            t.HasCheckConstraint("ck_provider_reminder_status", "status IN ('Pending','Sending','Submitted','Failed','Uncertain')");
+
+                            t.HasCheckConstraint("ck_provider_reminder_submission", "(status = 'Submitted') = (submitted_at_utc IS NOT NULL) AND (submitted_at_utc IS NULL OR submitted_at_utc >= created_at_utc)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderReactivationRequest", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<Guid>("CycleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cycle_id");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("requested_at_utc");
+
+                    b.Property<string>("ReviewNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("review_notes");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at_utc");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("RequestId");
+
+                    b.HasIndex("ProviderId")
+                        .IsUnique()
+                        .HasFilter("status = 'Pending'");
+
+                    b.ToTable("provider_reactivation_requests", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_provider_reactivation_review", "(status = 'Pending' AND reviewed_at_utc IS NULL AND reviewed_by IS NULL) OR (status <> 'Pending' AND reviewed_at_utc IS NOT NULL AND reviewed_by IS NOT NULL AND reviewed_at_utc >= requested_at_utc)");
+
+                            t.HasCheckConstraint("ck_provider_reactivation_status", "status IN ('Pending','Approved','Rejected')");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderReminderAttempt", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("attempt_id");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at_utc");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("integer")
+                        .HasColumnName("number");
+
+                    b.Property<Guid>("ReminderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reminder_id");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at_utc");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("ReminderId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("provider_reminder_attempts", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_provider_attempt_completion", "(status = 'Started') = (completed_at_utc IS NULL) AND (completed_at_utc IS NULL OR completed_at_utc >= started_at_utc)");
+
+                            t.HasCheckConstraint("ck_provider_attempt_number", "number BETWEEN 1 AND 3");
+
+                            t.HasCheckConstraint("ck_provider_attempt_status", "status IN ('Started','Submitted','Failed','Uncertain')");
+                        });
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
@@ -850,6 +1025,33 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Provider");
 
                     b.Navigation("ServiceCategory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderInactivityReminder", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", null)
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderReactivationRequest", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", null)
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderReminderAttempt", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.ProviderInactivityReminder", null)
+                        .WithMany()
+                        .HasForeignKey("ReminderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
