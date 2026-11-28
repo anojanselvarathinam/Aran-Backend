@@ -227,12 +227,18 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // Only Audit Logs, Notifications and approved Role Applications additions remain
-        // pending; no authentication/NearFix/profile drift is permitted.
+        // The snapshot is current; only approved Common Backend additions may
+        // differ from the preceding migration.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
+        Assert.Empty(db.GetService<IMigrationsModelDiffer>().GetDifferences(
+            snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        var assembly = db.GetService<IMigrationsAssembly>();
+        var securedOtpMigration = assembly.CreateMigration(assembly.Migrations["20261126163906_SecureEmailOtpChallenges"],
+            db.Database.ProviderName!);
+        var securedOtpModel = db.GetService<IModelRuntimeInitializer>().Initialize(securedOtpMigration.TargetModel);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
-            snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+            securedOtpModel.GetRelationalModel(), snapshotModel.GetRelationalModel());
         Assert.Equal(new[] { "audit_logs", "notifications", "role_applications" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
         Assert.Equal(new[] { "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
@@ -241,17 +247,12 @@ public sealed class ServiceCategoryTests : IDisposable
                 "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
-        Assert.Equal(new[] { "EmailOtpChallenge", "Provider", "ProviderCategory", "Role", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "RoleApplication", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
-                "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges" },
+                "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
+                "20261127233441_AddCommonBackendWithSecurity" },
             db.Database.GetMigrations());
-        var assembly = db.GetService<IMigrationsAssembly>();
-        var securedOtpMigration = assembly.CreateMigration(assembly.Migrations["20261126163906_SecureEmailOtpChallenges"],
-            db.Database.ProviderName!);
-        var securedOtpModel = db.GetService<IModelRuntimeInitializer>().Initialize(securedOtpMigration.TargetModel);
-        Assert.Empty(db.GetService<IMigrationsModelDiffer>().GetDifferences(
-            securedOtpModel.GetRelationalModel(), snapshotModel.GetRelationalModel()));
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
         Assert.Contains("ALTER TABLE public.email_otp_challenges ENABLE ROW LEVEL SECURITY", otpSecuritySql);

@@ -1,0 +1,150 @@
+COMMON BACKEND MIGRATION REVIEW — NOT DEPLOYED
+
+Migration: 20261127233441_AddCommonBackendWithSecurity
+Predecessor: 20261126163906_SecureEmailOtpChallenges
+Target: PostgreSQL 17 (the audited server was 17.12).
+
+Generation and scope
+--------------------
+EF Core scaffolded the migration, designer, and snapshot from the existing model.
+The design-time factory uses Npgsql without a connection string: it does not start
+the API, load secrets, or run the development connectivity probe.
+
+Up contains exactly three CreateTable and eleven CreateIndex operations, plus five
+transactional SQL operations for preconditions, audit guards, notification read-state
+guards, application-history guards, and access restrictions. No Authentication or NearFix mapping is
+changed. The frozen CommonBackendSecuritySql helper belongs to this migration;
+future security changes must use a new migration, not edit deployed history.
+
+Table                 Columns  PKs  Checks  FKs  Explicit indexes
+audit_logs                  9    1       3    0                 4
+notifications              10    1       4    1                 2
+role_applications          10    1       6    3                 5
+
+Primary keys additionally create three implicit backing indexes. Column types,
+defaults, nullability, JSONB storage, check expressions, descending keys, and the
+partial unique pending-application index are unchanged from the model.
+Notifications reference public.users with CASCADE. Applications reference the
+applicant, reviewer, and role with RESTRICT. Audit history deliberately has no FKs.
+
+Implemented independent security
+--------------------------------
+The audit statement trigger rejects UPDATE, DELETE, and TRUNCATE, even when no
+rows would be affected. INSERT remains transactional and unmodified.
+
+The notification UPDATE row trigger prevents reverting read notifications to unread
+and prevents replacing or clearing their first read timestamp. Identical updates
+remain valid. The existing CHECK validates unread-to-read state consistency.
+
+The role-application row trigger requires new rows to be Pending, freezes the
+application ID, applicant, role, reason, and creation timestamp, and allows only
+Pending -> Withdrawn/Approved/Rejected. Terminal rows cannot be updated. Updated
+timestamps cannot move backwards. DELETE and statement-level TRUNCATE are denied.
+Existing CHECK constraints continue to validate review fields and timestamps.
+The existing service still owns authorization and its serializable transaction;
+no new role-assignment code, autonomous commit, or cross-module write is added.
+
+RLS is enabled without client policies on all three tables. PUBLIC and all other
+non-postgres explicit ACL entries inherited from object-creation defaults are
+revoked on only these new tables and three new trigger functions. No shared default
+privileges, role memberships, credentials, or existing objects are changed.
+
+Deployment requires the current role to be postgres with RLS bypass. Its ownership
+and existing table privileges remain; no new application identity is introduced.
+The migration verifies owner/RLS state, backend SELECT/INSERT/UPDATE requirements,
+and client privileges. anon, authenticated, service_role, and authenticator are
+checked for effective table/column/function access through inherited privileges
+and reachable SET ROLE memberships, including MAINTAIN. Unexpected residual
+access, external policies, ownership, or FORCE RLS causes deployment to fail and
+roll back rather than changing shared roles or silently weakening protections.
+
+Trigger functions are SECURITY INVOKER, use a fixed pg_catalog/pg_temp search path,
+and perform no privileged reads or writes. They are not public RPC entry points.
+Normal statement triggers do not prevent an owner/administrator from dropping or
+disabling triggers/tables, changing replication behavior, or granting privileges.
+Postgres and privileged platform administrators remain trusted principals.
+
+Deferred protections and compatibility
+--------------------------------------
+This migration does NOT implement per-recipient/applicant/administrator RLS for
+the backend. postgres has BYPASSRLS, and ASP.NET Core JWT subjects are not passed
+to PostgreSQL. Existing application ownership filters and authorization remain
+essential. Supabase auth.uid() is not assumed to identify application users.
+
+Least-privilege runtime identities, transaction-local identity propagation,
+protected role-assignment functions, and shared Authentication/NearFix grants
+require separate approval and owner coordination. The database guard validates
+application transitions but does not independently establish reviewer authority
+or force a privileged SQL caller to insert user_roles alongside approval.
+
+Notifications retain their four existing checks, recipient FK, template handling,
+creation, unread counts, and conditional read updates. Their direct client access
+is restricted; read-state transitions are protected by the new trigger. No new
+per-user database isolation is claimed. Database JSON payload sanitization is not added.
+
+Audit/notification EF staging and the PostgreSQL INSERT/RETURNING path are not
+changed. The current backend bypasses RLS, so adding default-deny client access
+does not require broadening SELECT policies or changing transaction boundaries.
+
+Deployment dependency and SQL review
+-----------------------------------
+The saved audit recorded only two NearFix migrations. Authentication tables exist
+without a recorded baseline, the role lookup index and OTP table are absent, and
+two uniqueness constraints differ from EF's standalone-index representation.
+The Authentication owner must reconcile these findings and complete all six prior
+migrations before this migration. The preflight checks all six history IDs, but
+history records alone are not proof of physical schema correctness. Never insert
+history rows merely to satisfy this preflight.
+
+The Up script is generated only from the predecessor to this migration. Do not
+treat it as an initial-database script or execute it on the unreconciled shared
+database. Full migration execution would encounter the earlier baseline conflict
+before reaching this migration. All new DDL/security changes and the EF history
+record are enclosed by one transaction in the reviewed script.
+
+CREATE FUNCTION (not CREATE OR REPLACE) rejects conflicting function names. Table
+and index creation also rejects collisions. External DDL/event hooks may cause
+the access assertions to fail; review that failure rather than bypass the checks.
+
+PostgreSQL 17 documentation was used for static review of statement TRUNCATE
+triggers, PL/pgSQL trigger records, privilege inquiries including MAINTAIN, and
+pg_has_role USAGE/SET. EF's SQL generator does not parse/execute raw PL/pgSQL.
+Server-side syntax and enforcement still require a separately approved disposable
+PostgreSQL integration environment; no such test or shared deployment was run.
+
+Rollback and operational requirements
+-------------------------------------
+Down is DESTRUCTIVE: it drops the three new tables, their data, dependent indexes,
+constraints, and triggers, then the three migration-owned functions. EF removes only
+this migration's history row. There is no CASCADE into unrelated objects and no
+rollback of Authentication/NearFix. Added external dependencies will block drops.
+DROP TABLE is not prevented by the audit/application DELETE/TRUNCATE guards.
+
+Back up and verify restore before deployment. Prefer an application rollback that
+retains populated tables and security protections. Any destructive Down execution
+requires explicit approval and a data-preservation plan. Existing Authentication
+migrations with unsupported Down operations must not be rolled back incidentally.
+Account for FK locks and application history preventing user/role deletion.
+
+Verification boundary
+---------------------
+CommonBackendMigrationTests exercise offline EF model/SQL contracts: exact
+structural delta, snapshot consistency, dependencies, index semantics, guard and
+privilege SQL, transactional scripting, and rollback scope. Existing SQLite tests
+exercise application workflows. Neither proves PostgreSQL trigger/RLS enforcement.
+
+Before deployment, independently test in PostgreSQL 17: SQL compilation, ordinary
+and bulk audit mutations/truncation, insertion and caller rollback, all application
+transitions/immutable fields/history removal, conflicting concurrent reviews,
+assignment-failure rollback, backend notification creation/read operations, first-read
+timestamp preservation, read-to-unread denial, idempotent reads, recipient deletion cascade, direct
+client denials, inherited/SET ROLE/column grants, external-hook failure, and Down
+on disposable data. Use metadata-only verification on the shared environment only
+after separately approved deployment; never destructive security probes there.
+
+References
+----------
+https://www.postgresql.org/docs/17/sql-createtrigger.html
+https://www.postgresql.org/docs/17/plpgsql-trigger.html
+https://www.postgresql.org/docs/17/functions-info.html
+https://www.postgresql.org/docs/17/ddl-rowsecurity.html
