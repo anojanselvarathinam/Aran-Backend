@@ -512,7 +512,7 @@ public sealed class AuditLogTests : IDisposable
     };
 
     [Fact]
-    public void PostgreSqlMappingPreservesHistoryAndJsonbWithoutChangingMigrations()
+    public void PostgreSqlMappingPreservesHistoryAndJsonbWithCommonBackendMigration()
     {
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>().UseNpgsql().Options);
         var model = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(AuditLog))!;
@@ -526,12 +526,13 @@ public sealed class AuditLogTests : IDisposable
         Assert.Equal(4, model.GetIndexes().Count());
         Assert.Equal(3, model.GetCheckConstraints().Count());
         Assert.All(model.GetProperties(), property => Assert.Equal(PropertySaveBehavior.Throw, property.GetAfterSaveBehavior()));
-        // Authentication added four migrations; Audit Logs must still introduce none.
+        // Common Backend follows the unchanged Authentication migration chain.
         Assert.Equal(new[]
         {
             "20261121214713_InitialNearFixServiceCategories", "20261123041237_AddNearFixProviders",
             "20261126091113_AddAuthenticationBaseline", "20261126093325_AddUserRolesRoleIdIndex",
-            "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges"
+            "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
+            "20261127233441_AddCommonBackendWithSecurity"
         }, db.Database.GetMigrations());
     }
 

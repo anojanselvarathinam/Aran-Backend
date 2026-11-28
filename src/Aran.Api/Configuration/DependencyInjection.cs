@@ -22,6 +22,9 @@ public static class DependencyInjection
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
         services.AddAuditLogServices();
         services.AddNotificationServices();
+        services.AddProfileServices();
+        services.AddRoleApplicationServices();
+        services.AddRoleManagementServices();
         services.AddSingleton<PasswordHashingService>();
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRegistrationService, RegistrationService>();
@@ -49,6 +52,14 @@ public static class DependencyInjection
         return services;
     }
 
+    public static IServiceCollection AddProfileServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<IProfileService, ProfileService>();
+        return services;
+    }
+
     public static IServiceCollection AddProviderServices(this IServiceCollection services)
     {
         services.AddScoped<IProviderService, ProviderService>();
@@ -56,6 +67,25 @@ public static class DependencyInjection
         return services;
     }
 
+    public static IServiceCollection AddRoleApplicationServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<RoleApplicationService>();
+        services.AddScoped<IRoleApplicationService>(provider => provider.GetRequiredService<RoleApplicationService>());
+        services.AddScoped<IRoleApplicationReviewService>(provider => provider.GetRequiredService<RoleApplicationService>());
+        return services;
+    }
+
+    public static IServiceCollection AddRoleManagementServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<RoleManagementService>();
+        services.AddScoped<IRoleCatalog>(provider => provider.GetRequiredService<RoleManagementService>());
+        services.AddScoped<IRoleManagementService>(provider => provider.GetRequiredService<RoleManagementService>());
+        return services;
+    }
     public static IServiceCollection AddServiceDiscoveryServices(this IServiceCollection services)
     {
         services.AddScoped<IServiceDiscoveryService, ServiceDiscoveryService>();

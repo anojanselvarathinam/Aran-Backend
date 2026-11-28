@@ -23,6 +23,78 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AuditLog", b =>
+                {
+                    b.Property<Guid>("AuditId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("audit_id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid?>("EntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("entity_id");
+
+                    b.Property<string>("EntityType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("entity_type");
+
+                    b.Property<string>("Module")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("module");
+
+                    b.Property<string>("NewValues")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("new_values");
+
+                    b.Property<string>("OldValues")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("old_values");
+
+                    b.HasKey("AuditId")
+                        .HasName("pk_audit_logs");
+
+                    b.HasIndex("CreatedAt", "AuditId")
+                        .IsDescending()
+                        .HasDatabaseName("ix_audit_logs_history");
+
+                    b.HasIndex("ActorUserId", "CreatedAt", "AuditId")
+                        .HasDatabaseName("ix_audit_logs_actor_history");
+
+                    b.HasIndex("Module", "CreatedAt", "AuditId")
+                        .HasDatabaseName("ix_audit_logs_module_history");
+
+                    b.HasIndex("EntityType", "EntityId", "CreatedAt", "AuditId")
+                        .HasDatabaseName("ix_audit_logs_entity_history");
+
+                    b.ToTable("audit_logs", "public", t =>
+                        {
+                            t.HasCheckConstraint("ck_audit_logs_action", "action IN ('Created', 'Updated', 'Deleted', 'StatusChanged', 'RoleAssigned', 'RoleRemoved')");
+
+                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory')");
+
+                            t.HasCheckConstraint("ck_audit_logs_module", "module IN ('Shared', 'NearFix', 'RescueLink')");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -74,6 +146,83 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Notification", b =>
+                {
+                    b.Property<Guid>("NotificationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("notification_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<bool>("IsRead")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_read");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("message");
+
+                    b.Property<string>("Module")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("module");
+
+                    b.Property<string>("NotificationType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("notification_type");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<Guid?>("ReferenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reference_id");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("title");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("NotificationId")
+                        .HasName("pk_notifications");
+
+                    b.HasIndex("UserId", "CreatedAt", "NotificationId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_notifications_user_history");
+
+                    b.HasIndex("UserId", "IsRead", "CreatedAt", "NotificationId")
+                        .IsDescending(false, false, true, true)
+                        .HasDatabaseName("ix_notifications_user_unread_history");
+
+                    b.ToTable("notifications", "public", t =>
+                        {
+                            t.HasCheckConstraint("ck_notifications_message_non_empty", "btrim(message) <> ''");
+
+                            t.HasCheckConstraint("ck_notifications_read_state", "(is_read = TRUE AND read_at IS NOT NULL) OR (is_read = FALSE AND read_at IS NULL)");
+
+                            t.HasCheckConstraint("ck_notifications_title_non_empty", "btrim(title) <> ''");
+
+                            t.HasCheckConstraint("ck_notifications_type_module", "(notification_type = 'AccountUpdated' AND module = 'Shared') OR (notification_type = 'ServiceUpdated' AND module = 'NearFix') OR (notification_type = 'RequestUpdated' AND module = 'RescueLink')");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
                 {
                     b.Property<Guid>("RoleId")
@@ -106,6 +255,97 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("roles", "public", t =>
                         {
                             t.HasCheckConstraint("roles_valid_role_scope", "((role_code = 'admin'::text AND scope = 'shared'::text) OR (role_code = 'normal_user'::text AND scope = 'shared'::text) OR (role_code = 'service_provider'::text AND scope = 'nearfix'::text) OR (role_code = 'donor'::text AND scope = 'rescuelink'::text) OR (role_code = 'volunteer'::text AND scope = 'rescuelink'::text))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.RoleApplication", b =>
+                {
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("ReviewNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("review_notes");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("role_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Pending")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ApplicationId")
+                        .HasName("pk_role_applications");
+
+                    b.HasIndex("ReviewedBy")
+                        .HasDatabaseName("ix_role_applications_reviewed_by");
+
+                    b.HasIndex("RoleId")
+                        .HasDatabaseName("ix_role_applications_role_id");
+
+                    b.HasIndex("UserId", "RoleId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_role_applications_pending")
+                        .HasFilter("status = 'Pending'");
+
+                    b.HasIndex("Status", "CreatedAt", "ApplicationId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_role_applications_status_history");
+
+                    b.HasIndex("UserId", "CreatedAt", "ApplicationId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_role_applications_user_history");
+
+                    b.ToTable("role_applications", "public", t =>
+                        {
+                            t.HasCheckConstraint("ck_role_applications_notes", "review_notes IS NULL OR (length(trim(review_notes)) > 0 AND length(review_notes) <= 1000)");
+
+                            t.HasCheckConstraint("ck_role_applications_reason", "length(trim(reason)) > 0 AND length(reason) <= 1000");
+
+                            t.HasCheckConstraint("ck_role_applications_review", "(status IN ('Pending', 'Withdrawn') AND reviewed_by IS NULL AND reviewed_at IS NULL AND review_notes IS NULL) OR (status IN ('Approved', 'Rejected') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND (status <> 'Rejected' OR review_notes IS NOT NULL))");
+
+                            t.HasCheckConstraint("ck_role_applications_reviewer", "reviewed_by IS NULL OR reviewed_by <> user_id");
+
+                            t.HasCheckConstraint("ck_role_applications_status", "status IN ('Pending', 'Approved', 'Rejected', 'Withdrawn')");
+
+                            t.HasCheckConstraint("ck_role_applications_timestamps", "updated_at >= created_at AND (reviewed_at IS NULL OR (reviewed_at >= created_at AND reviewed_at <= updated_at))");
                         });
                 });
 
@@ -413,6 +653,41 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Notification", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_notifications_users_user_id");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.RoleApplication", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_role_applications_users_reviewed_by");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_role_applications_roles_role_id");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_role_applications_users_user_id");
+
+                    b.Navigation("Role");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserCredential", b =>
