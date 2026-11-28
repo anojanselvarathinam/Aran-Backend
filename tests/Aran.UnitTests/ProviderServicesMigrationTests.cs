@@ -33,13 +33,21 @@ public sealed class ProviderServicesMigrationTests
         var before = initializer.Initialize(assembly.CreateMigration(assembly.Migrations[Previous], db.Database.ProviderName!).TargetModel, designTime: true);
         var model = db.GetService<IDesignTimeModel>().Model;
         var differ = db.GetService<IMigrationsModelDiffer>();
-        var expected = differ.GetDifferences(before.GetRelationalModel(), model.GetRelationalModel());
+        var historical = initializer.Initialize(Migration().TargetModel, designTime: true);
+        var expected = differ.GetDifferences(before.GetRelationalModel(), historical.GetRelationalModel());
         Assert.Equal(6, expected.Count);
         Assert.Equal(2, expected.OfType<CreateTableOperation>().Count());
         Assert.Equal(4, expected.OfType<CreateIndexOperation>().Count());
         var generator = db.GetService<IMigrationsSqlGenerator>();
-        Assert.Equal(generator.Generate(expected, model).Select(x => x.CommandText),
-            generator.Generate(Migration().UpOperations.Where(x => x is not SqlOperation).ToArray(), model).Select(x => x.CommandText));
+        var actual = Migration().UpOperations.Where(x => x is not SqlOperation).ToArray();
+        foreach (var table in expected.Concat(actual).OfType<CreateTableOperation>())
+        {
+            table.Columns.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            table.CheckConstraints.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            table.ForeignKeys.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+        }
+        Assert.Equal(generator.Generate(expected, historical).Select(x => x.CommandText),
+            generator.Generate(actual, historical).Select(x => x.CommandText));
         var snapshot = initializer.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
         Assert.Empty(differ.GetDifferences(snapshot.GetRelationalModel(), model.GetRelationalModel()));
     }

@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -212,7 +212,7 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal("nearfix", providers.GetSchema());
         Assert.True(Assert.Single(providers.GetIndexes()).IsUnique);
         var designProviders = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(Provider));
-        Assert.Equal(5, designProviders!.GetCheckConstraints().Count());
+        Assert.Equal(8, designProviders!.GetCheckConstraints().Count());
 
         var providerCategories = entities[nameof(ProviderCategory)];
         Assert.Equal("provider_categories", providerCategories.GetTableName());
@@ -250,11 +250,12 @@ public sealed class ServiceCategoryTests : IDisposable
                 "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
-        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
                 "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
-                "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices" },
+                "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices",
+                "20261128175124_AddNearFixProviderServiceCoverage", "20261128190230_AddNearFixProviderAvailability" },
             db.Database.GetMigrations());
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
@@ -265,7 +266,7 @@ public sealed class ServiceCategoryTests : IDisposable
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "provider_services", "providers", "role_applications", "roles",
+        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_services", "providers", "role_applications", "roles",
                 "service_categories", "services", "user_credentials", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>

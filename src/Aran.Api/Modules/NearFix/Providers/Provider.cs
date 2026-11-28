@@ -25,11 +25,18 @@ public class Provider
 
     public double? Longitude { get; set; }
 
+    public int? ServiceRadiusKm { get; set; }
+
     public ProviderVerificationStatus VerificationStatus { get; set; } = ProviderVerificationStatus.Pending;
 
     public bool IsAvailable { get; set; }
 
     public bool IsActive { get; set; } = true;
+
+    public DateTime? OfflineSinceUtc { get; set; }
+    public Guid? InactivityCycleId { get; set; }
+    // Null on legacy deactivations: never assume those are safe to reactivate.
+    public string? DeactivationReason { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

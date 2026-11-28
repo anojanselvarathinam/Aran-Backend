@@ -84,7 +84,10 @@ public sealed record ProviderResponse(
     bool IsAvailable,
     IReadOnlyList<ProviderCategoryResponse> Categories,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt)
+{
+    public string Availability { get; init; } = "Unknown";
+}
 
 public sealed record NearbyProviderResponse(
     Guid ProviderId,
@@ -92,7 +95,11 @@ public sealed record NearbyProviderResponse(
     string? Description,
     int ExperienceYears,
     IReadOnlyList<ProviderCategoryResponse> Categories,
-    double ApproximateDistanceMeters);
+    double ApproximateDistanceMeters)
+{
+    public string Availability { get; init; } = "Unknown";
+    public bool IsAvailable { get; init; }
+}
 
 public sealed record ProviderSearchResult(
     Guid ProviderId,
@@ -103,4 +110,7 @@ public sealed record ProviderSearchResult(
     IReadOnlyList<ProviderCategoryResponse> Categories,
     double? ApproximateDistanceMeters,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt)
+{
+    public string Availability { get; init; } = "Unknown";
+}
