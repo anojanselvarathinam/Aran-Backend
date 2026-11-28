@@ -14,6 +14,7 @@ public sealed class ProviderConfiguration : IEntityTypeConfiguration<Provider>
             table.HasCheckConstraint("ck_providers_latitude_range", "latitude IS NULL OR (latitude >= -90 AND latitude <= 90)");
             table.HasCheckConstraint("ck_providers_longitude_range", "longitude IS NULL OR (longitude >= -180 AND longitude <= 180)");
             table.HasCheckConstraint("ck_providers_coordinates_together", "(latitude IS NULL) = (longitude IS NULL)");
+            table.HasCheckConstraint("ck_providers_service_radius_km", "service_radius_km IS NULL OR service_radius_km BETWEEN 1 AND 100");
             table.HasCheckConstraint("ck_providers_verification_status", "verification_status IN ('Pending', 'Verified', 'Rejected')");
         });
 
@@ -56,6 +57,10 @@ public sealed class ProviderConfiguration : IEntityTypeConfiguration<Provider>
         builder.Property(provider => provider.Longitude)
             .HasColumnName("longitude")
             .HasColumnType("double precision");
+
+        builder.Property(provider => provider.ServiceRadiusKm)
+            .HasColumnName("service_radius_km")
+            .HasColumnType("integer");
 
         builder.Property(provider => provider.VerificationStatus)
             .HasColumnName("verification_status")

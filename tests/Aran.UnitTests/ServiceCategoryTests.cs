@@ -212,7 +212,7 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal("nearfix", providers.GetSchema());
         Assert.True(Assert.Single(providers.GetIndexes()).IsUnique);
         var designProviders = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(Provider));
-        Assert.Equal(5, designProviders!.GetCheckConstraints().Count());
+        Assert.Equal(6, designProviders!.GetCheckConstraints().Count());
 
         var providerCategories = entities[nameof(ProviderCategory)];
         Assert.Equal("provider_categories", providerCategories.GetTableName());
@@ -254,7 +254,8 @@ public sealed class ServiceCategoryTests : IDisposable
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
                 "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
-                "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices" },
+                "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices",
+                "20261128175124_AddNearFixProviderServiceCoverage" },
             db.Database.GetMigrations());
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);

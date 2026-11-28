@@ -25,6 +25,8 @@ public class Provider
 
     public double? Longitude { get; set; }
 
+    public int? ServiceRadiusKm { get; set; }
+
     public ProviderVerificationStatus VerificationStatus { get; set; } = ProviderVerificationStatus.Pending;
 
     public bool IsAvailable { get; set; }

@@ -248,6 +248,7 @@ public sealed class ProviderTests : IDisposable
             IsAvailable = isAvailable,
             Latitude = latitude,
             Longitude = longitude,
+            ServiceRadiusKm = 100, // Explicitly configured synthetic discovery fixtures.
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };

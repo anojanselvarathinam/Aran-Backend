@@ -112,7 +112,9 @@ public sealed class ProviderService : IProviderService
         }
 
         var candidates = await query
-            .Where(provider => provider.Latitude.HasValue && provider.Longitude.HasValue)
+            .Where(provider => provider.Latitude >= -90 && provider.Latitude <= 90
+                && provider.Longitude >= -180 && provider.Longitude <= 180
+                && provider.ServiceRadiusKm >= 1 && provider.ServiceRadiusKm <= 100)
             .ToListAsync(cancellationToken);
 
         return candidates
@@ -122,7 +124,9 @@ public sealed class ProviderService : IProviderService
                 Distance = HaversineDistanceMeters(latitude.Value, longitude!.Value,
                     provider.Latitude!.Value, provider.Longitude!.Value)
             })
-            .Where(item => !radiusMeters.HasValue || item.Distance <= radiusMeters.Value)
+            // Eligibility uses the raw distance from the registered location, never the rounded public value.
+            .Where(item => item.Distance <= item.Provider.ServiceRadiusKm!.Value * 1000d
+                && (!radiusMeters.HasValue || item.Distance <= radiusMeters.Value))
             .OrderBy(item => item.Distance)
             .ThenBy(item => item.Provider.DisplayName)
             .ThenBy(item => item.Provider.ProviderId)

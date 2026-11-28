@@ -547,6 +547,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("double precision")
                         .HasColumnName("longitude");
 
+                    b.Property<int?>("ServiceRadiusKm")
+                        .HasColumnType("integer")
+                        .HasColumnName("service_radius_km");
+
                     b.Property<DateTime>("UpdatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -581,6 +585,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_providers_latitude_range", "latitude IS NULL OR (latitude >= -90 AND latitude <= 90)");
 
                             t.HasCheckConstraint("ck_providers_longitude_range", "longitude IS NULL OR (longitude >= -180 AND longitude <= 180)");
+
+                            t.HasCheckConstraint("ck_providers_service_radius_km", "service_radius_km IS NULL OR service_radius_km BETWEEN 1 AND 100");
 
                             t.HasCheckConstraint("ck_providers_verification_status", "verification_status IN ('Pending', 'Verified', 'Rejected')");
                         });

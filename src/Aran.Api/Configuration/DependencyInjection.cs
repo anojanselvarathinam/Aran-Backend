@@ -69,6 +69,7 @@ public static class DependencyInjection
         services.AddScoped<NearFixServiceAccess>();
         services.AddScoped<IServiceCatalog, ServiceCatalog>();
         services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
+        services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
 
         return services;
     }
