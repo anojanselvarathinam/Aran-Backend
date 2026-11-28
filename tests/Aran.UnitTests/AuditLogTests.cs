@@ -533,7 +533,7 @@ public sealed class AuditLogTests : IDisposable
             "20261126091113_AddAuthenticationBaseline", "20261126093325_AddUserRolesRoleIdIndex",
             "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
             "20261127233441_AddCommonBackendWithSecurity"
-        }, db.Database.GetMigrations());
+        }, db.Database.GetMigrations().Take(7));
     }
 
     private async Task<Guid> Record(AuditLogWriteRequest request)

@@ -6,6 +6,7 @@ using Aran.Api.Infrastructure;
 using Aran.Api.Services;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Aran.Api.Configuration;
@@ -63,6 +64,11 @@ public static class DependencyInjection
     public static IServiceCollection AddProviderServices(this IServiceCollection services)
     {
         services.AddScoped<IProviderService, ProviderService>();
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<NearFixServiceAccess>();
+        services.AddScoped<IServiceCatalog, ServiceCatalog>();
+        services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
 
         return services;
     }

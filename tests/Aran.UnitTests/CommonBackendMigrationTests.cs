@@ -43,7 +43,8 @@ public sealed class CommonBackendMigrationTests
         var assembly = db.GetService<IMigrationsAssembly>();
         var previous = assembly.CreateMigration(assembly.Migrations[Previous], db.Database.ProviderName!).TargetModel;
         previous = db.GetService<IModelRuntimeInitializer>().Initialize(previous, designTime: true);
-        var current = db.GetService<IDesignTimeModel>().Model;
+        // Compare this historical migration to its frozen target, not later modules' models.
+        var current = db.GetService<IModelRuntimeInitializer>().Initialize(Migration().TargetModel, designTime: true);
         var expected = db.GetService<IMigrationsModelDiffer>()
             .GetDifferences(previous.GetRelationalModel(), current.GetRelationalModel());
         var actual = Migration().UpOperations.Where(x => x is not SqlOperation).ToArray();
@@ -52,6 +53,14 @@ public sealed class CommonBackendMigrationTests
         Assert.Equal(14, actual.Length);
         Assert.Equal(3, actual.OfType<CreateTableOperation>().Count());
         Assert.Equal(11, actual.OfType<CreateIndexOperation>().Count());
+        // Designer snapshots order columns alphabetically; physical column order is not
+        // part of this schema contract. Preserve comparison of every definition and key.
+        foreach (var table in expected.Concat(actual).OfType<CreateTableOperation>())
+        {
+            table.Columns.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            table.CheckConstraints.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+            table.ForeignKeys.Sort((left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+        }
         var generator = db.GetService<IMigrationsSqlGenerator>();
         Assert.Equal(generator.Generate(expected, current).Select(x => x.CommandText),
             generator.Generate(actual, current).Select(x => x.CommandText));
