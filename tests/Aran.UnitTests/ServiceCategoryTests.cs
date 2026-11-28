@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "RoleApplication", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -227,8 +227,8 @@ public sealed class ServiceCategoryTests : IDisposable
         var sql = migrator.GenerateScript("0", migration);
         var rollback = migrator.GenerateScript(migration, "0");
         var providerSql = migrator.GenerateScript(migration, providerMigration);
-        // The snapshot is current; only approved Common Backend additions may
-        // differ from the preceding migration.
+        // The snapshot is current; check the frozen Common Backend delta separately
+        // so this historical contract remains valid after later feature migrations.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
         Assert.Empty(db.GetService<IMigrationsModelDiffer>().GetDifferences(
@@ -237,8 +237,11 @@ public sealed class ServiceCategoryTests : IDisposable
         var securedOtpMigration = assembly.CreateMigration(assembly.Migrations["20261126163906_SecureEmailOtpChallenges"],
             db.Database.ProviderName!);
         var securedOtpModel = db.GetService<IModelRuntimeInitializer>().Initialize(securedOtpMigration.TargetModel);
+        var commonBackend = assembly.CreateMigration(assembly.Migrations["20261127233441_AddCommonBackendWithSecurity"],
+            db.Database.ProviderName!);
+        var commonModel = db.GetService<IModelRuntimeInitializer>().Initialize(commonBackend.TargetModel);
         var changes = db.GetService<IMigrationsModelDiffer>().GetDifferences(
-            securedOtpModel.GetRelationalModel(), snapshotModel.GetRelationalModel());
+            securedOtpModel.GetRelationalModel(), commonModel.GetRelationalModel());
         Assert.Equal(new[] { "audit_logs", "notifications", "role_applications" },
             changes.OfType<CreateTableOperation>().Select(table => table.Name).OrderBy(name => name).ToArray());
         Assert.Equal(new[] { "ix_audit_logs_actor_history", "ix_audit_logs_entity_history",
@@ -247,11 +250,11 @@ public sealed class ServiceCategoryTests : IDisposable
                 "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
-        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "Role", "RoleApplication", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AuditLog", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
                 "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
-                "20261127233441_AddCommonBackendWithSecurity" },
+                "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices" },
             db.Database.GetMigrations());
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
@@ -262,8 +265,8 @@ public sealed class ServiceCategoryTests : IDisposable
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "providers", "role_applications", "roles",
-                "service_categories", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "audit_logs", "email_otp_challenges", "notifications", "provider_categories", "provider_services", "providers", "role_applications", "roles",
+                "service_categories", "services", "user_credentials", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
         {

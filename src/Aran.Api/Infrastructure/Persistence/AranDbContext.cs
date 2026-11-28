@@ -16,6 +16,8 @@ public class AranDbContext : DbContext
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Provider> Providers => Set<Provider>();
     public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
+    public DbSet<ServiceCatalogEntry> Services => Set<ServiceCatalogEntry>();
+    public DbSet<ProviderServiceRegistration> ProviderServices => Set<ProviderServiceRegistration>();
 
     // Authentication Entities
     public DbSet<User> Users => Set<User>();
@@ -80,6 +82,8 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ServiceCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderServiceRegistrationConfiguration());
 
         // Authentication configurations
         modelBuilder.ApplyConfiguration(new UserConfiguration());

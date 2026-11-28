@@ -605,6 +605,96 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("provider_categories", "nearfix");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
+                {
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("ProviderId", "ServiceId")
+                        .HasName("pk_provider_services");
+
+                    b.HasIndex("ProviderId", "IsActive")
+                        .HasDatabaseName("ix_provider_services_provider");
+
+                    b.HasIndex("ServiceId", "IsActive")
+                        .HasDatabaseName("ix_provider_services_service");
+
+                    b.ToTable("provider_services", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_provider_services_timestamps", "updated_at >= created_at");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", b =>
+                {
+                    b.Property<Guid>("ServiceId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_id");
+
+                    b.Property<Guid>("CategoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("ServiceId")
+                        .HasName("pk_services");
+
+                    b.HasIndex("IsActive", "Name", "ServiceId")
+                        .HasDatabaseName("ix_services_listing");
+
+                    b.HasIndex("CategoryId", "IsActive", "Name", "ServiceId")
+                        .HasDatabaseName("ix_services_category_listing");
+
+                    b.ToTable("services", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_services_description", "description IS NULL OR length(description) <= 2000");
+
+                            t.HasCheckConstraint("ck_services_name", "length(trim(name)) BETWEEN 1 AND 150");
+
+                            t.HasCheckConstraint("ck_services_timestamps", "updated_at >= created_at");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCategory", b =>
                 {
                     b.Property<Guid>("CategoryId")
@@ -754,6 +844,39 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Provider");
 
                     b.Navigation("ServiceCategory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", "Provider")
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_provider_services_provider");
+
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", "Service")
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_provider_services_service");
+
+                    b.Navigation("Provider");
+
+                    b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCategory", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_services_category");
+
+                    b.Navigation("Category");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
