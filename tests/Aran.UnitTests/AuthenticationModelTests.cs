@@ -48,18 +48,28 @@ public sealed class AuthenticationModelTests
     }
 
     [Fact]
-    public void AuthenticationMigrationBoundaryContainsOnlyTheReviewedLocalMigrations()
+    public void AuthenticationMigrationsRemainOrderedBeforeTheDeployedModules()
     {
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql()
             .Options);
 
-        var migrationIds = db.GetService<IMigrationsAssembly>().Migrations.Keys;
-        Assert.Contains("20261126091113_AddAuthenticationBaseline", migrationIds);
-        Assert.Contains("20261126093325_AddUserRolesRoleIdIndex", migrationIds);
-        Assert.Contains("20261126095357_AddEmailOtpChallenges", migrationIds);
-        Assert.Contains("20261126163906_SecureEmailOtpChallenges", migrationIds);
-        Assert.DoesNotContain("20261127233441_AddCommonBackendWithSecurity", migrationIds);
+        var migrationIds = db.GetService<IMigrationsAssembly>().Migrations.Keys
+            .OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[]
+        {
+            "20261121214713_InitialNearFixServiceCategories",
+            "20261123041237_AddNearFixProviders",
+            "20261126091113_AddAuthenticationBaseline",
+            "20261126093325_AddUserRolesRoleIdIndex",
+            "20261126095357_AddEmailOtpChallenges",
+            "20261126163906_SecureEmailOtpChallenges",
+            "20261127233441_AddCommonBackendWithSecurity",
+            "20261128155037_AddNearFixProviderServices",
+            "20261128175124_AddNearFixProviderServiceCoverage",
+            "20261128190230_AddNearFixProviderAvailability",
+            "20261128200713_AddNearFixBookings"
+        }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",
             typeof(AranDbContext).Assembly.GetManifestResourceNames());

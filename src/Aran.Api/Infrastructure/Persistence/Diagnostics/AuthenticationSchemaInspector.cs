@@ -10,7 +10,8 @@ namespace Aran.Api.Infrastructure.Persistence.Diagnostics;
 
 /// <summary>
 /// Reads Authentication schema metadata and row counts without running migrations.
-/// The database transaction is set to READ ONLY before any inspection query runs.
+/// Standalone inspection uses a read-only transaction; reconciliation can inspect
+/// its own uncommitted changes through an existing transaction.
 /// </summary>
 public sealed class AuthenticationSchemaInspector(AranDbContext dbContext)
 {
@@ -40,14 +41,35 @@ public sealed class AuthenticationSchemaInspector(AranDbContext dbContext)
                 IsolationLevel.ReadCommitted,
                 cancellationToken);
 
-            var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
             var npgsqlTransaction = (NpgsqlTransaction)transaction.GetDbTransaction();
             await ExecuteAsync(
-                connection,
+                (NpgsqlConnection)dbContext.Database.GetDbConnection(),
                 npgsqlTransaction,
                 "SET TRANSACTION READ ONLY",
                 cancellationToken);
 
+            var inspection = await InspectTransactionAsync(npgsqlTransaction, cancellationToken);
+            await transaction.RollbackAsync(cancellationToken);
+            return inspection;
+        }
+        finally
+        {
+            await dbContext.Database.CloseConnectionAsync();
+        }
+    }
+
+    public Task<AuthenticationSchemaInspection> InspectInCurrentTransactionAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var transaction = dbContext.Database.CurrentTransaction
+            ?? throw new InvalidOperationException("An active reconciliation transaction is required.");
+        return InspectTransactionAsync((NpgsqlTransaction)transaction.GetDbTransaction(), cancellationToken);
+    }
+
+    private async Task<AuthenticationSchemaInspection> InspectTransactionAsync(
+        NpgsqlTransaction npgsqlTransaction, CancellationToken cancellationToken)
+    {
+            var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
             var inspection = new AuthenticationSchemaInspection(
                 DatabaseRole: Convert.ToString((await ReadRowsAsync(connection, npgsqlTransaction,
                     "SELECT current_user AS database_role",
@@ -93,7 +115,13 @@ public sealed class AuthenticationSchemaInspector(AranDbContext dbContext)
                            has_table_privilege(role_data.oid, table_rel.oid, 'INSERT') AS can_insert,
                            has_table_privilege(role_data.oid, table_rel.oid, 'UPDATE') AS can_update,
                            has_table_privilege(role_data.oid, table_rel.oid, 'DELETE') AS can_delete,
-                           has_table_privilege(role_data.oid, table_rel.oid, 'TRUNCATE') AS can_truncate
+                           has_table_privilege(role_data.oid, table_rel.oid, 'TRUNCATE') AS can_truncate,
+                           has_table_privilege(role_data.oid, table_rel.oid, 'REFERENCES') AS can_references,
+                           has_table_privilege(role_data.oid, table_rel.oid, 'TRIGGER') AS can_trigger,
+                           has_any_column_privilege(role_data.oid, table_rel.oid, 'SELECT') AS can_select_column,
+                           has_any_column_privilege(role_data.oid, table_rel.oid, 'INSERT') AS can_insert_column,
+                           has_any_column_privilege(role_data.oid, table_rel.oid, 'UPDATE') AS can_update_column,
+                           has_any_column_privilege(role_data.oid, table_rel.oid, 'REFERENCES') AS can_references_column
                     FROM pg_class AS table_rel
                     JOIN pg_namespace AS schema_data ON schema_data.oid = table_rel.relnamespace
                     CROSS JOIN pg_roles AS role_data
@@ -138,7 +166,6 @@ public sealed class AuthenticationSchemaInspector(AranDbContext dbContext)
                     """, cancellationToken, ("table_names", AuthenticationTables)),
                 RowCounts: await ReadRowCountsAsync(connection, npgsqlTransaction, cancellationToken));
 
-            await transaction.RollbackAsync(cancellationToken);
             return inspection with
             {
                 Discrepancies = CompareExpectedSchema(
@@ -148,11 +175,6 @@ public sealed class AuthenticationSchemaInspector(AranDbContext dbContext)
                     inspection.Constraints,
                     inspection.Indexes)
             };
-        }
-        finally
-        {
-            await dbContext.Database.CloseConnectionAsync();
-        }
     }
 
     private static IReadOnlyList<ExpectedEntity> DescribeExpectedModel(IModel model)
