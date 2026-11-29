@@ -1,7 +1,8 @@
 COMMON BACKEND MIGRATION REVIEW — NOT DEPLOYED
 
 Migration: 20261127233441_AddCommonBackendWithSecurity
-Predecessor: 20261126163906_SecureEmailOtpChallenges
+EF ordering predecessor: 20261126163906_SecureEmailOtpChallenges
+Deployment prerequisite: validated physical Authentication contract, not its history IDs.
 Target: PostgreSQL 17 (the audited server was 17.12).
 
 Generation and scope
@@ -88,19 +89,25 @@ does not require broadening SELECT policies or changing transaction boundaries.
 
 Deployment dependency and SQL review
 -----------------------------------
-The saved audit recorded only two NearFix migrations. Authentication tables exist
-without a recorded baseline, the role lookup index and OTP table are absent, and
-two uniqueness constraints differ from EF's standalone-index representation.
-The Authentication owner must reconcile these findings and complete all six prior
-migrations before this migration. The preflight checks all six history IDs, but
-history records alone are not proof of physical schema correctness. Never insert
-history rows merely to satisfy this preflight.
+The shared database has the two recorded NearFix predecessors, plus the later
+Provider Service Coverage and Provider Availability migrations. Authentication
+tables exist without a recorded baseline; the role lookup index and OTP table
+are absent, and two unique constraints have a different EF index representation.
+Common Backend has no physical dependency on that index or OTP table. Its new
+foreign keys need public.users and public.roles; role approval also reads and
+inserts public.user_roles. The revised preflight retains the postgres owner/RLS
+bypass and two NearFix history checks, then verifies those three existing tables
+are postgres-owned regular tables with RLS enabled, required non-null columns and
+types, validated primary/foreign keys, structurally valid unique indexes (whether
+backing constraints or standalone), and backend schema/table privileges. It does
+not modify Authentication objects or claim their migrations were applied.
 
-The Up script is generated only from the predecessor to this migration. Do not
-treat it as an initial-database script or execute it on the unreconciled shared
-database. Full migration execution would encounter the earlier baseline conflict
-before reaching this migration. All new DDL/security changes and the EF history
-record are enclosed by one transaction in the reviewed script.
+The Up script is synchronized with the migration's preflight and contains only
+this migration's new DDL/security changes and its own EF history record in one
+transaction. Execute this reviewed module script independently; a full EF
+migration-chain run would still encounter the pre-existing Authentication
+baseline conflict. The Authentication owner must reconcile that chain before a
+future full EF update. Never insert history rows merely to satisfy a guard.
 
 CREATE FUNCTION (not CREATE OR REPLACE) rejects conflicting function names. Table
 and index creation also rejects collisions. External DDL/event hooks may cause
