@@ -60,7 +60,10 @@ public sealed record ServiceDiscoveryProviderResponse(
     int ExperienceYears,
     bool IsAvailable,
     IReadOnlyList<ProviderCategoryResponse> Categories,
-    double? ApproximateDistanceMeters);
+    double? ApproximateDistanceMeters)
+{
+    public string Availability { get; init; } = "Unknown";
+}
 
 public sealed record ServiceDiscoveryCategoryResponse(
     Guid CategoryId,

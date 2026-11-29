@@ -1,0 +1,396 @@
+using System.Data;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.DTOs;
+using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Providers;
+using Microsoft.EntityFrameworkCore;
+
+namespace Aran.Api.Modules.NearFix.Bookings.Services;
+
+public sealed class BookingProblem(int status, string message) : Exception(message)
+{
+    public int Status { get; } = status;
+}
+
+public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore providerStore,
+    IProviderJobState jobs, IHttpContextAccessor context, TimeProvider clock)
+{
+    private DateTime Now => clock.GetUtcNow().UtcDateTime;
+
+    public async Task<BookingResponse> CreateAsync(BookingWriteRequest request, CancellationToken ct)
+    {
+        var actor = await ActorAsync(false, ct);
+        ValidateWrite(request);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var provider = await providerStore.LockAsync(request.ProviderId!.Value, ct)
+            ?? throw new BookingProblem(400, "Provider is not eligible.");
+        await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
+            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        var now = Now;
+        var booking = new Booking
+        {
+            BookingId = Guid.NewGuid(), CustomerUserId = actor, ProviderId = provider.ProviderId,
+            ServiceId = request.ServiceId.Value, WorkDescription = request.WorkDescription!.Trim(),
+            CustomerLatitude = request.CustomerLatitude.Value, CustomerLongitude = request.CustomerLongitude.Value,
+            PreferredAtUtc = request.PreferredAtUtc!.Value, CreatedAtUtc = now, UpdatedAtUtc = now
+        };
+        db.Bookings.Add(booking);
+        Record(booking, null, BookingStatuses.Pending, actor, null, now);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingResponse> ReadAsync(Guid id, bool providerView, CancellationToken ct)
+    {
+        var actor = await ActorAsync(providerView, ct);
+        var booking = await OwnedAsync(id, actor, providerView, ct);
+        await ExpireIfDueAsync(booking, ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingPage> ListAsync(bool providerView, int page, int pageSize, string? status, CancellationToken ct)
+    {
+        ValidatePage(page, pageSize);
+        ValidateStatusFilter(status);
+        var actor = await ActorAsync(providerView, ct);
+        var providerId = providerView ? await ProviderIdAsync(actor, ct) : Guid.Empty;
+        await ExpireOwnedAsync(actor, providerId, providerView, ct);
+        var query = Scope(actor, providerId, providerView);
+        if (status is not null) query = query.Where(x => x.Status == status);
+        var rows = await query.AsNoTracking().OrderByDescending(x => x.CreatedAtUtc)
+            .ThenByDescending(x => x.BookingId).Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
+        return new(rows.Select(ToResponse).ToArray(), page, pageSize);
+    }
+
+    public async Task<BookingDashboard> DashboardAsync(bool providerView, CancellationToken ct)
+    {
+        var actor = await ActorAsync(providerView, ct);
+        var providerId = providerView ? await ProviderIdAsync(actor, ct) : Guid.Empty;
+        await ExpireOwnedAsync(actor, providerId, providerView, ct);
+        var counts = await Scope(actor, providerId, providerView).AsNoTracking()
+            .GroupBy(x => x.Status).Select(x => new { Status = x.Key, Count = x.Count() }).ToArrayAsync(ct);
+        int Count(string status) => counts.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
+        return new(Count(BookingStatuses.Pending), Count(BookingStatuses.Accepted),
+            Count(BookingStatuses.Rejected), Count(BookingStatuses.Cancelled), Count(BookingStatuses.Expired));
+    }
+
+    public async Task<BookingResponse> EditAsync(Guid id, BookingWriteRequest request, CancellationToken ct)
+    {
+        var actor = await ActorAsync(false, ct);
+        ValidateWrite(request);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await OwnedAsync(id, actor, false, ct);
+        var provider = await providerStore.LockAsync(booking.ProviderId, ct)
+            ?? throw new BookingProblem(409, "Provider is unavailable.");
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status != BookingStatuses.Pending || request.ProviderId != booking.ProviderId)
+            throw new BookingProblem(409, "Only a pending booking may be edited; provider cannot change.");
+        await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
+            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        booking.ServiceId = request.ServiceId.Value;
+        booking.WorkDescription = request.WorkDescription!.Trim();
+        booking.CustomerLatitude = request.CustomerLatitude.Value;
+        booking.CustomerLongitude = request.CustomerLongitude.Value;
+        booking.PreferredAtUtc = request.PreferredAtUtc!.Value;
+        booking.UpdatedAtUtc = Now;
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingResponse> AcceptAsync(Guid id, CancellationToken ct)
+    {
+        var actor = await ActorAsync(true, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await OwnedAsync(id, actor, true, ct);
+        var provider = await providerStore.LockAsync(booking.ProviderId, ct)
+            ?? throw new BookingProblem(409, "Provider is unavailable.");
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status != BookingStatuses.Pending) throw new BookingProblem(409, "Booking is not pending.");
+        await EnsureEligibleAsync(provider, booking.CustomerUserId, booking.ServiceId,
+            booking.CustomerLatitude, booking.CustomerLongitude, ct);
+        var now = Now;
+        Transition(booking, BookingStatuses.Accepted, actor, null, now);
+        var others = await db.Bookings.Where(x => x.ProviderId == provider.ProviderId
+            && x.BookingId != id && x.Status == BookingStatuses.Pending).ToArrayAsync(ct);
+        foreach (var other in others)
+        {
+            if (!ExpireIfDue(other, now))
+                Transition(other, BookingStatuses.Rejected, null,
+                    "Provider accepted another booking.", now);
+        }
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingResponse> RejectAsync(Guid id, string? reason, CancellationToken ct)
+    {
+        var actor = await ActorAsync(true, ct);
+        var cleanReason = ValidateReason(reason);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await OwnedAsync(id, actor, true, ct);
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status != BookingStatuses.Pending) throw new BookingProblem(409, "Booking is not pending.");
+        Transition(booking, BookingStatuses.Rejected, actor, cleanReason, Now);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingResponse> CancelAsync(Guid id, string? reason, CancellationToken ct)
+    {
+        var actor = await IdentityAsync(ct);
+        var cleanReason = ValidateReason(reason);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await db.Bookings.SingleOrDefaultAsync(x => x.BookingId == id, ct)
+            ?? throw new BookingProblem(404, "Booking not found.");
+        var provider = await providerStore.LockAsync(booking.ProviderId, ct);
+        var customer = booking.CustomerUserId == actor && await HasRoleAsync(actor, "normal_user", "shared", ct);
+        var assignedProvider = provider?.UserId == actor && await HasRoleAsync(actor, "service_provider", "nearfix", ct);
+        if (!customer && !assignedProvider) throw new BookingProblem(404, "Booking not found.");
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status != BookingStatuses.Accepted && !(customer && booking.Status == BookingStatuses.Pending))
+            throw new BookingProblem(409, "Booking cannot be cancelled.");
+        Transition(booking, BookingStatuses.Cancelled, actor, cleanReason, Now);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    public async Task<BookingStatusResponse> StatusAsync(Guid id, CancellationToken ct)
+    {
+        var booking = await ParticipantAsync(id, ct);
+        await ExpireIfDueAsync(booking, ct);
+        return new(booking.BookingId, booking.Status, booking.UpdatedAtUtc);
+    }
+
+    public async Task<BookingHistoryResponse[]> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct)
+    {
+        ValidatePage(page, pageSize);
+        var booking = await ParticipantAsync(id, ct);
+        await ExpireIfDueAsync(booking, ct);
+        var rows = await db.BookingStatusHistory.AsNoTracking().Where(x => x.BookingId == id)
+            .OrderBy(x => x.CreatedAtUtc).ThenBy(x => x.HistoryId)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
+        return rows.Select(x => new BookingHistoryResponse(x.HistoryId, x.BookingId,
+            x.PreviousStatus, x.NewStatus, x.ActorUserId, x.Reason, x.CreatedAtUtc)).ToArray();
+    }
+
+    public async Task<BookingMessageResponse> SendAsync(Guid id, string? content, CancellationToken ct)
+    {
+        var actor = await IdentityAsync(ct);
+        var text = content?.Trim();
+        if (text is not { Length: > 0 and <= 2000 }) throw new BookingProblem(400, "Message content is required (maximum 2000 characters).");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await ParticipantAsync(id, ct);
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status is not (BookingStatuses.Pending or BookingStatuses.Accepted))
+            throw new BookingProblem(409, "Messages are closed for this booking.");
+        var message = new BookingMessage { MessageId = Guid.NewGuid(), BookingId = id,
+            SenderUserId = actor, Content = text, CreatedAtUtc = Now };
+        db.BookingMessages.Add(message);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToResponse(message);
+    }
+
+    public async Task<BookingMessageResponse[]> MessagesAsync(Guid id, int page, int pageSize, CancellationToken ct)
+    {
+        ValidatePage(page, pageSize);
+        _ = await ParticipantAsync(id, ct);
+        var rows = await db.BookingMessages.AsNoTracking().Where(x => x.BookingId == id)
+            .OrderBy(x => x.CreatedAtUtc).ThenBy(x => x.MessageId)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
+        return rows.Select(ToResponse).ToArray();
+    }
+
+    public async Task<BookingMessageResponse> MarkReadAsync(Guid id, Guid messageId, CancellationToken ct)
+    {
+        var actor = await IdentityAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await ParticipantAsync(id, ct);
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        var message = await db.BookingMessages.SingleOrDefaultAsync(x => x.BookingId == id && x.MessageId == messageId, ct)
+            ?? throw new BookingProblem(404, "Message not found.");
+        var recipient = message.SenderUserId == booking.CustomerUserId
+            ? booking.Provider.UserId : booking.CustomerUserId;
+        if (actor != recipient) throw new BookingProblem(404, "Message not found.");
+        if (!message.IsRead)
+        {
+            message.IsRead = true; message.ReadAtUtc = Now;
+            await db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return ToResponse(message);
+    }
+
+    private async Task EnsureEligibleAsync(Provider provider, Guid customer, Guid serviceId,
+        double latitude, double longitude, CancellationToken ct)
+    {
+        if (!provider.IsActive || provider.VerificationStatus != ProviderVerificationStatus.Verified
+            || provider.UserId == customer || provider.ServiceRadiusKm is not int radius
+            || provider.Latitude is not double centreLat || provider.Longitude is not double centreLon
+            || !double.IsFinite(centreLat) || !double.IsFinite(centreLon)
+            || ProviderService.HaversineDistanceMeters(latitude, longitude, centreLat, centreLon) > radius * 1000d)
+            throw new BookingProblem(409, "Provider does not cover this booking.");
+        if (!await providerStore.EligibleAccountAsync(provider.UserId, ct)
+            || !await db.Users.AnyAsync(x => x.UserId == customer && x.AccountStatus == "active", ct)
+            || !await HasRoleAsync(customer, "normal_user", "shared", ct)
+            || !await db.ProviderServices.AnyAsync(x => x.ProviderId == provider.ProviderId && x.ServiceId == serviceId
+                && x.IsActive && x.Service.IsActive && x.Service.Category.IsActive, ct))
+            throw new BookingProblem(409, "Provider or service is not eligible.");
+        var state = await jobs.ReadAsync(provider.ProviderId, ct);
+        if (!state.IsKnown || state.ActiveJobId == Guid.Empty)
+            throw new BookingProblem(503, "Authoritative provider state is unavailable.");
+        if (ProviderAvailabilityState.Resolve(provider, state) != "Available")
+            throw new BookingProblem(409, "Provider is not available.");
+    }
+
+    private async Task<Guid> IdentityAsync(CancellationToken ct)
+    {
+        var principal = context.HttpContext?.User;
+        var values = principal?.Identities.Where(x => x.IsAuthenticated).SelectMany(x => x.FindAll("sub")).ToArray();
+        if (values is not { Length: 1 } || !Guid.TryParse(values[0].Value, out var id) || id == Guid.Empty
+            || !await db.Users.AnyAsync(x => x.UserId == id && x.AccountStatus == "active", ct))
+            throw new BookingProblem(403, "Booking access denied.");
+        return id;
+    }
+
+    private async Task<Guid> ActorAsync(bool provider, CancellationToken ct)
+    {
+        var id = await IdentityAsync(ct);
+        if (!await HasRoleAsync(id, provider ? "service_provider" : "normal_user",
+            provider ? "nearfix" : "shared", ct)) throw new BookingProblem(403, "Booking access denied.");
+        return id;
+    }
+
+    private Task<bool> HasRoleAsync(Guid id, string code, string scope, CancellationToken ct)
+        => db.UserRoles.AnyAsync(x => x.UserId == id && x.Role.RoleCode == code && x.Role.Scope == scope, ct);
+
+    private async Task<Guid> ProviderIdAsync(Guid userId, CancellationToken ct)
+        => await db.Providers.Where(x => x.UserId == userId).Select(x => x.ProviderId).SingleOrDefaultAsync(ct)
+            is var id && id != Guid.Empty ? id : throw new BookingProblem(403, "Provider profile required.");
+
+    private async Task<Booking> OwnedAsync(Guid id, Guid actor, bool providerView, CancellationToken ct)
+    {
+        var providerId = providerView ? await ProviderIdAsync(actor, ct) : Guid.Empty;
+        return await db.Bookings.Include(x => x.Provider).SingleOrDefaultAsync(x => x.BookingId == id &&
+            (providerView ? x.ProviderId == providerId : x.CustomerUserId == actor), ct)
+            ?? throw new BookingProblem(404, "Booking not found.");
+    }
+
+    private async Task<Booking> ParticipantAsync(Guid id, CancellationToken ct)
+    {
+        var actor = await IdentityAsync(ct);
+        var booking = await db.Bookings.Include(x => x.Provider).SingleOrDefaultAsync(x => x.BookingId == id, ct)
+            ?? throw new BookingProblem(404, "Booking not found.");
+        if (booking.CustomerUserId == actor && await HasRoleAsync(actor, "normal_user", "shared", ct)
+            || booking.Provider.UserId == actor && await HasRoleAsync(actor, "service_provider", "nearfix", ct)) return booking;
+        throw new BookingProblem(404, "Booking not found.");
+    }
+
+    private IQueryable<Booking> Scope(Guid actor, Guid providerId, bool providerView)
+        => db.Bookings.Where(x => providerView ? x.ProviderId == providerId : x.CustomerUserId == actor);
+
+    private async Task ExpireOwnedAsync(Guid actor, Guid providerId, bool providerView, CancellationToken ct)
+    {
+        var cutoff = Now.AddHours(-24);
+        var ids = await Scope(actor, providerId, providerView).AsNoTracking()
+            .Where(x => x.Status == BookingStatuses.Pending && x.CreatedAtUtc <= cutoff)
+            .Select(x => x.BookingId).ToArrayAsync(ct);
+        foreach (var id in ids)
+        {
+            var booking = await db.Bookings.SingleOrDefaultAsync(x => x.BookingId == id, ct);
+            if (booking is not null) await ExpireIfDueAsync(booking, ct);
+        }
+    }
+
+    private async Task ExpireIfDueAsync(Booking booking, CancellationToken ct)
+    {
+        if (booking.Status != BookingStatuses.Pending || booking.CreatedAtUtc > Now.AddHours(-24)) return;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
+        if (ExpireIfDue(booking, Now)) await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private bool ExpireIfDue(Booking booking, DateTime now)
+    {
+        if (booking.Status != BookingStatuses.Pending || booking.CreatedAtUtc > now.AddHours(-24)) return false;
+        Transition(booking, BookingStatuses.Expired, null, "Pending request expired after 24 hours.", now);
+        return true;
+    }
+
+    private void Transition(Booking booking, string next, Guid? actor, string? reason, DateTime now)
+    {
+        var previous = booking.Status;
+        booking.Status = next; booking.Reason = reason; booking.UpdatedAtUtc = now;
+        if (next == BookingStatuses.Accepted) booking.AcceptedAtUtc = now;
+        if (next == BookingStatuses.Rejected) booking.RejectedAtUtc = now;
+        if (next == BookingStatuses.Cancelled) booking.CancelledAtUtc = now;
+        if (next == BookingStatuses.Expired) booking.ExpiredAtUtc = now;
+        Record(booking, previous, next, actor, reason, now);
+    }
+
+    private void Record(Booking booking, string? previous, string next, Guid? actor, string? reason, DateTime now)
+        => db.BookingStatusHistory.Add(new BookingStatusHistory { HistoryId = Guid.NewGuid(), BookingId = booking.BookingId,
+            PreviousStatus = previous, NewStatus = next, ActorUserId = actor, Reason = reason, CreatedAtUtc = now });
+
+    private void ValidateWrite(BookingWriteRequest request)
+    {
+        if (request.ProviderId is null || request.ProviderId == Guid.Empty
+            || request.ServiceId is null || request.ServiceId == Guid.Empty
+            || request.WorkDescription?.Trim() is not { Length: > 0 and <= 2000 }
+            || request.CustomerLatitude is not double lat || !double.IsFinite(lat) || lat is < -90 or > 90
+            || request.CustomerLongitude is not double lon || !double.IsFinite(lon) || lon is < -180 or > 180
+            || request.PreferredAtUtc is not DateTime preferred || preferred.Kind != DateTimeKind.Utc || preferred <= Now)
+            throw new BookingProblem(400, "Invalid booking request.");
+    }
+
+    private static string ValidateReason(string? value)
+        => value?.Trim() is { Length: >= 3 and <= 1000 } reason ? reason
+            : throw new BookingProblem(400, "A meaningful reason is required.");
+
+    private static void ValidatePage(int page, int pageSize)
+    {
+        if (page < 1 || page > 1_000_000 || pageSize is < 1 or > 100)
+            throw new BookingProblem(400, "Invalid pagination.");
+    }
+
+    private static void ValidateStatusFilter(string? status)
+    {
+        if (status is not null && status is not (BookingStatuses.Pending or BookingStatuses.Accepted
+            or BookingStatuses.Rejected or BookingStatuses.Cancelled or BookingStatuses.Expired))
+            throw new BookingProblem(400, "Invalid status filter.");
+    }
+
+    private static BookingResponse ToResponse(Booking x) => new(x.BookingId, x.CustomerUserId, x.ProviderId,
+        x.ServiceId, x.WorkDescription, x.CustomerLatitude, x.CustomerLongitude, x.PreferredAtUtc,
+        x.Status, x.Reason, x.CreatedAtUtc, x.UpdatedAtUtc, x.AcceptedAtUtc, x.RejectedAtUtc,
+        x.CancelledAtUtc, x.ExpiredAtUtc);
+
+    private static BookingMessageResponse ToResponse(BookingMessage x) => new(x.MessageId, x.BookingId,
+        x.SenderUserId, x.Content, x.IsRead, x.ReadAtUtc, x.CreatedAtUtc);
+}

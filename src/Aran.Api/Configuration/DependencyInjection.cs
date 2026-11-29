@@ -5,7 +5,9 @@ using Aran.Api.Configuration;
 using Aran.Api.Infrastructure;
 using Aran.Api.Services;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Aran.Api.Configuration;
@@ -21,6 +23,10 @@ public static class DependencyInjection
         services.AddScoped<IEmailOtpRequestService, EmailOtpRequestService>();
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
         services.AddAuditLogServices();
+        services.AddNotificationServices();
+        services.AddProfileServices();
+        services.AddRoleApplicationServices();
+        services.AddRoleManagementServices();
         services.AddSingleton<PasswordHashingService>();
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRegistrationService, RegistrationService>();
@@ -38,13 +44,64 @@ public static class DependencyInjection
         return services;
     }
 
+    public static IServiceCollection AddNotificationServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<NotificationService>();
+        services.AddScoped<INotificationWriter>(provider => provider.GetRequiredService<NotificationService>());
+        services.AddScoped<INotificationInbox>(provider => provider.GetRequiredService<NotificationService>());
+        return services;
+    }
+
+    public static IServiceCollection AddProfileServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<IProfileService, ProfileService>();
+        return services;
+    }
+
     public static IServiceCollection AddProviderServices(this IServiceCollection services)
     {
         services.AddScoped<IProviderService, ProviderService>();
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<NearFixServiceAccess>();
+        services.AddScoped<IServiceCatalog, ServiceCatalog>();
+        services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
+        services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
+        services.AddScoped<IProviderJobState, BookingJobState>();
+        services.AddScoped<BookingService>();
+        services.AddScoped<ProviderAvailabilityStore>();
+        services.AddScoped<IProviderAvailabilityService, ProviderAvailabilityService>();
+        services.TryAddScoped<IProviderReminderSender, ProviderReminderSender>();
+        services.AddScoped<ProviderInactivityProcessor>();
+        services.AddOptions<ProviderInactivityOptions>().BindConfiguration("NearFix:Inactivity");
+        services.AddHostedService<ProviderInactivityWorker>();
 
         return services;
     }
 
+    public static IServiceCollection AddRoleApplicationServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<RoleApplicationService>();
+        services.AddScoped<IRoleApplicationService>(provider => provider.GetRequiredService<RoleApplicationService>());
+        services.AddScoped<IRoleApplicationReviewService>(provider => provider.GetRequiredService<RoleApplicationService>());
+        return services;
+    }
+
+    public static IServiceCollection AddRoleManagementServices(this IServiceCollection services)
+    {
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddScoped<RoleManagementService>();
+        services.AddScoped<IRoleCatalog>(provider => provider.GetRequiredService<RoleManagementService>());
+        services.AddScoped<IRoleManagementService>(provider => provider.GetRequiredService<RoleManagementService>());
+        return services;
+    }
     public static IServiceCollection AddServiceDiscoveryServices(this IServiceCollection services)
     {
         services.AddScoped<IServiceDiscoveryService, ServiceDiscoveryService>();

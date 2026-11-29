@@ -1,0 +1,238 @@
+using System.ComponentModel.DataAnnotations;
+using System.Data;
+using System.Linq.Expressions;
+using Aran.Api.DTOs;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Persistence.Entities;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace Aran.Api.Services;
+
+public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
+    IHttpContextAccessor httpContext, IAuthorizationService authorization)
+    : IRoleApplicationService, IRoleApplicationReviewService
+{
+    private static readonly Expression<Func<RoleApplication, AdminRoleApplicationResponse>> Projection = x =>
+        new(x.ApplicationId, x.UserId, x.ReviewedBy, x.Role.RoleCode, x.Role.Scope, x.Reason,
+            x.Status.ToString(), x.ReviewNotes, x.ReviewedAt, x.CreatedAt, x.UpdatedAt);
+
+    public async Task<RoleApplicationResponse> CreateAsync(CreateRoleApplicationRequest request, CancellationToken cancellationToken = default)
+    {
+        var owner = Identity();
+        Validate(request);
+        var scope = request.RoleCode switch
+        {
+            "service_provider" => "nearfix",
+            "volunteer" => "rescuelink",
+            _ => throw new ValidationException("This role is not eligible for applications.")
+        };
+        return await InTransactionAsync(async () =>
+        {
+            await RequireActiveAsync(owner, cancellationToken);
+            var role = await db.Roles.AsNoTracking().SingleOrDefaultAsync(
+                x => x.RoleCode == request.RoleCode && x.Scope == scope, cancellationToken)
+                ?? throw new RoleApplicationConflictException("The requested role is unavailable.");
+            await RequireUnassignedAsync(owner, role.RoleId, cancellationToken);
+            var id = Guid.NewGuid();
+            var now = clock.GetUtcNow().UtcDateTime;
+            var inserted = await ExecuteAsync($"""
+                INSERT INTO {Table("role_applications")}
+                    (application_id, user_id, role_id, reason, status, created_at, updated_at)
+                VALUES (@id, @user, @role, @reason, 'Pending', @now, @now)
+                ON CONFLICT (user_id, role_id) WHERE status = 'Pending' DO NOTHING
+                """, cancellationToken, ("id", id), ("user", owner), ("role", role.RoleId), ("reason", request.Reason), ("now", now));
+            if (inserted != 1) throw new RoleApplicationConflictException("A pending application already exists for this role.");
+            return (await DetailAsync(id, cancellationToken)).ForApplicant();
+        }, cancellationToken);
+    }
+
+    public async Task<RoleApplicationPage<RoleApplicationResponse>> GetMineAsync(RoleApplicationQuery query, CancellationToken cancellationToken = default)
+    {
+        var owner = Identity();
+        await RequireActiveAsync(owner, cancellationToken);
+        var page = await PageAsync(db.RoleApplications.Where(x => x.UserId == owner), query, cancellationToken);
+        return new(page.Items.Select(x => x.ForApplicant()).ToArray(), page.Page, page.PageSize, page.TotalCount);
+    }
+
+    public async Task<RoleApplicationResponse?> GetMineAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var owner = Identity();
+        ValidateId(id);
+        await RequireActiveAsync(owner, cancellationToken);
+        return (await db.RoleApplications.AsNoTracking().Where(x => x.ApplicationId == id && x.UserId == owner)
+            .Select(Projection).SingleOrDefaultAsync(cancellationToken))?.ForApplicant();
+    }
+
+    public async Task<RoleApplicationResponse> WithdrawAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var owner = Identity();
+        ValidateId(id);
+        return await InTransactionAsync(async () =>
+        {
+            await RequireActiveAsync(owner, cancellationToken);
+            var owned = db.RoleApplications.Where(x => x.ApplicationId == id && x.UserId == owner);
+            if (!await owned.AnyAsync(cancellationToken)) throw new RoleApplicationNotFoundException();
+            var now = clock.GetUtcNow().UtcDateTime;
+            var count = await owned.Where(x => x.Status == RoleApplicationStatus.Pending).ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Status, RoleApplicationStatus.Withdrawn).SetProperty(x => x.UpdatedAt, now), cancellationToken);
+            RequireTransition(count);
+            return (await DetailAsync(id, cancellationToken)).ForApplicant();
+        }, cancellationToken);
+    }
+
+    public async Task<RoleApplicationPage<AdminRoleApplicationResponse>> GetAsync(RoleApplicationQuery query, CancellationToken cancellationToken = default)
+    {
+        await RequireAdminAsync(cancellationToken);
+        return await PageAsync(db.RoleApplications, query, cancellationToken);
+    }
+
+    public Task<AdminRoleApplicationResponse> ApproveAsync(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken = default)
+        => ReviewAsync(id, request, approve: true, cancellationToken);
+
+    public Task<AdminRoleApplicationResponse> RejectAsync(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken = default)
+        => ReviewAsync(id, request, approve: false, cancellationToken);
+
+    private async Task<AdminRoleApplicationResponse> ReviewAsync(Guid id, ReviewRoleApplicationRequest request, bool approve, CancellationToken cancellationToken)
+    {
+        ValidateId(id);
+        Validate(request);
+        if (!approve && string.IsNullOrWhiteSpace(request.ReviewNotes))
+            throw new ValidationException("Applicant-visible review notes are required for rejection.");
+        return await InTransactionAsync(async () =>
+        {
+            // JWT policy alone is insufficient for mutations: recheck the persisted account
+            // and admin/shared assignment in the same serializable transaction as the review.
+            var admin = await RequireAdminAsync(cancellationToken);
+            var application = await DetailAsync(id, cancellationToken);
+            if (application.UserId == admin) throw new UnauthorizedAccessException("Administrators cannot review their own applications.");
+            if (application.Status != "Pending") throw new RoleApplicationConflictException("Only pending applications can be reviewed.");
+            if (approve)
+            {
+                if (!Eligible(application.RoleCode, application.Scope))
+                    throw new RoleApplicationConflictException("The requested role is no longer eligible.");
+                if (!await db.Users.AnyAsync(x => x.UserId == application.UserId && x.AccountStatus == "active", cancellationToken))
+                    throw new RoleApplicationConflictException("The applicant is no longer eligible for approval.");
+            }
+            var roleId = await db.RoleApplications.Where(x => x.ApplicationId == id).Select(x => x.RoleId).SingleAsync(cancellationToken);
+            if (approve) await RequireUnassignedAsync(application.UserId, roleId, cancellationToken);
+            var now = clock.GetUtcNow().UtcDateTime;
+            var notes = string.IsNullOrWhiteSpace(request.ReviewNotes) ? null : request.ReviewNotes;
+            var status = approve ? RoleApplicationStatus.Approved : RoleApplicationStatus.Rejected;
+            var count = await db.RoleApplications.Where(x => x.ApplicationId == id && x.Status == RoleApplicationStatus.Pending)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, status)
+                    .SetProperty(x => x.ReviewedBy, (Guid?)admin).SetProperty(x => x.ReviewNotes, notes)
+                    .SetProperty(x => x.ReviewedAt, (DateTime?)now).SetProperty(x => x.UpdatedAt, now), cancellationToken);
+            RequireTransition(count);
+            if (approve)
+            {
+                var inserted = await ExecuteAsync($"""
+                    INSERT INTO {Table("user_roles")} (user_id, role_id, assigned_at)
+                    VALUES (@user, @role, @now) ON CONFLICT (user_id, role_id) DO NOTHING
+                    """, cancellationToken, ("user", application.UserId), ("role", roleId), ("now", new DateTimeOffset(now)));
+                if (inserted != 1) throw new RoleApplicationConflictException("The requested role is already assigned.");
+            }
+            return await DetailAsync(id, cancellationToken);
+        }, cancellationToken);
+    }
+
+    private async Task<T> InTransactionAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+    {
+        // This service owns its transaction boundary. No SaveChanges call can flush another
+        // module's staged work. Disposing an uncommitted transaction rolls back every step.
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("Role application mutations require their own transaction boundary.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        var result = await action();
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<int> ExecuteAsync(string sql, CancellationToken cancellationToken, params (string Name, object Value)[] parameters)
+    {
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private string Table(string name) => db.GetService<ISqlGenerationHelper>().DelimitIdentifier(name, "public");
+
+    private Task<AdminRoleApplicationResponse> DetailAsync(Guid id, CancellationToken cancellationToken)
+        => DetailCoreAsync(db.RoleApplications.Where(x => x.ApplicationId == id), cancellationToken);
+
+    private static async Task<AdminRoleApplicationResponse> DetailCoreAsync(IQueryable<RoleApplication> query, CancellationToken cancellationToken)
+        => await query.AsNoTracking().Select(Projection).SingleOrDefaultAsync(cancellationToken) ?? throw new RoleApplicationNotFoundException();
+
+    private static async Task<RoleApplicationPage<AdminRoleApplicationResponse>> PageAsync(IQueryable<RoleApplication> source,
+        RoleApplicationQuery query, CancellationToken cancellationToken)
+    {
+        Validate(query);
+        if (query.Status is not null)
+        {
+            var status = Enum.Parse<RoleApplicationStatus>(query.Status);
+            source = source.Where(x => x.Status == status);
+        }
+        var count = await source.LongCountAsync(cancellationToken);
+        var items = await source.AsNoTracking().OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.ApplicationId)
+            .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).Select(Projection).ToArrayAsync(cancellationToken);
+        return new(items, query.Page, query.PageSize, count);
+    }
+
+    private Guid Identity()
+    {
+        var subjects = httpContext.HttpContext?.User.Identities.Where(x => x.IsAuthenticated)
+            .SelectMany(x => x.FindAll("sub")).ToArray();
+        if (subjects is not { Length: 1 } || !Guid.TryParse(subjects[0].Value, out var id) || id == Guid.Empty)
+            throw new UnauthorizedAccessException("A valid authenticated subject is required.");
+        return id;
+    }
+
+    private async Task<Guid> RequireAdminAsync(CancellationToken cancellationToken)
+    {
+        var id = Identity();
+        if (!(await authorization.AuthorizeAsync(httpContext.HttpContext!.User, null, "SharedAdmin")).Succeeded)
+            throw new UnauthorizedAccessException("Administrator authorization is required.");
+        await RequireActiveAsync(id, cancellationToken);
+        if (!await db.UserRoles.AnyAsync(x => x.UserId == id && x.Role.RoleCode == "admin" && x.Role.Scope == "shared", cancellationToken))
+            throw new UnauthorizedAccessException("Current administrator eligibility is required.");
+        return id;
+    }
+
+    private async Task RequireActiveAsync(Guid id, CancellationToken cancellationToken)
+    {
+        if (!await db.Users.AnyAsync(x => x.UserId == id && x.AccountStatus == "active", cancellationToken))
+            throw new UnauthorizedAccessException("An existing active account is required.");
+    }
+
+    private async Task RequireUnassignedAsync(Guid user, Guid role, CancellationToken cancellationToken)
+    {
+        if (await db.UserRoles.AnyAsync(x => x.UserId == user && x.RoleId == role, cancellationToken))
+            throw new RoleApplicationConflictException("The requested role is already assigned.");
+    }
+
+    private static bool Eligible(string role, string scope)
+        => (role == "service_provider" && scope == "nearfix") || (role == "volunteer" && scope == "rescuelink");
+    private static void RequireTransition(int count)
+    {
+        if (count != 1) throw new RoleApplicationConflictException("The application is no longer pending.");
+    }
+    private static void ValidateId(Guid id)
+    {
+        if (id == Guid.Empty) throw new ValidationException("Application ID must be a non-empty UUID.");
+    }
+    private static void Validate(object request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        Validator.ValidateObject(request, new ValidationContext(request), validateAllProperties: true);
+    }
+}

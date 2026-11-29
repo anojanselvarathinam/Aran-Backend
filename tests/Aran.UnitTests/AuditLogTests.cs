@@ -44,11 +44,11 @@ public sealed class AuditLogTests : IDisposable
     {
         _connection.Open();
         SqliteTestCompatibility.Register(_connection);
-        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options;
         using (var db = new AranDbContext(_options)) db.Database.EnsureCreated();
         _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
         {
-            services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection));
+            services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
             services.AddSingleton<TimeProvider>(_clock);
             services.AddAuditLogServices();
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
@@ -512,7 +512,7 @@ public sealed class AuditLogTests : IDisposable
     };
 
     [Fact]
-    public void PostgreSqlMappingPreservesHistoryAndJsonbWithoutChangingMigrations()
+    public void PostgreSqlMappingPreservesHistoryAndJsonbWithCommonBackendMigration()
     {
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>().UseNpgsql().Options);
         var model = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(AuditLog))!;
@@ -526,7 +526,14 @@ public sealed class AuditLogTests : IDisposable
         Assert.Equal(4, model.GetIndexes().Count());
         Assert.Equal(3, model.GetCheckConstraints().Count());
         Assert.All(model.GetProperties(), property => Assert.Equal(PropertySaveBehavior.Throw, property.GetAfterSaveBehavior()));
-        Assert.Equal(2, db.Database.GetMigrations().Count());
+        // Common Backend follows the unchanged Authentication migration chain.
+        Assert.Equal(new[]
+        {
+            "20261121214713_InitialNearFixServiceCategories", "20261123041237_AddNearFixProviders",
+            "20261126091113_AddAuthenticationBaseline", "20261126093325_AddUserRolesRoleIdIndex",
+            "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
+            "20261127233441_AddCommonBackendWithSecurity"
+        }, db.Database.GetMigrations().Take(7));
     }
 
     private async Task<Guid> Record(AuditLogWriteRequest request)
