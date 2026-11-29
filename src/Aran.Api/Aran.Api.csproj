@@ -23,4 +23,9 @@
     <Folder Include="Controllers\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Infrastructure\Persistence\Migrations\AuthenticationReconciliation.sql"
+                      LogicalName="Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql" />
+  </ItemGroup>
+
 </Project>
