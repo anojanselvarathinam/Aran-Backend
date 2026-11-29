@@ -14,20 +14,114 @@ internal static class CommonBackendSecuritySql
             END IF;
 
             IF to_regclass('public."__EFMigrationsHistory"') IS NULL THEN
-                RAISE EXCEPTION 'Reconcile the existing EF migration baseline before deploying Common Backend.';
+                RAISE EXCEPTION 'Common Backend requires the existing EF migration history table.';
             END IF;
 
             IF EXISTS (
                 SELECT required.id
                 FROM (VALUES
                     ('20261121214713_InitialNearFixServiceCategories'),
-                    ('20261123041237_AddNearFixProviders'),
-                    ('20261126091113_AddAuthenticationBaseline'),
-                    ('20261126093325_AddUserRolesRoleIdIndex'),
-                    ('20261126095357_AddEmailOtpChallenges'),
-                    ('20261126163906_SecureEmailOtpChallenges')) AS required(id)
+                    ('20261123041237_AddNearFixProviders')) AS required(id)
                 EXCEPT SELECT "MigrationId" FROM public."__EFMigrationsHistory") THEN
-                RAISE EXCEPTION 'Common Backend requires all six preceding migrations; reconcile Authentication first, without blindly marking migrations applied.';
+                RAISE EXCEPTION 'Common Backend requires the two recorded NearFix predecessors.';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM (VALUES ('public.users'), ('public.roles'), ('public.user_roles')) AS required(table_name)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_class c
+                    WHERE c.oid = to_regclass(required.table_name)
+                      AND c.relkind = 'r'
+                      AND pg_get_userbyid(c.relowner) = 'postgres'
+                      AND c.relrowsecurity AND NOT c.relforcerowsecurity)) THEN
+                RAISE EXCEPTION 'Common Backend requires postgres-owned, RLS-protected Authentication tables.';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('public.users', 'user_id', 'uuid'),
+                    ('public.users', 'normalized_login_identifier', 'text'),
+                    ('public.users', 'account_status', 'text'),
+                    ('public.roles', 'role_id', 'uuid'),
+                    ('public.roles', 'role_code', 'text'),
+                    ('public.roles', 'scope', 'text'),
+                    ('public.user_roles', 'user_id', 'uuid'),
+                    ('public.user_roles', 'role_id', 'uuid'),
+                    ('public.user_roles', 'assigned_at', 'timestamp with time zone'))
+                    AS required(table_name, column_name, type_name)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid = to_regclass(required.table_name)
+                      AND a.attname = required.column_name
+                      AND a.atttypid = required.type_name::regtype
+                      AND a.attnotnull AND NOT a.attisdropped)) THEN
+                RAISE EXCEPTION 'Common Backend Authentication columns, types, or nullability do not match.';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('public.users', 'user_id'),
+                    ('public.roles', 'role_id')) AS required(table_name, column_name)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_constraint k JOIN pg_attribute a
+                      ON a.attrelid = k.conrelid AND a.attname = required.column_name
+                    WHERE k.conrelid = to_regclass(required.table_name)
+                      AND k.contype = 'p' AND k.convalidated
+                      AND k.conkey = ARRAY[a.attnum]::smallint[]))
+                OR NOT EXISTS (
+                    SELECT 1 FROM pg_constraint k
+                    WHERE k.conrelid = 'public.user_roles'::regclass
+                      AND k.contype = 'p' AND k.convalidated
+                      AND k.conkey = ARRAY[
+                          (SELECT attnum FROM pg_attribute WHERE attrelid = k.conrelid AND attname = 'user_id'),
+                          (SELECT attnum FROM pg_attribute WHERE attrelid = k.conrelid AND attname = 'role_id')
+                      ]::smallint[]) THEN
+                RAISE EXCEPTION 'Common Backend requires the Authentication primary keys.';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('public.users', 'normalized_login_identifier'),
+                    ('public.roles', 'role_code')) AS required(table_name, column_name)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_index i JOIN pg_attribute a
+                      ON a.attrelid = i.indrelid AND a.attname = required.column_name
+                    WHERE i.indrelid = to_regclass(required.table_name)
+                      AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+                      AND i.indnkeyatts = 1 AND i.indnatts = 1
+                      AND i.indkey[0] = a.attnum
+                      AND i.indexprs IS NULL AND i.indpred IS NULL)) THEN
+                RAISE EXCEPTION 'Common Backend requires the Authentication uniqueness guarantees.';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('user_id', 'public.users', 'user_id', 'c'),
+                    ('role_id', 'public.roles', 'role_id', 'r'))
+                    AS required(column_name, principal_table, principal_column, delete_action)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_constraint k
+                    JOIN pg_attribute source_column ON source_column.attrelid = k.conrelid
+                        AND source_column.attname = required.column_name
+                    JOIN pg_attribute principal_column ON principal_column.attrelid = k.confrelid
+                        AND principal_column.attname = required.principal_column
+                    WHERE k.conrelid = 'public.user_roles'::regclass
+                      AND k.contype = 'f' AND k.convalidated
+                      AND k.confrelid = to_regclass(required.principal_table)
+                      AND k.conkey = ARRAY[source_column.attnum]::smallint[]
+                      AND k.confkey = ARRAY[principal_column.attnum]::smallint[]
+                      AND k.confdeltype::text = required.delete_action)) THEN
+                RAISE EXCEPTION 'Common Backend requires the Authentication role-assignment foreign keys.';
+            END IF;
+
+            IF NOT (has_schema_privilege(current_user, 'public', 'USAGE')
+                AND has_table_privilege(current_user, 'public.users', 'SELECT')
+                AND has_table_privilege(current_user, 'public.users', 'REFERENCES')
+                AND has_table_privilege(current_user, 'public.roles', 'SELECT')
+                AND has_table_privilege(current_user, 'public.roles', 'REFERENCES')
+                AND has_table_privilege(current_user, 'public.user_roles', 'SELECT')
+                AND has_table_privilege(current_user, 'public.user_roles', 'INSERT')) THEN
+                RAISE EXCEPTION 'Common Backend requires backend access to Authentication users, roles, and assignments.';
             END IF;
         END;
         $common_backend_preconditions$;

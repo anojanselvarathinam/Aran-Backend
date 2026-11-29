@@ -117,9 +117,22 @@ public sealed class CommonBackendMigrationTests
         var operations = Migration().UpOperations;
         var preconditions = Assert.IsType<SqlOperation>(operations[0]).Sql;
         Assert.Contains("current_user <> 'postgres'", preconditions);
-        Assert.Contains("Reconcile the existing EF migration baseline", preconditions);
-        Assert.Contains(Previous, preconditions);
-        Assert.Contains("20261126091113_AddAuthenticationBaseline", preconditions);
+        Assert.Contains("public.\"__EFMigrationsHistory\"", preconditions);
+        Assert.Contains("20261121214713_InitialNearFixServiceCategories", preconditions);
+        Assert.Contains("20261123041237_AddNearFixProviders", preconditions);
+        Assert.DoesNotContain("20261126091113_AddAuthenticationBaseline", preconditions);
+        Assert.DoesNotContain("20261126093325_AddUserRolesRoleIdIndex", preconditions);
+        Assert.DoesNotContain("20261126095357_AddEmailOtpChallenges", preconditions);
+        Assert.DoesNotContain("20261126163906_SecureEmailOtpChallenges", preconditions);
+        Assert.Contains("'public.users'", preconditions);
+        Assert.Contains("'public.roles'", preconditions);
+        Assert.Contains("'public.user_roles'", preconditions);
+        Assert.Contains("pg_attribute", preconditions); // Required columns, types and nullability.
+        Assert.Contains("k.contype = 'p'", preconditions);
+        Assert.Contains("i.indisunique AND i.indisvalid", preconditions);
+        Assert.Contains("k.contype = 'f' AND k.convalidated", preconditions);
+        Assert.Contains("has_table_privilege(current_user, 'public.user_roles', 'INSERT')", preconditions);
+        Assert.Contains("c.relrowsecurity AND NOT c.relforcerowsecurity", preconditions);
         Assert.Equal(5, operations.OfType<SqlOperation>().Count());
         Assert.All(operations.OfType<SqlOperation>(), sql => Assert.False(sql.SuppressTransaction));
         Assert.Contains("Fail closed", Assert.IsType<SqlOperation>(operations[^1]).Sql);
