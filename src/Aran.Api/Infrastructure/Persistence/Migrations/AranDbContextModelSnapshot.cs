@@ -500,6 +500,211 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("user_roles", "public");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Booking", b =>
+                {
+                    b.Property<Guid>("BookingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<DateTime?>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at_utc");
+
+                    b.Property<DateTime?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<double>("CustomerLatitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("customer_latitude");
+
+                    b.Property<double>("CustomerLongitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("customer_longitude");
+
+                    b.Property<Guid>("CustomerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_user_id");
+
+                    b.Property<DateTime?>("ExpiredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expired_at_utc");
+
+                    b.Property<DateTime>("PreferredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("preferred_at_utc");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<DateTime?>("RejectedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("rejected_at_utc");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.Property<string>("WorkDescription")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("work_description");
+
+                    b.HasKey("BookingId")
+                        .HasName("pk_bookings");
+
+                    b.HasIndex("ProviderId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_bookings_one_active_provider")
+                        .HasFilter("status = 'Accepted'");
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("ProviderId", "Status")
+                        .HasDatabaseName("ix_bookings_provider_status");
+
+                    b.HasIndex("CustomerUserId", "CreatedAtUtc", "BookingId")
+                        .HasDatabaseName("ix_bookings_customer_history");
+
+                    b.HasIndex("ProviderId", "CreatedAtUtc", "BookingId")
+                        .HasDatabaseName("ix_bookings_provider_history");
+
+                    b.ToTable("bookings", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_bookings_description", "length(trim(work_description)) BETWEEN 1 AND 2000");
+
+                            t.HasCheckConstraint("ck_bookings_latitude", "customer_latitude BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_bookings_longitude", "customer_longitude BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired')");
+
+                            t.HasCheckConstraint("ck_bookings_timestamps", "updated_at_utc >= created_at_utc AND preferred_at_utc > created_at_utc");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingMessage", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("content");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<bool>("IsRead")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_read");
+
+                    b.Property<DateTime?>("ReadAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at_utc");
+
+                    b.Property<Guid>("SenderUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("sender_user_id");
+
+                    b.HasKey("MessageId")
+                        .HasName("pk_booking_messages");
+
+                    b.HasIndex("SenderUserId");
+
+                    b.HasIndex("BookingId", "CreatedAtUtc", "MessageId")
+                        .HasDatabaseName("ix_booking_messages_history");
+
+                    b.ToTable("booking_messages", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_booking_messages_content", "length(trim(content)) BETWEEN 1 AND 2000");
+
+                            t.HasCheckConstraint("ck_booking_messages_read", "is_read = (read_at_utc IS NOT NULL) AND (read_at_utc IS NULL OR read_at_utc >= created_at_utc)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingStatusHistory", b =>
+                {
+                    b.Property<Guid>("HistoryId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("history_id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("new_status");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("previous_status");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.HasKey("HistoryId")
+                        .HasName("pk_booking_status_history");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("BookingId", "CreatedAtUtc", "HistoryId")
+                        .HasDatabaseName("ix_booking_status_history_booking");
+
+                    b.ToTable("booking_status_history", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_booking_status_history_status", "new_status IN ('Pending','Accepted','Rejected','Cancelled','Expired') AND (previous_status IS NULL OR previous_status IN ('Pending','Accepted','Rejected','Cancelled','Expired'))");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
                 {
                     b.Property<Guid>("ProviderId")
@@ -1004,6 +1209,70 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Role");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Booking", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", "Provider")
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", "Service")
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("Provider");
+
+                    b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingMessage", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "Sender")
+                        .WithMany()
+                        .HasForeignKey("SenderUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
+
+                    b.Navigation("Sender");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingStatusHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "Actor")
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Actor");
+
+                    b.Navigation("Booking");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderCategory", b =>
