@@ -5,6 +5,7 @@ using Aran.Api.Configuration;
 using Aran.Api.Infrastructure;
 using Aran.Api.Services;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -70,7 +71,8 @@ public static class DependencyInjection
         services.AddScoped<IServiceCatalog, ServiceCatalog>();
         services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
         services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
-        services.TryAddScoped<IProviderJobState, UnavailableProviderJobState>();
+        services.AddScoped<IProviderJobState, BookingJobState>();
+        services.AddScoped<BookingService>();
         services.AddScoped<ProviderAvailabilityStore>();
         services.AddScoped<IProviderAvailabilityService, ProviderAvailabilityService>();
         services.TryAddScoped<IProviderReminderSender, ProviderReminderSender>();

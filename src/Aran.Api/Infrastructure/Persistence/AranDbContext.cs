@@ -2,6 +2,7 @@
 using Aran.Api.Infrastructure.Persistence.Configurations;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +22,9 @@ public class AranDbContext : DbContext
     public DbSet<ProviderInactivityReminder> ProviderInactivityReminders => Set<ProviderInactivityReminder>();
     public DbSet<ProviderReminderAttempt> ProviderReminderAttempts => Set<ProviderReminderAttempt>();
     public DbSet<ProviderReactivationRequest> ProviderReactivationRequests => Set<ProviderReactivationRequest>();
+    public DbSet<Booking> Bookings => Set<Booking>();
+    public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
+    public DbSet<BookingStatusHistory> BookingStatusHistory => Set<BookingStatusHistory>();
 
     // Authentication Entities
     public DbSet<User> Users => Set<User>();
@@ -87,6 +91,9 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderServiceRegistrationConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderInactivityReminderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReminderAttemptConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReactivationRequestConfiguration());

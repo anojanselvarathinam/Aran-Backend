@@ -1,0 +1,228 @@
+using System.Security.Claims;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Persistence.Entities;
+using Aran.Api.Modules.NearFix.Bookings.DTOs;
+using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.ServiceCategories;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace Aran.UnitTests;
+
+// SQLite checks application behavior; PostgreSQL locking, RLS and partial-index
+// enforcement require a separate real-PostgreSQL integration environment.
+public sealed class NearFixBookingTests : IDisposable
+{
+    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly AranDbContext _db;
+    private readonly HttpContextAccessor _http = new();
+    private readonly BookingService _bookings;
+    private readonly Guid _customer = Guid.NewGuid(), _otherCustomer = Guid.NewGuid(), _providerUser = Guid.NewGuid();
+    private readonly Guid _provider = Guid.NewGuid(), _service = Guid.NewGuid(), _secondService = Guid.NewGuid();
+
+    public NearFixBookingTests()
+    {
+        _connection.Open(); SqliteTestCompatibility.Register(_connection);
+        _db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection)
+            .AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options);
+        _db.Database.EnsureCreated();
+        var customerRole = Guid.NewGuid(); var providerRole = Guid.NewGuid(); var category = Guid.NewGuid();
+        _db.Roles.AddRange(new Role { RoleId = customerRole, RoleCode = "normal_user", Scope = "shared" },
+            new Role { RoleId = providerRole, RoleCode = "service_provider", Scope = "nearfix" });
+        foreach (var id in new[] { _customer, _otherCustomer, _providerUser })
+            _db.Users.Add(new User { UserId = id, LoginIdentifier = $"{id}@example.test",
+                NormalizedLoginIdentifier = $"{id}@example.test", AccountStatus = "active" });
+        _db.UserRoles.AddRange(new UserRole { UserId = _customer, RoleId = customerRole },
+            new UserRole { UserId = _otherCustomer, RoleId = customerRole },
+            new UserRole { UserId = _providerUser, RoleId = providerRole });
+        _db.Providers.Add(new Provider { ProviderId = _provider, UserId = _providerUser,
+            DisplayName = "Provider", Latitude = 0, Longitude = 0, ServiceRadiusKm = 30,
+            VerificationStatus = ProviderVerificationStatus.Verified, IsAvailable = true });
+        _db.ServiceCategories.Add(new ServiceCategory { CategoryId = category, Name = "Cleaning", IsActive = true });
+        _db.Services.AddRange(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category,
+            Name = "Home cleaning", IsActive = true }, new ServiceCatalogEntry { ServiceId = _secondService,
+            CategoryId = category, Name = "Office cleaning", IsActive = true });
+        _db.ProviderServices.AddRange(new ProviderServiceRegistration { ProviderId = _provider,
+            ServiceId = _service, IsActive = true }, new ProviderServiceRegistration { ProviderId = _provider,
+            ServiceId = _secondService, IsActive = true });
+        _db.SaveChanges();
+        _bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, TimeProvider.System);
+    }
+
+    private void Actor(Guid id) => _http.HttpContext = new DefaultHttpContext
+    {
+        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", id.ToString())], "test"))
+    };
+
+    private BookingWriteRequest Request(Guid? service = null, double latitude = 0) => new()
+    {
+        ProviderId = _provider, ServiceId = service ?? _service, WorkDescription = "Repair sink",
+        CustomerLatitude = latitude, CustomerLongitude = 0,
+        PreferredAtUtc = DateTime.UtcNow.AddDays(2)
+    };
+
+    [Fact]
+    public async Task CreationChecksServiceCoverageAvailabilityAndPersistedRole()
+    {
+        Actor(_customer);
+        var created = await _bookings.CreateAsync(Request(), default);
+        Assert.Equal(BookingStatuses.Pending, created.Status);
+        Assert.Single(await _db.BookingStatusHistory.Where(x => x.BookingId == created.BookingId).ToListAsync());
+        Assert.Equal(BookingStatuses.Pending, (await _bookings.CreateAsync(Request(_secondService), default)).Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(latitude: 1), default))).Status);
+        _db.ProviderServices.Single(x => x.ServiceId == _service).IsActive = false;
+        await _db.SaveChangesAsync();
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+        Actor(_providerUser);
+        Assert.Equal(403, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+    }
+
+    [Fact]
+    public async Task AcceptanceRejectsOtherPendingAndBusyBlocksAllServices()
+    {
+        Actor(_customer);
+        var first = await _bookings.CreateAsync(Request(), default);
+        var second = await _bookings.CreateAsync(Request(_secondService), default);
+        Actor(_providerUser);
+        var accepted = await _bookings.AcceptAsync(first.BookingId, default);
+        Assert.Equal(BookingStatuses.Accepted, accepted.Status);
+        Assert.Equal(BookingStatuses.Rejected, (await _db.Bookings.SingleAsync(x => x.BookingId == second.BookingId)).Status);
+        Assert.Equal(first.BookingId, (await new BookingJobState(_db).ReadAsync(_provider)).ActiveJobId);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.AcceptAsync(second.BookingId, default))).Status);
+        Actor(_customer);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(_secondService), default))).Status);
+    }
+
+    [Fact]
+    public async Task CancellationReleasesJobAndPreservesHistory()
+    {
+        Actor(_customer);
+        var created = await _bookings.CreateAsync(Request(), default);
+        Actor(_providerUser);
+        await _bookings.AcceptAsync(created.BookingId, default);
+        var cancelled = await _bookings.CancelAsync(created.BookingId, "Cannot attend", default);
+        Assert.Equal(BookingStatuses.Cancelled, cancelled.Status);
+        Assert.Null((await new BookingJobState(_db).ReadAsync(_provider)).ActiveJobId);
+        Assert.Equal(3, await _db.BookingStatusHistory.CountAsync(x => x.BookingId == created.BookingId));
+    }
+
+    [Fact]
+    public async Task OwnershipAndMessageReadAreEnforced()
+    {
+        Actor(_customer);
+        var booking = await _bookings.CreateAsync(Request(), default);
+        var message = await _bookings.SendAsync(booking.BookingId, "Please bring tools", default);
+        Assert.Equal(404, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            _bookings.MarkReadAsync(booking.BookingId, message.MessageId, default))).Status);
+        Actor(_otherCustomer);
+        Assert.Equal(404, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            _bookings.ReadAsync(booking.BookingId, false, default))).Status);
+        Actor(_providerUser);
+        var read = await _bookings.MarkReadAsync(booking.BookingId, message.MessageId, default);
+        Assert.True(read.IsRead);
+        Assert.Equal(read.ReadAtUtc, (await _bookings.MarkReadAsync(booking.BookingId, message.MessageId, default)).ReadAtUtc);
+    }
+
+    [Fact]
+    public async Task ExpiredRequestCannotBeAcceptedAndAppearsInDashboard()
+    {
+        Actor(_customer);
+        var booking = await _bookings.CreateAsync(Request(), default);
+        var row = await _db.Bookings.SingleAsync(x => x.BookingId == booking.BookingId);
+        row.CreatedAtUtc = DateTime.UtcNow.AddHours(-25);
+        row.UpdatedAtUtc = row.CreatedAtUtc;
+        await _db.SaveChangesAsync();
+        Actor(_providerUser);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.AcceptAsync(booking.BookingId, default))).Status);
+        Assert.Equal(1, (await _bookings.DashboardAsync(true, default)).Expired);
+        Assert.Contains(await _bookings.HistoryAsync(booking.BookingId, 1, 20, default), x => x.NewStatus == BookingStatuses.Expired);
+    }
+
+    [Fact]
+    public async Task CoverageBoundaryAndProviderStateFailClosed()
+    {
+        Actor(_customer);
+        var boundary = 30_000d / 6_371_000d * 180d / Math.PI;
+        Assert.Equal(BookingStatuses.Pending, (await _bookings.CreateAsync(Request(latitude: boundary), default)).Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            _bookings.CreateAsync(Request(latitude: boundary + 0.0001), default))).Status);
+        var provider = await _db.Providers.SingleAsync(x => x.ProviderId == _provider);
+        provider.ServiceRadiusKm = null; await _db.SaveChangesAsync();
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+        provider.ServiceRadiusKm = 30; provider.IsAvailable = false; await _db.SaveChangesAsync();
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+        provider.IsAvailable = true; provider.VerificationStatus = ProviderVerificationStatus.Pending; await _db.SaveChangesAsync();
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+        provider.VerificationStatus = ProviderVerificationStatus.Verified;
+        _db.Users.Single(x => x.UserId == _providerUser).AccountStatus = "suspended";
+        await _db.SaveChangesAsync();
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+    }
+
+    [Fact]
+    public async Task PendingEditAndCancellationPreserveOwnership()
+    {
+        Actor(_customer);
+        var booking = await _bookings.CreateAsync(Request(), default);
+        var edited = await _bookings.EditAsync(booking.BookingId, new BookingWriteRequest
+        {
+            ProviderId = _provider, ServiceId = _secondService, WorkDescription = "Fix taps",
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(3)
+        }, default);
+        Assert.Equal(_secondService, edited.ServiceId);
+        Assert.Single((await _bookings.ListAsync(false, 1, 1, BookingStatuses.Pending, default)).Items);
+        Actor(_otherCustomer);
+        Assert.Equal(404, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.EditAsync(booking.BookingId, Request(), default))).Status);
+        Actor(_customer);
+        var cancelled = await _bookings.CancelAsync(booking.BookingId, "No longer needed", default);
+        Assert.Equal(BookingStatuses.Cancelled, cancelled.Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.EditAsync(booking.BookingId, Request(), default))).Status);
+        Assert.Equal(1, (await _bookings.DashboardAsync(false, default)).Cancelled);
+    }
+
+    [Fact]
+    public async Task UnknownJobStateRejectsCreation()
+    {
+        Actor(_customer);
+        var unavailable = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new SyntheticProviderJobState { Default = ProviderJobState.Unavailable }, _http, TimeProvider.System);
+        Assert.Equal(503, (await Assert.ThrowsAsync<BookingProblem>(() => unavailable.CreateAsync(Request(), default))).Status);
+    }
+
+    [Fact]
+    public async Task FailedAcceptanceLeavesPendingBookingAndHistoryUntouched()
+    {
+        Actor(_customer);
+        var booking = await _bookings.CreateAsync(Request(), default);
+        _db.ProviderServices.Single(x => x.ServiceId == _service).IsActive = false;
+        await _db.SaveChangesAsync();
+        Actor(_providerUser);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.AcceptAsync(booking.BookingId, default))).Status);
+        Assert.Equal(BookingStatuses.Pending, (await _db.Bookings.AsNoTracking().SingleAsync(x => x.BookingId == booking.BookingId)).Status);
+        Assert.Single(await _db.BookingStatusHistory.Where(x => x.BookingId == booking.BookingId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task PartialUniqueIndexRejectsTwoAcceptedBookingsAcrossServicesInSqlite()
+    {
+        Actor(_customer);
+        var first = await _bookings.CreateAsync(Request(), default);
+        var second = await _bookings.CreateAsync(Request(_secondService), default);
+        var now = DateTime.UtcNow;
+        var rows = await _db.Bookings.Where(x => x.BookingId == first.BookingId || x.BookingId == second.BookingId).ToArrayAsync();
+        foreach (var row in rows)
+        {
+            row.Status = BookingStatuses.Accepted;
+            row.AcceptedAtUtc = now;
+            row.UpdatedAtUtc = now;
+        }
+        await Assert.ThrowsAsync<DbUpdateException>(() => _db.SaveChangesAsync());
+    }
+
+    public void Dispose() { _db.Dispose(); _connection.Dispose(); }
+}
