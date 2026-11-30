@@ -1,4 +1,5 @@
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.NearFix.Providers;
@@ -13,11 +14,13 @@ public sealed class ProviderService : IProviderService
     private readonly AranDbContext _dbContext;
 
     private readonly IProviderJobState _jobs;
+    private readonly JobRatingService? _ratings;
 
-    public ProviderService(AranDbContext dbContext, IProviderJobState jobs)
+    public ProviderService(AranDbContext dbContext, IProviderJobState jobs, JobRatingService? ratings = null)
     {
         _dbContext = dbContext;
         _jobs = jobs;
+        _ratings = ratings;
     }
 
     public async Task<IReadOnlyList<ProviderResponse>> GetProvidersAsync(
@@ -28,7 +31,7 @@ public sealed class ProviderService : IProviderService
     {
         var providers = await SearchProvidersAsync(null, categoryId, null, null, null, null,
             page, pageSize, cancellationToken);
-        return providers.Select(provider => new ProviderResponse(
+        var result = providers.Select(provider => new ProviderResponse(
             provider.ProviderId,
             provider.DisplayName,
             provider.Description,
@@ -38,6 +41,11 @@ public sealed class ProviderService : IProviderService
             provider.Categories,
             provider.CreatedAt,
             provider.UpdatedAt) { Availability = provider.Availability }).ToList();
+        if (_ratings is not null)
+            for (var i = 0; i < result.Count; i++)
+                result[i] = result[i] with
+                { Rating = await _ratings.ProviderSummaryAsync(result[i].ProviderId, cancellationToken) };
+        return result;
     }
 
     public async Task<ProviderResponse?> GetProviderByIdAsync(
@@ -51,7 +59,8 @@ public sealed class ProviderService : IProviderService
 
         if (provider is null) return null;
         var state = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(providerId, cancellationToken));
-        return ToResponse(provider) with { IsAvailable = state == "Available", Availability = state };
+        return ToResponse(provider) with { IsAvailable = state == "Available", Availability = state,
+            Rating = _ratings is null ? null : await _ratings.ProviderSummaryAsync(providerId, cancellationToken) };
     }
 
     public async Task<IReadOnlyList<NearbyProviderResponse>> GetNearbyProvidersAsync(

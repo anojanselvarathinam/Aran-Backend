@@ -13,7 +13,7 @@ namespace Aran.UnitTests;
 public sealed class NearFixBookingSwaggerTests
 {
     [Fact]
-    public async Task OpenApiRegistersExactlyTheApprovedSixteenBookingActions()
+    public async Task OpenApiRegistersBookingAndProviderCancellationActions()
     {
         using var host = await new HostBuilder().ConfigureWebHost(web => web.UseTestServer()
             .ConfigureServices(services =>
@@ -37,6 +37,7 @@ public sealed class NearFixBookingSwaggerTests
             ("/api/nearfix/provider/bookings", "get"), ("/api/nearfix/provider/bookings/{id}", "get"),
             ("/api/nearfix/provider/bookings/{id}/accept", "patch"),
             ("/api/nearfix/provider/bookings/{id}/reject", "patch"),
+            ("/api/nearfix/provider/bookings/{id}/cancel", "patch"),
             ("/api/nearfix/provider/bookings/dashboard", "get"),
             ("/api/nearfix/bookings/{id}/messages", "post"),
             ("/api/nearfix/bookings/{id}/messages", "get"),

@@ -15,6 +15,7 @@ public sealed class Notification
         Message = message;
         NotificationType = request.NotificationType;
         ReferenceId = request.ReferenceId;
+        EventId = request.EventId;
         CreatedAt = createdAt;
     }
 
@@ -25,6 +26,7 @@ public sealed class Notification
     public string Message { get; private set; } = string.Empty;
     public NotificationType NotificationType { get; private set; }
     public Guid? ReferenceId { get; private set; }
+    public Guid? EventId { get; private set; }
     public bool IsRead { get; private set; }
     public DateTime? ReadAt { get; private set; }
     public DateTime CreatedAt { get; private set; }

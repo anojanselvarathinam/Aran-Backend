@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 
 namespace Aran.Api.Modules.NearFix.Providers;
 
@@ -87,6 +88,7 @@ public sealed record ProviderResponse(
     DateTime UpdatedAt)
 {
     public string Availability { get; init; } = "Unknown";
+    public RatingSummary? Rating { get; init; }
 }
 
 public sealed record NearbyProviderResponse(

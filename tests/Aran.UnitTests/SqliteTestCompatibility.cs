@@ -51,6 +51,8 @@ internal static class SqliteTestCompatibility
         // PostgreSQL's one-argument btrim removes spaces, not all .NET whitespace.
         connection.CreateFunction<string?, string?>("btrim", value => value?.Trim(' '),
             isDeterministic: true);
+        connection.CreateFunction<string?, int?>("char_length", value => value?.Length,
+            isDeterministic: true);
         // Test-side defaults only; now() does not emulate PostgreSQL transaction time.
         connection.CreateFunction("now", () => DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         connection.CreateFunction("gen_random_uuid", () => Guid.NewGuid().ToString().ToUpperInvariant());

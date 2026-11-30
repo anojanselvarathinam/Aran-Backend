@@ -1,0 +1,21 @@
+NearFix payment retry migration (20261130115329_EnableNearFixPaymentRetries)
+
+PREPARED ONLY. EnableNearFixPaymentRetries.Up.sql was generated locally. No shared
+database was contacted or changed.
+
+The migration replaces the unique job_id index on nearfix.job_payments with a
+partial unique index for status <> 'Failed'. Failed card attempts remain immutable
+history. At most one pending, awaiting-cash-confirmation, or paid attempt can
+exist for a job. Serializable application transactions and the database index
+jointly reject concurrent attempts and duplicate successful payments.
+
+The payment guard function now permits exactly one Pending Card -> Failed/Paid
+transition, in addition to AwaitingCashConfirmation Cash -> Paid. Identity,
+ownership, method, rate version, amounts, and creation time remain immutable.
+The existing checks require unpaid attempts to have no commission or earnings.
+Payment history deletion remains prohibited.
+
+The Down migration refuses automatic rollback because retry history could
+contain multiple rows for a job. Review existing rows before any manual rollback.
+PostgreSQL trigger, partial-index, RLS, and concurrent-transaction behavior
+must be exercised against an isolated database before deployment.

@@ -10,12 +10,14 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
     {
         b.ToTable("bookings", "nearfix", t =>
         {
-            t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired')");
+            t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated')");
             t.HasCheckConstraint("ck_bookings_description", "length(trim(work_description)) BETWEEN 1 AND 2000");
             t.HasCheckConstraint("ck_bookings_latitude", "customer_latitude BETWEEN -90 AND 90");
             t.HasCheckConstraint("ck_bookings_longitude", "customer_longitude BETWEEN -180 AND 180");
             t.HasCheckConstraint("ck_bookings_timestamps", "updated_at_utc >= created_at_utc AND preferred_at_utc > created_at_utc");
-            t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL)");
+            t.HasCheckConstraint("ck_bookings_type", "booking_type IN ('Legacy','Advance','SameDay','Instant')");
+            t.HasCheckConstraint("ck_bookings_transport", "(agreed_transport_rate_lkr_per_km IS NULL OR agreed_transport_rate_lkr_per_km >= 0) AND (agreed_distance_km IS NULL OR agreed_distance_km >= 0) AND (agreed_transport_charge_lkr IS NULL OR agreed_transport_charge_lkr >= 0) AND (NOT transport_charge_eligible OR arrival_verified)");
+            t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL AND terminated_at_utc IS NULL) OR (status = 'Terminated' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NOT NULL)");
         });
         b.HasKey(x => x.BookingId).HasName("pk_bookings");
         b.Property(x => x.BookingId).HasColumnName("booking_id");
@@ -26,6 +28,17 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         b.Property(x => x.CustomerLatitude).HasColumnName("customer_latitude");
         b.Property(x => x.CustomerLongitude).HasColumnName("customer_longitude");
         b.Property(x => x.PreferredAtUtc).HasColumnName("preferred_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.BookingType).HasColumnName("booking_type").HasMaxLength(16).IsRequired();
+        b.Property(x => x.CancellationDeadlineAtUtc).HasColumnName("cancellation_deadline_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.CancellationReminderAtUtc).HasColumnName("cancellation_reminder_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.CancellationReminderSentAtUtc).HasColumnName("cancellation_reminder_sent_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.CancelledByUserId).HasColumnName("cancelled_by_user_id");
+        b.Property(x => x.ArrivalVerified).HasColumnName("arrival_verified");
+        b.Property(x => x.TransportChargeEligible).HasColumnName("transport_charge_eligible");
+        b.Property(x => x.AgreedTransportRateLkrPerKm).HasColumnName("agreed_transport_rate_lkr_per_km").HasPrecision(12, 2);
+        b.Property(x => x.TransportRateConsentVersion).HasColumnName("transport_rate_consent_version");
+        b.Property(x => x.AgreedDistanceKm).HasColumnName("agreed_distance_km").HasPrecision(12, 3);
+        b.Property(x => x.AgreedTransportChargeLkr).HasColumnName("agreed_transport_charge_lkr").HasPrecision(12, 2);
         b.Property(x => x.Status).HasColumnName("status").HasMaxLength(16).IsRequired();
         b.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(1000);
         b.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").HasColumnType("timestamp with time zone");
@@ -34,13 +47,13 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         b.Property(x => x.RejectedAtUtc).HasColumnName("rejected_at_utc").HasColumnType("timestamp with time zone");
         b.Property(x => x.CancelledAtUtc).HasColumnName("cancelled_at_utc").HasColumnType("timestamp with time zone");
         b.Property(x => x.ExpiredAtUtc).HasColumnName("expired_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.TerminatedAtUtc).HasColumnName("terminated_at_utc").HasColumnType("timestamp with time zone");
         b.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.Provider).WithMany().HasForeignKey(x => x.ProviderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.Service).WithMany().HasForeignKey(x => x.ServiceId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.ProviderId, x.Status }).HasDatabaseName("ix_bookings_provider_status");
         b.HasIndex(x => new { x.CustomerUserId, x.CreatedAtUtc, x.BookingId }).HasDatabaseName("ix_bookings_customer_history");
         b.HasIndex(x => new { x.ProviderId, x.CreatedAtUtc, x.BookingId }).HasDatabaseName("ix_bookings_provider_history");
-        b.HasIndex(x => x.ProviderId).IsUnique().HasFilter("status = 'Accepted'").HasDatabaseName("ux_bookings_one_active_provider");
     }
 }
 
@@ -72,7 +85,7 @@ public sealed class BookingStatusHistoryConfiguration : IEntityTypeConfiguration
     public void Configure(EntityTypeBuilder<BookingStatusHistory> b)
     {
         b.ToTable("booking_status_history", "nearfix", t =>
-            t.HasCheckConstraint("ck_booking_status_history_status", "new_status IN ('Pending','Accepted','Rejected','Cancelled','Expired') AND (previous_status IS NULL OR previous_status IN ('Pending','Accepted','Rejected','Cancelled','Expired'))"));
+            t.HasCheckConstraint("ck_booking_status_history_status", "new_status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated') AND (previous_status IS NULL OR previous_status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated'))"));
         b.HasKey(x => x.HistoryId).HasName("pk_booking_status_history");
         b.Property(x => x.HistoryId).HasColumnName("history_id");
         b.Property(x => x.BookingId).HasColumnName("booking_id");

@@ -33,8 +33,8 @@ public sealed class CustomerBookingsController(BookingService service) : Control
         => Ok(await service.EditAsync(id, request, ct));
 
     [HttpPatch("{id:guid}/cancel")]
-    public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingReasonRequest request, CancellationToken ct)
-        => Ok(await service.CancelAsync(id, request.Reason, ct));
+    public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingCancellationRequest? request, CancellationToken ct)
+        => Ok(await service.CancelAsync(id, request?.Reason, ct));
 
     [HttpGet("dashboard"), Authorize(Policy = "SharedNormalUser")]
     public async Task<ActionResult<BookingDashboard>> Dashboard(CancellationToken ct)
@@ -86,6 +86,10 @@ public sealed class ProviderBookingsController(BookingService service) : Control
     [HttpPatch("{id:guid}/reject")]
     public async Task<ActionResult<BookingResponse>> Reject(Guid id, BookingReasonRequest request, CancellationToken ct)
         => Ok(await service.RejectAsync(id, request.Reason, ct));
+
+    [HttpPatch("{id:guid}/cancel")]
+    public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingCancellationRequest request, CancellationToken ct)
+        => Ok(await service.CancelAsync(id, request.Reason, ct));
 
     [HttpGet("dashboard")]
     public async Task<ActionResult<BookingDashboard>> Dashboard(CancellationToken ct)

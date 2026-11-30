@@ -25,6 +25,23 @@ public class AranDbContext : DbContext
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
     public DbSet<BookingStatusHistory> BookingStatusHistory => Set<BookingStatusHistory>();
+    public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<JobStatusHistory> JobStatusHistory => Set<JobStatusHistory>();
+    public DbSet<ArrivalReport> ArrivalReports => Set<ArrivalReport>();
+    public DbSet<CompletionReview> CompletionReviews => Set<CompletionReview>();
+    public DbSet<JobIssue> JobIssues => Set<JobIssue>();
+    public DbSet<JobResolution> JobResolutions => Set<JobResolution>();
+    public DbSet<StartWorkRequest> StartWorkRequests => Set<StartWorkRequest>();
+    public DbSet<StartWorkRequestHistory> StartWorkRequestHistory => Set<StartWorkRequestHistory>();
+    public DbSet<TransportSetting> TransportSettings => Set<TransportSetting>();
+    public DbSet<JobFinancialAmount> JobFinancialAmounts => Set<JobFinancialAmount>();
+    public DbSet<CommissionRateVersion> CommissionRateVersions => Set<CommissionRateVersion>();
+    public DbSet<JobPayment> JobPayments => Set<JobPayment>();
+    public DbSet<CommissionAllocation> CommissionAllocations => Set<CommissionAllocation>();
+    public DbSet<JobRating> JobRatings => Set<JobRating>();
+    public DbSet<JobRatingModeration> JobRatingModeration => Set<JobRatingModeration>();
+    public DbSet<NearFixComplaint> NearFixComplaints => Set<NearFixComplaint>();
+    public DbSet<NearFixComplaintHistory> NearFixComplaintHistory => Set<NearFixComplaintHistory>();
 
     // Authentication Entities
     public DbSet<User> Users => Set<User>();
@@ -59,6 +76,73 @@ public class AranDbContext : DbContext
 
     private void ProtectAuditHistory()
     {
+        foreach (var entry in ChangeTracker.Entries<NearFixComplaintHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Complaint history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<NearFixComplaint>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Deleted || entry.State is EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                    (nameof(NearFixComplaint.Status) or nameof(NearFixComplaint.FinalResponse)
+                    or nameof(NearFixComplaint.UpdatedAtUtc))))
+                throw new InvalidOperationException("Original complaint content cannot be changed or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobRatingModeration>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Rating moderation history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobRating>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Deleted || entry.State is EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                    (nameof(JobRating.PublishedAtUtc) or nameof(JobRating.ModerationStatus)
+                    or nameof(JobRating.ReportedAtUtc) or nameof(JobRating.ReportedByUserId)
+                    or nameof(JobRating.ReportReason))))
+                throw new InvalidOperationException("Submitted ratings cannot be changed or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobStatusHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobResolution>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job resolutions cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobIssue>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job issues cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<StartWorkRequestHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing start request history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<CommissionRateVersion>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Commission rate history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<CommissionAllocation>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Commission allocations cannot be modified or deleted.");
+        }
         // Tracked EF operations only. Raw SQL, bulk operations and database privileges
         // require separate database-level enforcement after migration reconciliation.
         foreach (var entry in ChangeTracker.Entries<AuditLog>())
@@ -94,6 +178,23 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new BookingConfiguration());
         modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());
         modelBuilder.ApplyConfiguration(new BookingStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new JobConfiguration());
+        modelBuilder.ApplyConfiguration(new JobStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ArrivalReportConfiguration());
+        modelBuilder.ApplyConfiguration(new CompletionReviewConfiguration());
+        modelBuilder.ApplyConfiguration(new JobIssueConfiguration());
+        modelBuilder.ApplyConfiguration(new JobResolutionConfiguration());
+        modelBuilder.ApplyConfiguration(new StartWorkRequestConfiguration());
+        modelBuilder.ApplyConfiguration(new StartWorkRequestHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new TransportSettingConfiguration());
+        modelBuilder.ApplyConfiguration(new JobFinancialAmountConfiguration());
+        modelBuilder.ApplyConfiguration(new CommissionRateVersionConfiguration());
+        modelBuilder.ApplyConfiguration(new JobPaymentConfiguration());
+        modelBuilder.ApplyConfiguration(new CommissionAllocationConfiguration());
+        modelBuilder.ApplyConfiguration(new JobRatingConfiguration());
+        modelBuilder.ApplyConfiguration(new JobRatingModerationConfiguration());
+        modelBuilder.ApplyConfiguration(new NearFixComplaintConfiguration());
+        modelBuilder.ApplyConfiguration(new NearFixComplaintHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderInactivityReminderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReminderAttemptConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReactivationRequestConfiguration());

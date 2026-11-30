@@ -36,6 +36,12 @@ public sealed class AuditLogDatabaseExceptionAttribute : ExceptionFilterAttribut
 {
     public override void OnException(ExceptionContext context)
     {
+        if (context.Exception is UnauthorizedAccessException)
+        {
+            context.Result = new ForbidResult();
+            context.ExceptionHandled = true;
+            return;
+        }
         for (Exception? error = context.Exception; error is not null; error = error.InnerException)
         {
             if (error is not DbException && error is not TimeoutException) continue;

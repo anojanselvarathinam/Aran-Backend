@@ -7,7 +7,20 @@ namespace Aran.Api.DTOs;
 public enum NotificationModule { Shared, NearFix, RescueLink }
 
 [JsonConverter(typeof(JsonStringEnumConverter<NotificationType>))]
-public enum NotificationType { AccountUpdated, ServiceUpdated, RequestUpdated }
+public enum NotificationType
+{
+    AccountUpdated, ServiceUpdated, RequestUpdated,
+    NearFixBookingRequested, NearFixBookingAccepted, NearFixBookingRejected,
+    NearFixBookingCancelled, NearFixBookingExpired, NearFixCancellationDeadlineReminder,
+    NearFixStartRequested, NearFixStartApproved, NearFixStartRejected,
+    NearFixStartReminder, NearFixStartExpired, NearFixWorkCompleted,
+    NearFixCompletionConfirmed, NearFixServiceReminder,
+    NearFixCompletionRejected, NearFixCompletionReviewDue, NearFixIssueReported,
+    NearFixWorkResumed, NearFixAdminVerifiedCompletion, NearFixJobTerminated,
+    NearFixPaymentRecorded, NearFixRatingAvailable, NearFixRatingPublished,
+    NearFixComplaintSubmitted, NearFixComplaintUnderReview,
+    NearFixComplaintResolved, NearFixComplaintRejected
+}
 
 public sealed class NotificationQuery
 {
@@ -18,7 +31,8 @@ public sealed class NotificationQuery
 }
 
 // Trusted backend use only. Text is generated from reviewed templates, never user input.
-public sealed record NotificationWriteRequest(Guid UserId, NotificationType NotificationType, Guid? ReferenceId = null);
+public sealed record NotificationWriteRequest(Guid UserId, NotificationType NotificationType,
+    Guid? ReferenceId = null, Guid? EventId = null);
 public sealed record NotificationResponse(Guid NotificationId, NotificationModule Module, string Title,
     string Message, NotificationType NotificationType, Guid? ReferenceId, bool IsRead, DateTime? ReadAt, DateTime CreatedAt);
 public sealed record NotificationPage(IReadOnlyList<NotificationResponse> Items, int Page, int PageSize, long TotalCount);

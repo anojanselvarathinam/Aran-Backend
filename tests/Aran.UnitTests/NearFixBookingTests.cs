@@ -15,7 +15,7 @@ namespace Aran.UnitTests;
 
 // SQLite checks application behavior; PostgreSQL locking, RLS and partial-index
 // enforcement require a separate real-PostgreSQL integration environment.
-public sealed class NearFixBookingTests : IDisposable
+public sealed partial class NearFixBookingTests : IDisposable
 {
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private readonly AranDbContext _db;
@@ -51,7 +51,7 @@ public sealed class NearFixBookingTests : IDisposable
             ServiceId = _secondService, IsActive = true });
         _db.SaveChanges();
         _bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
-            new BookingJobState(_db), _http, TimeProvider.System);
+            new BookingJobState(_db), _http, TimeProvider.System, new JobLifecycle(_db));
     }
 
     private void Actor(Guid id) => _http.HttpContext = new DefaultHttpContext
@@ -92,7 +92,8 @@ public sealed class NearFixBookingTests : IDisposable
         var accepted = await _bookings.AcceptAsync(first.BookingId, default);
         Assert.Equal(BookingStatuses.Accepted, accepted.Status);
         Assert.Equal(BookingStatuses.Rejected, (await _db.Bookings.SingleAsync(x => x.BookingId == second.BookingId)).Status);
-        Assert.Equal(first.BookingId, (await new BookingJobState(_db).ReadAsync(_provider)).ActiveJobId);
+        var job = await _db.Jobs.SingleAsync(x => x.BookingId == first.BookingId);
+        Assert.Equal(job.JobId, (await new BookingJobState(_db).ReadAsync(_provider)).ActiveJobId);
         Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.AcceptAsync(second.BookingId, default))).Status);
         Actor(_customer);
         Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(_secondService), default))).Status);
@@ -107,8 +108,10 @@ public sealed class NearFixBookingTests : IDisposable
         await _bookings.AcceptAsync(created.BookingId, default);
         var cancelled = await _bookings.CancelAsync(created.BookingId, "Cannot attend", default);
         Assert.Equal(BookingStatuses.Cancelled, cancelled.Status);
+        Assert.Equal(JobStatuses.Cancelled, (await _db.Jobs.SingleAsync()).Status);
         Assert.Null((await new BookingJobState(_db).ReadAsync(_provider)).ActiveJobId);
         Assert.Equal(3, await _db.BookingStatusHistory.CountAsync(x => x.BookingId == created.BookingId));
+        Assert.Equal(2, await _db.JobStatusHistory.CountAsync());
     }
 
     [Fact]
@@ -190,7 +193,7 @@ public sealed class NearFixBookingTests : IDisposable
     {
         Actor(_customer);
         var unavailable = new BookingService(_db, new ProviderAvailabilityStore(_db),
-            new SyntheticProviderJobState { Default = ProviderJobState.Unavailable }, _http, TimeProvider.System);
+            new SyntheticProviderJobState { Default = ProviderJobState.Unavailable }, _http, TimeProvider.System, new JobLifecycle(_db));
         Assert.Equal(503, (await Assert.ThrowsAsync<BookingProblem>(() => unavailable.CreateAsync(Request(), default))).Status);
     }
 
@@ -208,7 +211,7 @@ public sealed class NearFixBookingTests : IDisposable
     }
 
     [Fact]
-    public async Task PartialUniqueIndexRejectsTwoAcceptedBookingsAcrossServicesInSqlite()
+    public async Task PartialUniqueIndexRejectsTwoActiveJobsAcrossServicesInSqlite()
     {
         Actor(_customer);
         var first = await _bookings.CreateAsync(Request(), default);
@@ -220,6 +223,8 @@ public sealed class NearFixBookingTests : IDisposable
             row.Status = BookingStatuses.Accepted;
             row.AcceptedAtUtc = now;
             row.UpdatedAtUtc = now;
+            _db.Jobs.Add(new Job { JobId = Guid.NewGuid(), BookingId = row.BookingId,
+                ProviderId = row.ProviderId, CreatedAtUtc = now, UpdatedAtUtc = now });
         }
         await Assert.ThrowsAsync<DbUpdateException>(() => _db.SaveChangesAsync());
     }

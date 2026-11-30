@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "EmailOtpChallenge", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -250,12 +250,12 @@ public sealed class ServiceCategoryTests : IDisposable
                 "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
-        Assert.Equal(new[] { "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "EmailOtpChallenge", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "EmailOtpChallenge", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
                 "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
                 "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices",
-                "20261128175124_AddNearFixProviderServiceCoverage", "20261128190230_AddNearFixProviderAvailability", "20261128200713_AddNearFixBookings" },
+                "20261128175124_AddNearFixProviderServiceCoverage", "20261128190230_AddNearFixProviderAvailability", "20261128200713_AddNearFixBookings", "20261129231339_AddNearFixJobs", "20261130032354_IntegrateNearFixJobs", "20261130044431_CompleteNearFixJobs", "20261130065054_ResolveNearFixDisputes", "20261130110303_AddNearFixPayments", "20261130115329_EnableNearFixPaymentRetries", "20261130122300_AddNearFixRatings", "20261130122424_AddNearFixRatingParticipantKeys", "20261130125321_AddNearFixComplaints" },
             db.Database.GetMigrations());
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
@@ -266,8 +266,8 @@ public sealed class ServiceCategoryTests : IDisposable
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "audit_logs", "booking_messages", "booking_status_history", "bookings", "email_otp_challenges", "notifications", "provider_categories", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_services", "providers", "role_applications", "roles",
-                "service_categories", "services", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "arrival_reports", "audit_logs", "booking_messages", "booking_status_history", "bookings", "commission_allocations", "commission_rate_versions", "complaint_history", "complaints", "completion_reviews", "email_otp_challenges", "job_financial_amounts", "job_issues", "job_payments", "job_rating_moderation", "job_ratings", "job_resolutions", "job_status_history", "jobs", "notifications", "provider_categories", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_services", "providers", "role_applications", "roles",
+                "service_categories", "services", "start_work_request_history", "start_work_requests", "transport_settings", "user_credentials", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
         {
@@ -348,7 +348,8 @@ public sealed class ServiceCategoryTests : IDisposable
         Assert.Equal(new[] { "notification_id" }, notifications.PrimaryKey.Columns);
         Assert.Equal(new (string Name, string? Type, bool Nullable)[]
         {
-            ("created_at", "timestamp with time zone", false), ("is_read", "boolean", false),
+            ("created_at", "timestamp with time zone", false), ("event_id", "uuid", true),
+            ("is_read", "boolean", false),
             ("message", "character varying(500)", false), ("module", "character varying(32)", false),
             ("notification_id", "uuid", false), ("notification_type", "character varying(64)", false),
             ("read_at", "timestamp with time zone", true), ("reference_id", "uuid", true),
@@ -380,6 +381,8 @@ public sealed class ServiceCategoryTests : IDisposable
             ["ix_audit_logs_entity_history"] = ("audit_logs", ["entity_type", "entity_id", "created_at", "audit_id"], false),
             ["ix_notifications_user_history"] = ("notifications", ["user_id", "created_at", "notification_id"], false),
             ["ix_notifications_user_unread_history"] = ("notifications", ["user_id", "is_read", "created_at", "notification_id"], false),
+            ["ux_notifications_nearfix_event"] = ("notifications", ["user_id", "notification_type", "reference_id"], true),
+            ["ux_notifications_nearfix_attempt"] = ("notifications", ["user_id", "notification_type", "event_id"], true),
             ["ux_role_applications_pending"] = ("role_applications", ["user_id", "role_id"], true),
             ["ix_role_applications_user_history"] = ("role_applications", ["user_id", "created_at", "application_id"], false),
             ["ix_role_applications_status_history"] = ("role_applications", ["status", "created_at", "application_id"], false),

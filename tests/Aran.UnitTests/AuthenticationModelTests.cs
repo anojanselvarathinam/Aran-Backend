@@ -68,7 +68,16 @@ public sealed class AuthenticationModelTests
             "20261128155037_AddNearFixProviderServices",
             "20261128175124_AddNearFixProviderServiceCoverage",
             "20261128190230_AddNearFixProviderAvailability",
-            "20261128200713_AddNearFixBookings"
+            "20261128200713_AddNearFixBookings",
+            "20261129231339_AddNearFixJobs",
+            "20261130032354_IntegrateNearFixJobs",
+            "20261130044431_CompleteNearFixJobs",
+            "20261130065054_ResolveNearFixDisputes",
+            "20261130110303_AddNearFixPayments",
+            "20261130115329_EnableNearFixPaymentRetries",
+            "20261130122300_AddNearFixRatings",
+            "20261130122424_AddNearFixRatingParticipantKeys",
+            "20261130125321_AddNearFixComplaints"
         }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",
