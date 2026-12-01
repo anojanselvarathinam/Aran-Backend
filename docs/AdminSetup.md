@@ -52,6 +52,59 @@ An Admin login response includes the existing access fields plus `refreshToken` 
 
 Admin sessions expire after 30 minutes without a meaningful activity update or at the fixed 24-hour absolute expiry, whichever comes first. Refresh does not count as activity. Protected Admin requests check the JWT, live account status, persisted Admin role, session identifier, session owner, revocation state, activity deadline and absolute deadline. Old Admin JWTs without a valid persisted `sid` are denied. Already completed or in-flight business operations are not retroactively cancelled by logout or expiry.
 
+## EF Core design-time database configuration
+
+The EF design-time factory locates `src/Aran.Api` when invoked from the repository root and uses the API's normal configuration sources for database-connected commands: `appsettings.json`, `appsettings.{Environment}.json`, the API project's User Secrets in Development, environment variables, and forwarded command-line configuration. `ConnectionStrings:DefaultConnection` can be supplied as `ConnectionStrings__DefaultConnection`. The factory does not start the API or run its Development database probe.
+
+EF design-time database access is disabled by default, even when a connection string is configured. This keeps migration generation and model checks connectionless and prevents a routine EF command from silently reaching whichever database happens to be configured. A command that opens a database connection is rejected with a credential-free error unless the current process has `ARAN_EF_ALLOW_DATABASE_CONNECTION=YES`. When opted in, the factory requires `ConnectionStrings:DefaultConnection`; it does not use a hard-coded or fallback database. Do not enable the opt-in until the selected environment and database are verified.
+
+Use `--no-connect` to enumerate migration IDs without reading applied status:
+
+```powershell
+dotnet ef migrations list --no-connect --project src/Aran.Api --startup-project src/Aran.Api
+```
+
+For a status check or database update, configure the connection through the existing API User Secrets in Development or a process-scoped `ConnectionStrings__DefaultConnection` environment variable, then explicitly opt in. `dotnet ef` does not use `launchSettings.json` profiles; set the Development environment explicitly when relying on User Secrets:
+
+```powershell
+$previousAspNetEnvironment = $env:ASPNETCORE_ENVIRONMENT
+$previousDotNetEnvironment = $env:DOTNET_ENVIRONMENT
+$previousApproval = $env:ARAN_EF_ALLOW_DATABASE_CONNECTION
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:DOTNET_ENVIRONMENT = 'Development'
+$env:ARAN_EF_ALLOW_DATABASE_CONNECTION = 'YES'
+try {
+    dotnet ef migrations list --project src/Aran.Api --startup-project src/Aran.Api
+}
+finally {
+    if ($null -eq $previousAspNetEnvironment) { Remove-Item Env:ASPNETCORE_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_ENVIRONMENT = $previousAspNetEnvironment }
+    if ($null -eq $previousDotNetEnvironment) { Remove-Item Env:DOTNET_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:DOTNET_ENVIRONMENT = $previousDotNetEnvironment }
+    if ($null -eq $previousApproval) { Remove-Item Env:ARAN_EF_ALLOW_DATABASE_CONNECTION -ErrorAction SilentlyContinue } else { $env:ARAN_EF_ALLOW_DATABASE_CONNECTION = $previousApproval }
+}
+```
+
+For a one-command environment-variable configuration without putting the connection string in shell history, enter it at a secure prompt. This value exists in the current PowerShell process only; clear it after the authorized EF operation:
+
+```powershell
+$secureConnectionString = Read-Host 'Approved DefaultConnection' -AsSecureString
+$connectionString = [System.Net.NetworkCredential]::new('', $secureConnectionString).Password
+$previousApproval = $env:ARAN_EF_ALLOW_DATABASE_CONNECTION
+$previousConnection = $env:ConnectionStrings__DefaultConnection
+$env:ConnectionStrings__DefaultConnection = $connectionString
+$env:ARAN_EF_ALLOW_DATABASE_CONNECTION = 'YES'
+try {
+    dotnet ef migrations list --project src/Aran.Api --startup-project src/Aran.Api
+}
+finally {
+    if ($null -eq $previousConnection) { Remove-Item Env:ConnectionStrings__DefaultConnection -ErrorAction SilentlyContinue } else { $env:ConnectionStrings__DefaultConnection = $previousConnection }
+    if ($null -eq $previousApproval) { Remove-Item Env:ARAN_EF_ALLOW_DATABASE_CONNECTION -ErrorAction SilentlyContinue } else { $env:ARAN_EF_ALLOW_DATABASE_CONNECTION = $previousApproval }
+    $connectionString = $null
+    $secureConnectionString.Dispose()
+}
+```
+
+The API project's User Secrets are loaded automatically only in Development. Store `ConnectionStrings:DefaultConnection` through the approved local User Secrets workflow; never put a real connection string in source control, documentation, shell history, or logs. The same process-scoped setup and opt-in must wrap database updates below. Verify the selected environment and database before running an update.
+
 ## Database and deployment
 
 `public.admin_sessions` stores `session_id`, `user_id`, UTC `created_at_utc`, `last_activity_at_utc`, `absolute_expires_at_utc`, optional `revoked_at_utc`, and a bounded `revocation_reason`. It contains no JWT, password or refresh token. `public.admin_session_refresh_tokens` stores a unique 64-character SHA-256 hash per issued refresh credential with UTC creation and consumption timestamps. Foreign keys cascade with the owning user/session. Expiry, ownership/revocation, and token-hash indexes support authorization, cleanup and rotation. Conditional consumption of the refresh credential is transactional and prevents two authorized PostgreSQL instances from both accepting the same token; replay revocation is committed with the token state.
@@ -62,12 +115,22 @@ Apply migrations in this exact order to each authorized environment before deplo
 2. `20261201113724_AddPersistedAdminSessions`
 3. `20261201114749_AddAdminRefreshRotation`
 
-For the authorized deployment operator, apply each target sequentially from the repository root:
+For the authorized deployment operator, after explicitly configuring and verifying the target database as described above, apply each target sequentially from the repository root:
 
 ```powershell
-dotnet ef database update 20261201000100_EnforceMaximumTwoAdminAccounts --project src/Aran.Api --startup-project src/Aran.Api
-dotnet ef database update 20261201113724_AddPersistedAdminSessions --project src/Aran.Api --startup-project src/Aran.Api
-dotnet ef database update 20261201114749_AddAdminRefreshRotation --project src/Aran.Api --startup-project src/Aran.Api
+$previousApproval = $env:ARAN_EF_ALLOW_DATABASE_CONNECTION
+$env:ARAN_EF_ALLOW_DATABASE_CONNECTION = 'YES'
+try {
+    dotnet ef database update 20261201000100_EnforceMaximumTwoAdminAccounts --project src/Aran.Api --startup-project src/Aran.Api
+    if ($LASTEXITCODE -ne 0) { throw 'Maximum Admin account migration failed; stopping before the next migration.' }
+    dotnet ef database update 20261201113724_AddPersistedAdminSessions --project src/Aran.Api --startup-project src/Aran.Api
+    if ($LASTEXITCODE -ne 0) { throw 'Persisted Admin sessions migration failed; stopping before the next migration.' }
+    dotnet ef database update 20261201114749_AddAdminRefreshRotation --project src/Aran.Api --startup-project src/Aran.Api
+    if ($LASTEXITCODE -ne 0) { throw 'Admin refresh rotation migration failed.' }
+}
+finally {
+    if ($null -eq $previousApproval) { Remove-Item Env:ARAN_EF_ALLOW_DATABASE_CONNECTION -ErrorAction SilentlyContinue } else { $env:ARAN_EF_ALLOW_DATABASE_CONNECTION = $previousApproval }
+}
 ```
 
 These are prepared migrations only; they have not been applied to Supabase or another shared database. Apply them through the project's reviewed deployment migration process, then deploy the compatible API to all instances sharing that database. The second migration backfills any rows from the initial session-table migration before adding the absolute deadline constraints. Do not deploy the new API between these migrations.
