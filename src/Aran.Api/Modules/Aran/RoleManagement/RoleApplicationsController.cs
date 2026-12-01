@@ -42,25 +42,6 @@ public sealed class RoleApplicationsController(IRoleApplicationService applicati
     }
 }
 
-[ApiController, Authorize(Policy = "SharedAdmin")]
-[Route("api/admin/role-applications")]
-[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-[RoleApplicationException]
-public sealed class AdminRoleApplicationsController(IRoleApplicationReviewService reviews) : ControllerBase
-{
-    [HttpGet]
-    public async Task<ActionResult<RoleApplicationPage<AdminRoleApplicationResponse>>> List([FromQuery] RoleApplicationQuery query, CancellationToken cancellationToken)
-        => Ok(await reviews.GetAsync(query, cancellationToken));
-
-    [HttpPatch("{id}/approve")]
-    public async Task<ActionResult<AdminRoleApplicationResponse>> Approve(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken)
-        => Ok(await reviews.ApproveAsync(id, request, cancellationToken));
-
-    [HttpPatch("{id}/reject")]
-    public async Task<ActionResult<AdminRoleApplicationResponse>> Reject(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken)
-        => Ok(await reviews.RejectAsync(id, request, cancellationToken));
-}
-
 public sealed class RoleApplicationExceptionAttribute : ExceptionFilterAttribute
 {
     public override void OnException(ExceptionContext context)
