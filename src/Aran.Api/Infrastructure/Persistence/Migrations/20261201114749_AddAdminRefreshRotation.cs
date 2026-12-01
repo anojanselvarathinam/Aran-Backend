@@ -109,6 +109,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                 table: "admin_session_refresh_tokens",
                 column: "token_hash",
                 unique: true);
+
+            migrationBuilder.Sql(AdminSessionSecuritySql.SecureRefreshTokens);
         }
 
         /// <inheritdoc />

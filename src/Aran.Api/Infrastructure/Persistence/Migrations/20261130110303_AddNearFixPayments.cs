@@ -39,12 +39,15 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     table.CheckConstraint("ck_commission_rates", "CAST(first_rate_percent AS numeric) BETWEEN 0 AND 100 AND CAST(second_rate_percent AS numeric) BETWEEN 0 AND 100 AND CAST(remaining_rate_percent AS numeric) BETWEEN 0 AND 100");
                 });
 
-            migrationBuilder.InsertData(
-                schema: "nearfix", table: "commission_rate_versions",
-                columns: new[] { "version_id", "first_rate_percent", "second_rate_percent",
-                    "remaining_rate_percent", "effective_at_utc", "updated_by_user_id" },
-                values: new object[] { new Guid("e9f16c7e-d781-459b-963a-0aa9287b32ce"),
-                    10m, 15m, 20m, DateTime.UnixEpoch, DBNull.Value });
+            // InsertData renders DBNull.Value as an empty literal for this nullable uuid.
+            // Use an explicit SQL NULL while preserving the historical seed values.
+            migrationBuilder.Sql("""
+                INSERT INTO nearfix.commission_rate_versions
+                    (version_id, first_rate_percent, second_rate_percent, remaining_rate_percent,
+                     effective_at_utc, updated_by_user_id)
+                VALUES ('e9f16c7e-d781-459b-963a-0aa9287b32ce', 10.0, 15.0, 20.0,
+                        TIMESTAMPTZ '1970-01-01T00:00:00Z', NULL);
+                """);
 
             migrationBuilder.CreateTable(
                 name: "job_financial_amounts",

@@ -47,6 +47,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                 schema: "public",
                 table: "admin_sessions",
                 columns: new[] { "user_id", "expires_at_utc", "revoked_at_utc" });
+
+            migrationBuilder.Sql(AdminSessionSecuritySql.SecureSessions);
         }
 
         /// <inheritdoc />
