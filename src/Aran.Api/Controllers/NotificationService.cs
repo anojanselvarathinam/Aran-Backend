@@ -14,7 +14,8 @@ public sealed class NotificationService(AranDbContext db, TimeProvider clock, IH
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(request);
-        if (request.UserId == Guid.Empty || request.ReferenceId == Guid.Empty)
+        if (request.UserId == Guid.Empty || request.ReferenceId == Guid.Empty
+            || request.EventId == Guid.Empty)
             throw new ValidationException("Notification identifiers must be non-empty UUIDs.");
         var content = NotificationContent.For(request.NotificationType);
         var notification = new Notification(request, content.Module, content.Title, content.Message, clock.GetUtcNow().UtcDateTime);
@@ -68,6 +69,8 @@ public sealed class NotificationService(AranDbContext db, TimeProvider clock, IH
             .SelectMany(identity => identity.FindAll("sub")).ToArray();
         if (subjects is not { Length: 1 } || !Guid.TryParse(subjects[0].Value, out var id) || id == Guid.Empty)
             throw new UnauthorizedAccessException("A valid authenticated subject is required.");
+        if (!db.Users.Any(x => x.UserId == id && x.AccountStatus == "active"))
+            throw new UnauthorizedAccessException("An active account is required.");
         return id;
     }
 

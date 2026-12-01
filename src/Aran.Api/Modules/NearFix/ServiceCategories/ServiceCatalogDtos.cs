@@ -11,7 +11,22 @@ public sealed class SaveServiceRequest
 }
 
 public sealed record ServiceResponse(Guid ServiceId, Guid CategoryId, string Name, string? Description,
-    bool IsActive, DateTime CreatedAt, DateTime UpdatedAt);
+    bool IsActive, DateTime CreatedAt, DateTime UpdatedAt)
+{
+    public decimal? FixedLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
+
+public sealed class LabourChargeUpdateRequest
+{
+    [Required, Range(typeof(decimal), "0.01", "9999999999.99")]
+    public decimal? AmountLkr { get; init; }
+}
+
+public sealed record LabourChargeResponse(Guid ServiceId, decimal? AmountLkr,
+    Guid? VersionId, DateTime? EffectiveAtUtc);
+public sealed record LabourChargeHistoryItem(Guid VersionId, Guid ServiceId,
+    decimal AmountLkr, Guid ChangedByAdminUserId, DateTime EffectiveAtUtc);
 
 public sealed class RegisterProviderServiceRequest
 {

@@ -320,7 +320,7 @@ public sealed class NotificationTests : IDisposable
         Assert.DoesNotContain("password", text);
         Assert.True(response.Headers.CacheControl!.NoStore);
         Assert.True(response.Headers.CacheControl.NoCache);
-        Assert.Equal(new[] { "NotificationType", "ReferenceId", "UserId" }, typeof(NotificationWriteRequest).GetProperties().Select(x => x.Name).Order());
+        Assert.Equal(new[] { "EventId", "NotificationType", "ReferenceId", "UserId" }, typeof(NotificationWriteRequest).GetProperties().Select(x => x.Name).Order());
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await _client.PostAsJsonAsync(Route, new { userId = _owner, message = unsafeText })).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await _client.DeleteAsync(Route)).StatusCode);
     }

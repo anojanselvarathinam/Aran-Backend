@@ -89,7 +89,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_audit_logs_action", "action IN ('Created', 'Updated', 'Deleted', 'StatusChanged', 'RoleAssigned', 'RoleRemoved')");
 
-                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory')");
+                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory', 'TransportSetting', 'JobResolution', 'CommissionSetting', 'NearFixComplaint', 'ServiceLabourCharge')");
 
                             t.HasCheckConstraint("ck_audit_logs_module", "module IN ('Shared', 'NearFix', 'RescueLink')");
                         });
@@ -158,6 +158,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
                     b.Property<bool>("IsRead")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -207,6 +211,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsDescending(false, true, true)
                         .HasDatabaseName("ix_notifications_user_history");
 
+                    b.HasIndex("UserId", "NotificationType", "EventId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_notifications_nearfix_attempt")
+                        .HasFilter("event_id IS NOT NULL AND notification_type LIKE 'NearFix%'");
+
+                    b.HasIndex("UserId", "NotificationType", "ReferenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_notifications_nearfix_event")
+                        .HasFilter("reference_id IS NOT NULL AND event_id IS NULL AND notification_type LIKE 'NearFix%'");
+
                     b.HasIndex("UserId", "IsRead", "CreatedAt", "NotificationId")
                         .IsDescending(false, false, true, true)
                         .HasDatabaseName("ix_notifications_user_unread_history");
@@ -219,7 +233,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_notifications_title_non_empty", "btrim(title) <> ''");
 
-                            t.HasCheckConstraint("ck_notifications_type_module", "(notification_type = 'AccountUpdated' AND module = 'Shared') OR (notification_type = 'ServiceUpdated' AND module = 'NearFix') OR (notification_type = 'RequestUpdated' AND module = 'RescueLink')");
+                            t.HasCheckConstraint("ck_notifications_type_module", "(notification_type = 'AccountUpdated' AND module = 'Shared') OR (notification_type = 'ServiceUpdated' AND module = 'NearFix') OR (notification_type = 'RequestUpdated' AND module = 'RescueLink') OR (notification_type IN ('NearFixBookingRequested','NearFixBookingAccepted','NearFixBookingRejected','NearFixBookingCancelled','NearFixBookingExpired','NearFixCancellationDeadlineReminder','NearFixStartRequested','NearFixStartApproved','NearFixStartRejected','NearFixStartReminder','NearFixStartExpired','NearFixWorkCompleted','NearFixCompletionConfirmed','NearFixServiceReminder','NearFixCompletionRejected','NearFixCompletionReviewDue','NearFixIssueReported','NearFixWorkResumed','NearFixAdminVerifiedCompletion','NearFixJobTerminated','NearFixPaymentRecorded','NearFixRatingAvailable','NearFixRatingPublished','NearFixComplaintSubmitted','NearFixComplaintUnderReview','NearFixComplaintResolved','NearFixComplaintRejected') AND module = 'NearFix')");
                         });
                 });
 
@@ -500,6 +514,62 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("user_roles", "public");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.ArrivalReport", b =>
+                {
+                    b.Property<Guid>("ReportId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("report_id");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("decided_at_utc");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decided_by_user_id");
+
+                    b.Property<string>("DisputeReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("dispute_reason");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<DateTime>("ReportedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reported_at_utc");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("ReportId");
+
+                    b.HasIndex("JobId")
+                        .IsUnique();
+
+                    b.ToTable("arrival_reports", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_arrival_report_coordinates", "latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("ck_arrival_report_decision", "(status = 'Pending' AND decided_by_user_id IS NULL AND decided_at_utc IS NULL AND dispute_reason IS NULL) OR (status = 'Confirmed' AND decided_by_user_id IS NOT NULL AND decided_at_utc IS NOT NULL AND dispute_reason IS NULL) OR (status = 'Disputed' AND decided_by_user_id IS NOT NULL AND decided_at_utc IS NOT NULL AND length(trim(dispute_reason)) BETWEEN 3 AND 1000)");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Booking", b =>
                 {
                     b.Property<Guid>("BookingId")
@@ -511,9 +581,55 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("accepted_at_utc");
 
+                    b.Property<decimal?>("AgreedDistanceKm")
+                        .HasPrecision(12, 3)
+                        .HasColumnType("numeric(12,3)")
+                        .HasColumnName("agreed_distance_km");
+
+                    b.Property<decimal?>("AgreedLabourChargeLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("agreed_labour_charge_lkr");
+
+                    b.Property<decimal?>("AgreedTransportChargeLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("agreed_transport_charge_lkr");
+
+                    b.Property<decimal?>("AgreedTransportRateLkrPerKm")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("agreed_transport_rate_lkr_per_km");
+
+                    b.Property<bool>("ArrivalVerified")
+                        .HasColumnType("boolean")
+                        .HasColumnName("arrival_verified");
+
+                    b.Property<string>("BookingType")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("booking_type");
+
+                    b.Property<DateTime?>("CancellationDeadlineAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancellation_deadline_at_utc");
+
+                    b.Property<DateTime?>("CancellationReminderAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancellation_reminder_at_utc");
+
+                    b.Property<DateTime?>("CancellationReminderSentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancellation_reminder_sent_at_utc");
+
                     b.Property<DateTime?>("CancelledAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("cancelled_at_utc");
+
+                    b.Property<Guid?>("CancelledByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by_user_id");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -534,6 +650,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("ExpiredAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expired_at_utc");
+
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
 
                     b.Property<DateTime>("PreferredAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -562,6 +682,18 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("status");
 
+                    b.Property<DateTime?>("TerminatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("terminated_at_utc");
+
+                    b.Property<bool>("TransportChargeEligible")
+                        .HasColumnType("boolean")
+                        .HasColumnName("transport_charge_eligible");
+
+                    b.Property<Guid?>("TransportRateConsentVersion")
+                        .HasColumnType("uuid")
+                        .HasColumnName("transport_rate_consent_version");
+
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at_utc");
@@ -575,10 +707,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.HasKey("BookingId")
                         .HasName("pk_bookings");
 
-                    b.HasIndex("ProviderId")
-                        .IsUnique()
-                        .HasDatabaseName("ux_bookings_one_active_provider")
-                        .HasFilter("status = 'Accepted'");
+                    b.HasIndex("LabourPriceVersionId");
 
                     b.HasIndex("ServiceId");
 
@@ -595,15 +724,21 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_bookings_description", "length(trim(work_description)) BETWEEN 1 AND 2000");
 
+                            t.HasCheckConstraint("ck_bookings_labour_snapshot", "(agreed_labour_charge_lkr IS NULL AND labour_price_version_id IS NULL) OR (agreed_labour_charge_lkr > 0 AND agreed_labour_charge_lkr <= 9999999999.99 AND labour_price_version_id IS NOT NULL)");
+
                             t.HasCheckConstraint("ck_bookings_latitude", "customer_latitude BETWEEN -90 AND 90");
 
-                            t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL)");
+                            t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL AND terminated_at_utc IS NULL) OR (status = 'Terminated' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_bookings_longitude", "customer_longitude BETWEEN -180 AND 180");
 
-                            t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired')");
+                            t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated')");
 
                             t.HasCheckConstraint("ck_bookings_timestamps", "updated_at_utc >= created_at_utc AND preferred_at_utc > created_at_utc");
+
+                            t.HasCheckConstraint("ck_bookings_transport", "(agreed_transport_rate_lkr_per_km IS NULL OR agreed_transport_rate_lkr_per_km >= 0) AND (agreed_distance_km IS NULL OR agreed_distance_km >= 0) AND (agreed_transport_charge_lkr IS NULL OR agreed_transport_charge_lkr >= 0) AND (NOT transport_charge_eligible OR arrival_verified)");
+
+                            t.HasCheckConstraint("ck_bookings_type", "booking_type IN ('Legacy','Advance','SameDay','Instant')");
                         });
                 });
 
@@ -701,7 +836,936 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                     b.ToTable("booking_status_history", "nearfix", t =>
                         {
-                            t.HasCheckConstraint("ck_booking_status_history_status", "new_status IN ('Pending','Accepted','Rejected','Cancelled','Expired') AND (previous_status IS NULL OR previous_status IN ('Pending','Accepted','Rejected','Cancelled','Expired'))");
+                            t.HasCheckConstraint("ck_booking_status_history_status", "new_status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated') AND (previous_status IS NULL OR previous_status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated'))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.CommissionAllocation", b =>
+                {
+                    b.Property<Guid>("AllocationId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("allocation_id");
+
+                    b.Property<decimal>("AmountLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount_lkr");
+
+                    b.Property<Guid>("CardPaymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("card_payment_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("DebtPaymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_payment_id");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.HasKey("AllocationId");
+
+                    b.HasIndex("DebtPaymentId");
+
+                    b.HasIndex("CardPaymentId", "DebtPaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("ProviderId", "DebtPaymentId");
+
+                    b.ToTable("commission_allocations", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_allocation_positive", "amount_lkr > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.CommissionRateVersion", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("version_id");
+
+                    b.Property<DateTime>("EffectiveAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_at_utc");
+
+                    b.Property<decimal>("FirstRatePercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("first_rate_percent");
+
+                    b.Property<decimal>("RemainingRatePercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("remaining_rate_percent");
+
+                    b.Property<decimal>("SecondRatePercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("second_rate_percent");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by_user_id");
+
+                    b.HasKey("VersionId");
+
+                    b.HasIndex("EffectiveAtUtc", "VersionId");
+
+                    b.ToTable("commission_rate_versions", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_commission_rates", "CAST(first_rate_percent AS numeric) BETWEEN 0 AND 100 AND CAST(second_rate_percent AS numeric) BETWEEN 0 AND 100 AND CAST(remaining_rate_percent AS numeric) BETWEEN 0 AND 100");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.CompletionReview", b =>
+                {
+                    b.Property<Guid>("ReviewId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("review_id");
+
+                    b.Property<string>("AdminNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("admin_note");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("CustomerReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("customer_reason");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at_utc");
+
+                    b.Property<Guid?>("ReviewedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewed_by_user_id");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("source");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("ReviewId");
+
+                    b.HasIndex("JobId", "CreatedAtUtc");
+
+                    b.ToTable("completion_reviews", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_completion_review_source", "source IN ('CustomerRejection','NoConfirmation') AND (source <> 'CustomerRejection' OR length(trim(customer_reason)) BETWEEN 3 AND 1000)");
+
+                            t.HasCheckConstraint("ck_completion_review_status", "(status = 'Open' AND reviewed_by_user_id IS NULL AND reviewed_at_utc IS NULL AND admin_note IS NULL) OR (status = 'Reviewed' AND reviewed_by_user_id IS NOT NULL AND reviewed_at_utc IS NOT NULL AND length(trim(admin_note)) BETWEEN 3 AND 2000)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Job", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<DateTime?>("AdminVerifiedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("admin_verified_at_utc");
+
+                    b.Property<Guid?>("AdminVerifiedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("admin_verified_by_user_id");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<DateTime?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at_utc");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("confirmed_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<DateTime?>("StartedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at_utc");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("TerminatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("terminated_at_utc");
+
+                    b.Property<Guid?>("TerminatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("terminated_by_user_id");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.Property<DateTime?>("WorkCompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("work_completed_at_utc");
+
+                    b.HasKey("JobId")
+                        .HasName("pk_jobs");
+
+                    b.HasIndex("BookingId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_jobs_booking");
+
+                    b.HasIndex("ProviderId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_jobs_one_active_provider")
+                        .HasFilter("status IN ('Pending','InProgress','AwaitingConfirmation','Disputed')");
+
+                    b.HasIndex("BookingId", "ProviderId");
+
+                    b.HasIndex("ProviderId", "CreatedAtUtc", "JobId")
+                        .HasDatabaseName("ix_jobs_provider_history");
+
+                    b.ToTable("jobs", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_jobs_lifecycle", "(status = 'Pending' AND started_at_utc IS NULL AND work_completed_at_utc IS NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NULL AND admin_verified_at_utc IS NULL) OR (status = 'InProgress' AND started_at_utc IS NOT NULL AND work_completed_at_utc IS NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NULL AND admin_verified_at_utc IS NULL) OR (status = 'AwaitingConfirmation' AND started_at_utc IS NOT NULL AND work_completed_at_utc IS NOT NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NULL AND admin_verified_at_utc IS NULL) OR (status = 'Disputed' AND started_at_utc IS NOT NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NULL AND admin_verified_at_utc IS NULL) OR (status = 'Completed' AND started_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NULL AND ((confirmed_at_utc IS NOT NULL AND admin_verified_at_utc IS NULL AND admin_verified_by_user_id IS NULL) OR (confirmed_at_utc IS NULL AND admin_verified_at_utc IS NOT NULL AND admin_verified_by_user_id IS NOT NULL))) OR (status = 'Cancelled' AND started_at_utc IS NULL AND work_completed_at_utc IS NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND terminated_at_utc IS NULL AND admin_verified_at_utc IS NULL) OR (status = 'Terminated' AND started_at_utc IS NOT NULL AND confirmed_at_utc IS NULL AND cancelled_at_utc IS NULL AND terminated_at_utc IS NOT NULL AND terminated_by_user_id IS NOT NULL AND admin_verified_at_utc IS NULL)");
+
+                            t.HasCheckConstraint("ck_jobs_status", "status IN ('Pending','InProgress','AwaitingConfirmation','Disputed','Completed','Cancelled','Terminated')");
+
+                            t.HasCheckConstraint("ck_jobs_timestamps", "updated_at_utc >= created_at_utc AND (started_at_utc IS NULL OR started_at_utc >= created_at_utc) AND (work_completed_at_utc IS NULL OR work_completed_at_utc >= started_at_utc) AND (confirmed_at_utc IS NULL OR confirmed_at_utc >= work_completed_at_utc) AND (admin_verified_at_utc IS NULL OR admin_verified_at_utc >= started_at_utc) AND (terminated_at_utc IS NULL OR terminated_at_utc >= started_at_utc)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobFinancialAmount", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<DateTime>("ApprovedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("approved_at_utc");
+
+                    b.Property<Guid>("ApprovedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("approved_by_user_id");
+
+                    b.Property<decimal>("LabourLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("labour_lkr");
+
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
+
+                    b.HasKey("JobId");
+
+                    b.HasIndex("LabourPriceVersionId");
+
+                    b.ToTable("job_financial_amounts", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_job_financial_labour", "CAST(labour_lkr AS numeric) > 0 AND labour_lkr <= 9999999999.99");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobIssue", b =>
+                {
+                    b.Property<Guid>("IssueId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("issue_id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("category");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("description");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<DateTime>("ReportedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reported_at_utc");
+
+                    b.Property<Guid>("ReportedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reported_by_user_id");
+
+                    b.HasKey("IssueId");
+
+                    b.HasIndex("JobId", "ReportedAtUtc", "IssueId");
+
+                    b.ToTable("job_issues", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_job_issues_category", "category IN ('ProviderLeft','WorkIncomplete','ProviderNotResponding','Other')");
+
+                            t.HasCheckConstraint("ck_job_issues_description", "length(trim(description)) BETWEEN 3 AND 2000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobPayment", b =>
+                {
+                    b.Property<Guid>("PaymentId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_id");
+
+                    b.Property<decimal>("CommissionLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("commission_lkr");
+
+                    b.Property<Guid>("CommissionVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("commission_version_id");
+
+                    b.Property<Guid?>("ConfirmedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("confirmed_by_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("CustomerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_user_id");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_simulated");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<decimal>("LabourLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("labour_lkr");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)")
+                        .HasColumnName("method");
+
+                    b.Property<decimal>("NetCardEarningsLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("net_card_earnings_lkr");
+
+                    b.Property<DateTime?>("PaidAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("paid_at_utc");
+
+                    b.Property<decimal>("PreviousCommissionDeductedLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("previous_commission_deducted_lkr");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<decimal>("TotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("total_lkr");
+
+                    b.Property<decimal>("TransportLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("transport_lkr");
+
+                    b.HasKey("PaymentId");
+
+                    b.HasIndex("CommissionVersionId");
+
+                    b.HasIndex("JobId")
+                        .IsUnique()
+                        .HasFilter("status <> 'Failed'");
+
+                    b.HasIndex("ProviderId", "CreatedAtUtc", "PaymentId");
+
+                    b.ToTable("job_payments", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_payment_amounts", "CAST(labour_lkr AS numeric) > 0 AND CAST(transport_lkr AS numeric) >= 0 AND total_lkr = labour_lkr + transport_lkr AND CAST(commission_lkr AS numeric) >= 0 AND CAST(previous_commission_deducted_lkr AS numeric) >= 0 AND CAST(net_card_earnings_lkr AS numeric) >= 0");
+
+                            t.HasCheckConstraint("ck_payment_method_status", "(method = 'Cash' AND status IN ('AwaitingCashConfirmation','Paid') AND NOT is_simulated) OR (method = 'Card' AND status IN ('Pending','Failed','Paid') AND is_simulated)");
+
+                            t.HasCheckConstraint("ck_payment_paid", "(status = 'Paid' AND paid_at_utc IS NOT NULL) OR (status <> 'Paid' AND paid_at_utc IS NULL AND CAST(commission_lkr AS numeric) = 0 AND CAST(previous_commission_deducted_lkr AS numeric) = 0 AND CAST(net_card_earnings_lkr AS numeric) = 0)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobRating", b =>
+                {
+                    b.Property<Guid>("RatingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("rating_id");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("direction");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<string>("ModerationStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("moderation_status");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<DateTime?>("PublishedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at_utc");
+
+                    b.Property<string>("ReportReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("report_reason");
+
+                    b.Property<DateTime?>("ReportedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reported_at_utc");
+
+                    b.Property<Guid?>("ReportedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reported_by_user_id");
+
+                    b.Property<string>("ReviewText")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("review_text");
+
+                    b.Property<Guid>("ReviewedUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewed_user_id");
+
+                    b.Property<Guid>("ReviewerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewer_user_id");
+
+                    b.Property<int>("Stars")
+                        .HasColumnType("integer")
+                        .HasColumnName("stars");
+
+                    b.Property<DateTime>("SubmittedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at_utc");
+
+                    b.HasKey("RatingId");
+
+                    b.HasIndex("ReviewerUserId");
+
+                    b.HasIndex("JobId", "Direction")
+                        .IsUnique();
+
+                    b.HasIndex("ProviderId", "Direction", "PublishedAtUtc", "ModerationStatus");
+
+                    b.HasIndex("ReviewedUserId", "Direction", "PublishedAtUtc", "ModerationStatus");
+
+                    b.ToTable("job_ratings", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_job_rating_direction", "direction IN ('CustomerToProvider','ProviderToCustomer')");
+
+                            t.HasCheckConstraint("ck_job_rating_distinct_users", "reviewer_user_id <> reviewed_user_id");
+
+                            t.HasCheckConstraint("ck_job_rating_moderation", "moderation_status IN ('Clear','Reported','Hidden')");
+
+                            t.HasCheckConstraint("ck_job_rating_stars", "stars BETWEEN 1 AND 5");
+
+                            t.HasCheckConstraint("ck_job_rating_text", "review_text IS NULL OR char_length(review_text) BETWEEN 1 AND 2000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobRatingModeration", b =>
+                {
+                    b.Property<Guid>("ModerationId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("moderation_id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("new_status");
+
+                    b.Property<string>("PreviousStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("previous_status");
+
+                    b.Property<Guid>("RatingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("rating_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.HasKey("ModerationId");
+
+                    b.HasIndex("RatingId", "CreatedAtUtc");
+
+                    b.ToTable("job_rating_moderation", "nearfix");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobResolution", b =>
+                {
+                    b.Property<Guid>("ResolutionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("resolution_id");
+
+                    b.Property<Guid>("AdminUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("admin_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("EvidenceSummary")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("evidence_summary");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("reason");
+
+                    b.HasKey("ResolutionId");
+
+                    b.HasIndex("JobId", "CreatedAtUtc", "ResolutionId");
+
+                    b.ToTable("job_resolutions", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_job_resolutions_evidence", "(outcome <> 'VerifiedCompletion' AND (evidence_summary IS NULL OR length(trim(evidence_summary)) BETWEEN 3 AND 2000)) OR (outcome = 'VerifiedCompletion' AND evidence_summary IS NOT NULL AND length(trim(evidence_summary)) BETWEEN 3 AND 2000)");
+
+                            t.HasCheckConstraint("ck_job_resolutions_outcome", "outcome IN ('ResumeWork','VerifiedCompletion','TerminateIncomplete','ContinueInvestigation')");
+
+                            t.HasCheckConstraint("ck_job_resolutions_reason", "length(trim(reason)) BETWEEN 3 AND 2000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobStatusHistory", b =>
+                {
+                    b.Property<Guid>("HistoryId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("history_id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("new_status");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("previous_status");
+
+                    b.HasKey("HistoryId")
+                        .HasName("pk_job_status_history");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("JobId", "CreatedAtUtc", "HistoryId")
+                        .HasDatabaseName("ix_job_status_history_job");
+
+                    b.ToTable("job_status_history", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_job_history_transition", "(previous_status IS NULL AND new_status = 'Pending') OR (previous_status IS NOT NULL AND ((previous_status = 'Pending' AND new_status IN ('InProgress','Cancelled')) OR (previous_status = 'InProgress' AND new_status IN ('AwaitingConfirmation','Disputed')) OR (previous_status = 'AwaitingConfirmation' AND new_status IN ('Completed','Disputed','Terminated')) OR (previous_status = 'Disputed' AND new_status IN ('InProgress','Completed','Terminated'))))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.NearFixComplaint", b =>
+                {
+                    b.Property<Guid>("ComplaintId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("complaint_id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("category");
+
+                    b.Property<string>("ComplainantRole")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("complainant_role");
+
+                    b.Property<Guid>("ComplainantUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("complainant_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("description");
+
+                    b.Property<string>("FinalResponse")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("final_response");
+
+                    b.Property<Guid>("IdempotencyKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<Guid?>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<Guid?>("RelatedJobIssueId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_job_issue_id");
+
+                    b.Property<Guid?>("RelatedRatingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_rating_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("ComplaintId");
+
+                    b.HasIndex("JobId");
+
+                    b.HasIndex("RelatedJobIssueId");
+
+                    b.HasIndex("RelatedRatingId");
+
+                    b.HasIndex("ComplainantUserId", "IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("ComplainantUserId", "CreatedAtUtc", "ComplaintId");
+
+                    b.HasIndex("Status", "Category", "ComplainantRole", "CreatedAtUtc");
+
+                    b.ToTable("complaints", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_complaints_category", "category IN ('PaymentIssue','CommissionIssue','UserBehaviour','FraudReport','TechnicalIssue','AccountIssue','Other')");
+
+                            t.HasCheckConstraint("ck_complaints_description", "length(trim(description)) BETWEEN 3 AND 4000");
+
+                            t.HasCheckConstraint("ck_complaints_final_response", "(status IN ('Pending','UnderReview') AND final_response IS NULL) OR (status IN ('Resolved','Rejected') AND final_response IS NOT NULL AND length(trim(final_response)) BETWEEN 3 AND 2000)");
+
+                            t.HasCheckConstraint("ck_complaints_references", "(related_job_issue_id IS NULL AND related_rating_id IS NULL) OR (job_id IS NOT NULL AND NOT (related_job_issue_id IS NOT NULL AND related_rating_id IS NOT NULL))");
+
+                            t.HasCheckConstraint("ck_complaints_role", "complainant_role IN ('Customer','Provider')");
+
+                            t.HasCheckConstraint("ck_complaints_status", "status IN ('Pending','UnderReview','Resolved','Rejected')");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.NearFixComplaintHistory", b =>
+                {
+                    b.Property<Guid>("HistoryId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("history_id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<string>("AdminReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("admin_reason");
+
+                    b.Property<Guid>("ComplaintId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("complaint_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("new_status");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("previous_status");
+
+                    b.Property<string>("UserResponse")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("user_response");
+
+                    b.HasKey("HistoryId");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("ComplaintId", "CreatedAtUtc", "HistoryId");
+
+                    b.ToTable("complaint_history", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_complaint_history_reason", "(new_status IN ('Pending','UnderReview') AND admin_reason IS NULL AND user_response IS NULL) OR (new_status IN ('Resolved','Rejected') AND admin_reason IS NOT NULL AND length(trim(admin_reason)) BETWEEN 3 AND 2000 AND user_response IS NOT NULL AND length(trim(user_response)) BETWEEN 3 AND 2000)");
+
+                            t.HasCheckConstraint("ck_complaint_history_status", "new_status IN ('Pending','UnderReview','Resolved','Rejected') AND (previous_status IS NULL OR previous_status IN ('Pending','UnderReview'))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.StartWorkRequest", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<DateTime?>("ReminderAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reminder_at_utc");
+
+                    b.Property<DateTime?>("ReminderSentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reminder_sent_at_utc");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resolved_by_user_id");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("RequestId")
+                        .HasName("pk_start_work_requests");
+
+                    b.HasIndex("JobId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_start_work_requests_active_job")
+                        .HasFilter("status = 'Pending'");
+
+                    b.HasIndex("JobId", "CreatedAtUtc")
+                        .HasDatabaseName("ix_start_work_requests_history");
+
+                    b.ToTable("start_work_requests", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_start_work_request_status", "status IN ('Pending','Approved','Rejected','Expired','Cancelled')");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.StartWorkRequestHistory", b =>
+                {
+                    b.Property<Guid>("HistoryId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("history_id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("new_status");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("previous_status");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.HasKey("HistoryId")
+                        .HasName("pk_start_work_request_history");
+
+                    b.HasIndex("RequestId", "CreatedAtUtc")
+                        .HasDatabaseName("ix_start_work_request_history_request");
+
+                    b.ToTable("start_work_request_history", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_start_work_history_status", "(previous_status IS NULL AND new_status = 'Pending') OR (previous_status = 'Pending' AND new_status IN ('Approved','Rejected','Expired','Cancelled'))");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.TransportSetting", b =>
+                {
+                    b.Property<Guid>("SettingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("setting_id");
+
+                    b.Property<decimal>("RateLkrPerKm")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("rate_lkr_per_km");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.Property<Guid>("UpdatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by_user_id");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid")
+                        .HasColumnName("version");
+
+                    b.HasKey("SettingId")
+                        .HasName("pk_transport_settings");
+
+                    b.ToTable("transport_settings", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_transport_settings_rate", "rate_lkr_per_km >= 0");
                         });
                 });
 
@@ -1048,9 +2112,18 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("description");
 
+                    b.Property<decimal?>("FixedLabourChargeLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("fixed_labour_charge_lkr");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean")
                         .HasColumnName("is_active");
+
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -1074,6 +2147,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("services", "nearfix", t =>
                         {
                             t.HasCheckConstraint("ck_services_description", "description IS NULL OR length(description) <= 2000");
+
+                            t.HasCheckConstraint("ck_services_fixed_labour_charge", "(fixed_labour_charge_lkr IS NULL AND labour_price_version_id IS NULL) OR (fixed_labour_charge_lkr > 0 AND fixed_labour_charge_lkr <= 9999999999.99 AND labour_price_version_id IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_services_name", "length(trim(name)) BETWEEN 1 AND 150");
 
@@ -1118,6 +2193,43 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ux_service_categories_name");
 
                     b.ToTable("service_categories", "nearfix");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("version_id");
+
+                    b.Property<decimal>("AmountLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount_lkr");
+
+                    b.Property<Guid>("ChangedByAdminUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("changed_by_admin_user_id");
+
+                    b.Property<DateTime>("EffectiveAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_at_utc");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_id");
+
+                    b.HasKey("VersionId")
+                        .HasName("pk_service_labour_charge_versions");
+
+                    b.HasIndex("ServiceId", "EffectiveAtUtc", "VersionId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_service_labour_charge_versions_history");
+
+                    b.ToTable("service_labour_charge_versions", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_service_labour_charge_versions_amount", "amount_lkr > 0 AND amount_lkr <= 9999999999.99");
+                        });
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
@@ -1211,6 +2323,17 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.ArrivalReport", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Booking", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "Customer")
@@ -1218,6 +2341,12 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("LabourPriceVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_bookings_labour_price_version");
 
                     b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", "Provider")
                         .WithMany()
@@ -1273,6 +2402,219 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Actor");
 
                     b.Navigation("Booking");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.CommissionAllocation", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.JobPayment", null)
+                        .WithMany()
+                        .HasForeignKey("CardPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.JobPayment", null)
+                        .WithMany()
+                        .HasForeignKey("DebtPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.CompletionReview", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.Job", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId", "ProviderId")
+                        .HasPrincipalKey("BookingId", "ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobFinancialAmount", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Modules.NearFix.Bookings.Models.JobFinancialAmount", "JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("LabourPriceVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_job_financial_amounts_labour_price_version");
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobIssue", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobPayment", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.CommissionRateVersion", null)
+                        .WithMany()
+                        .HasForeignKey("CommissionVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobRating", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", null)
+                        .WithMany()
+                        .HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewedUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobRatingModeration", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.JobRating", "Rating")
+                        .WithMany()
+                        .HasForeignKey("RatingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Rating");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobResolution", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.JobStatusHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "Actor")
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Actor");
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.NearFixComplaint", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ComplainantUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", null)
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.JobIssue", null)
+                        .WithMany()
+                        .HasForeignKey("RelatedJobIssueId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.JobRating", null)
+                        .WithMany()
+                        .HasForeignKey("RelatedRatingId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.NearFixComplaintHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.NearFixComplaint", null)
+                        .WithMany()
+                        .HasForeignKey("ComplaintId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.StartWorkRequest", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.StartWorkRequestHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.StartWorkRequest", "Request")
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Request");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderCategory", b =>
@@ -1354,6 +2696,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_services_category");
 
                     b.Navigation("Category");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_service_labour_charge_versions_service");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>

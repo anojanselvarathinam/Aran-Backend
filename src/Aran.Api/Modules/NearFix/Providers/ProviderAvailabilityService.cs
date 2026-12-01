@@ -160,6 +160,7 @@ public sealed class ProviderAvailabilityService(AranDbContext db, NearFixService
     {
         var status = ProviderAvailabilityState.Resolve(provider, await jobs.ReadAsync(provider.ProviderId, ct));
         if (status == "Unknown") throw new ProviderJobStateUnavailableException();
+        if (status == "Available" && !await store.EligibleAccountAsync(provider.UserId, ct)) status = "Offline";
         return new(provider.ProviderId, status);
     }
     private static void RequireVerifiedActive(Provider provider)

@@ -1,8 +1,11 @@
 using System.Data;
+using System.ComponentModel.DataAnnotations;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.DTOs;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.DTOs;
+using Aran.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.NearFix.Bookings.Services;
@@ -13,7 +16,8 @@ public sealed class BookingProblem(int status, string message) : Exception(messa
 }
 
 public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore providerStore,
-    IProviderJobState jobs, IHttpContextAccessor context, TimeProvider clock)
+    IProviderJobState jobs, IHttpContextAccessor context, TimeProvider clock, JobLifecycle jobLifecycle,
+    NotificationService? notifications = null)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
 
@@ -26,16 +30,24 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             ?? throw new BookingProblem(400, "Provider is not eligible.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
             request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         var now = Now;
+        var rate = await ConsentedRateAsync(request.TransportRateConsentVersion, ct);
         var booking = new Booking
         {
             BookingId = Guid.NewGuid(), CustomerUserId = actor, ProviderId = provider.ProviderId,
             ServiceId = request.ServiceId.Value, WorkDescription = request.WorkDescription!.Trim(),
+            AgreedLabourChargeLkr = labourCharge, LabourPriceVersionId = labourPriceVersion,
             CustomerLatitude = request.CustomerLatitude.Value, CustomerLongitude = request.CustomerLongitude.Value,
-            PreferredAtUtc = request.PreferredAtUtc!.Value, CreatedAtUtc = now, UpdatedAtUtc = now
+            PreferredAtUtc = request.BookingType == BookingTypes.Instant
+                ? now.AddTicks(10) : request.PreferredAtUtc!.Value,
+            BookingType = ClassifyType(request, now), CreatedAtUtc = now, UpdatedAtUtc = now,
+            AgreedTransportRateLkrPerKm = rate?.RateLkrPerKm,
+            TransportRateConsentVersion = rate?.Version
         };
         db.Bookings.Add(booking);
         Record(booking, null, BookingStatuses.Pending, actor, null, now);
+        Notify(provider.UserId, NotificationType.NearFixBookingRequested, booking.BookingId, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return ToResponse(booking);
@@ -72,7 +84,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             .GroupBy(x => x.Status).Select(x => new { Status = x.Key, Count = x.Count() }).ToArrayAsync(ct);
         int Count(string status) => counts.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
         return new(Count(BookingStatuses.Pending), Count(BookingStatuses.Accepted),
-            Count(BookingStatuses.Rejected), Count(BookingStatuses.Cancelled), Count(BookingStatuses.Expired));
+            Count(BookingStatuses.Rejected), Count(BookingStatuses.Cancelled), Count(BookingStatuses.Expired),
+            Count(BookingStatuses.Terminated));
     }
 
     public async Task<BookingResponse> EditAsync(Guid id, BookingWriteRequest request, CancellationToken ct)
@@ -83,6 +96,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var booking = await OwnedAsync(id, actor, false, ct);
         var provider = await providerStore.LockAsync(booking.ProviderId, ct)
             ?? throw new BookingProblem(409, "Provider is unavailable.");
+        await db.Entry(booking).ReloadAsync(ct);
         if (ExpireIfDue(booking, Now))
         {
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
@@ -92,11 +106,19 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(409, "Only a pending booking may be edited; provider cannot change.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
             request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         booking.ServiceId = request.ServiceId.Value;
+        booking.AgreedLabourChargeLkr = labourCharge;
+        booking.LabourPriceVersionId = labourPriceVersion;
         booking.WorkDescription = request.WorkDescription!.Trim();
         booking.CustomerLatitude = request.CustomerLatitude.Value;
         booking.CustomerLongitude = request.CustomerLongitude.Value;
-        booking.PreferredAtUtc = request.PreferredAtUtc!.Value;
+        booking.PreferredAtUtc = request.BookingType == BookingTypes.Instant
+            ? Now.AddTicks(10) : request.PreferredAtUtc!.Value;
+        booking.BookingType = ClassifyType(request, Now);
+        var rate = await ConsentedRateAsync(request.TransportRateConsentVersion, ct);
+        booking.AgreedTransportRateLkrPerKm = rate?.RateLkrPerKm;
+        booking.TransportRateConsentVersion = rate?.Version;
         booking.UpdatedAtUtc = Now;
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(booking);
@@ -109,16 +131,43 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var booking = await OwnedAsync(id, actor, true, ct);
         var provider = await providerStore.LockAsync(booking.ProviderId, ct)
             ?? throw new BookingProblem(409, "Provider is unavailable.");
+        await db.Entry(booking).ReloadAsync(ct);
         if (ExpireIfDue(booking, Now))
         {
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             throw new BookingProblem(409, "Booking expired.");
         }
         if (booking.Status != BookingStatuses.Pending) throw new BookingProblem(409, "Booking is not pending.");
+        if (booking.BookingType == BookingTypes.Legacy)
+            throw new BookingProblem(409, "Legacy booking requires customer review before acceptance.");
+        if (booking.BookingType != BookingTypes.Instant && booking.PreferredAtUtc <= Now)
+            throw new BookingProblem(409, "Scheduled service time has passed.");
+        // Serialize acceptance with Admin rate updates when a setting exists.
+        var currentRate = db.Database.IsNpgsql()
+            ? (await db.TransportSettings.FromSqlInterpolated(
+                $"SELECT * FROM nearfix.transport_settings WHERE setting_id = {TransportSettingService.SettingId} FOR UPDATE")
+                .AsNoTracking().ToListAsync(ct)).SingleOrDefault()
+            : await db.TransportSettings.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.SettingId == TransportSettingService.SettingId, ct);
+        if (currentRate is not null && booking.TransportRateConsentVersion != currentRate.Version)
+            throw new BookingProblem(409, "Transport rate changed; customer must renew consent by editing the pending booking.");
         await EnsureEligibleAsync(provider, booking.CustomerUserId, booking.ServiceId,
             booking.CustomerLatitude, booking.CustomerLongitude, ct);
         var now = Now;
         Transition(booking, BookingStatuses.Accepted, actor, null, now);
+        var (window, reminder) = booking.BookingType switch
+        {
+            BookingTypes.Advance => (TimeSpan.FromHours(2), TimeSpan.FromMinutes(15)),
+            BookingTypes.SameDay => (TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(5)),
+            _ => (TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1))
+        };
+        var deadline = now.Add(window);
+        if (booking.BookingType != BookingTypes.Instant && deadline > booking.PreferredAtUtc)
+            deadline = booking.PreferredAtUtc;
+        booking.CancellationDeadlineAtUtc = deadline;
+        booking.CancellationReminderAtUtc = deadline.Subtract(reminder);
+        await jobLifecycle.CreateAsync(booking, actor, now, ct);
+        Notify(booking.CustomerUserId, NotificationType.NearFixBookingAccepted, booking.BookingId, ct);
         var others = await db.Bookings.Where(x => x.ProviderId == provider.ProviderId
             && x.BookingId != id && x.Status == BookingStatuses.Pending).ToArrayAsync(ct);
         foreach (var other in others)
@@ -126,6 +175,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             if (!ExpireIfDue(other, now))
                 Transition(other, BookingStatuses.Rejected, null,
                     "Provider accepted another booking.", now);
+            if (other.Status == BookingStatuses.Rejected)
+                Notify(other.CustomerUserId, NotificationType.NearFixBookingRejected, other.BookingId, ct);
         }
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(booking);
@@ -138,6 +189,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var booking = await OwnedAsync(id, actor, true, ct);
         _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
         if (ExpireIfDue(booking, Now))
         {
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
@@ -145,6 +197,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         }
         if (booking.Status != BookingStatuses.Pending) throw new BookingProblem(409, "Booking is not pending.");
         Transition(booking, BookingStatuses.Rejected, actor, cleanReason, Now);
+        Notify(booking.CustomerUserId, NotificationType.NearFixBookingRejected, booking.BookingId, ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(booking);
     }
@@ -152,11 +205,11 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
     public async Task<BookingResponse> CancelAsync(Guid id, string? reason, CancellationToken ct)
     {
         var actor = await IdentityAsync(ct);
-        var cleanReason = ValidateReason(reason);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var booking = await db.Bookings.SingleOrDefaultAsync(x => x.BookingId == id, ct)
             ?? throw new BookingProblem(404, "Booking not found.");
         var provider = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
         var customer = booking.CustomerUserId == actor && await HasRoleAsync(actor, "normal_user", "shared", ct);
         var assignedProvider = provider?.UserId == actor && await HasRoleAsync(actor, "service_provider", "nearfix", ct);
         if (!customer && !assignedProvider) throw new BookingProblem(404, "Booking not found.");
@@ -165,9 +218,42 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             throw new BookingProblem(409, "Booking expired.");
         }
+        if (booking.Status == BookingStatuses.Cancelled) return ToResponse(booking);
         if (booking.Status != BookingStatuses.Accepted && !(customer && booking.Status == BookingStatuses.Pending))
             throw new BookingProblem(409, "Booking cannot be cancelled.");
-        Transition(booking, BookingStatuses.Cancelled, actor, cleanReason, Now);
+        var now = Now;
+        var mandatoryReason = assignedProvider || booking.ArrivalVerified
+            || booking.Status == BookingStatuses.Accepted && booking.CancellationDeadlineAtUtc is null
+            || booking.CancellationDeadlineAtUtc <= now;
+        var cleanReason = mandatoryReason || reason is not null ? ValidateReason(reason) : null;
+        if (booking.Status == BookingStatuses.Accepted)
+        {
+            var job = await db.Jobs.SingleOrDefaultAsync(x => x.BookingId == id, ct)
+                ?? throw new BookingProblem(409, "Accepted booking has no job.");
+            if (job.Status != JobStatuses.Pending)
+                throw new BookingProblem(409, "Work has started; normal cancellation is unavailable.");
+            jobLifecycle.Transition(job, JobStatuses.Pending, JobStatuses.Cancelled, actor, now);
+            var activeRequests = await db.StartWorkRequests.Where(x => x.JobId == job.JobId
+                && x.Status == StartWorkRequestStatuses.Pending).ToArrayAsync(ct);
+            foreach (var request in activeRequests)
+            {
+                request.Status = StartWorkRequestStatuses.Cancelled;
+                request.UpdatedAtUtc = now;
+                request.ResolvedByUserId = actor;
+                request.Reason = "Booking cancelled.";
+                db.StartWorkRequestHistory.Add(new StartWorkRequestHistory { HistoryId = Guid.NewGuid(),
+                    RequestId = request.RequestId, PreviousStatus = StartWorkRequestStatuses.Pending,
+                    NewStatus = StartWorkRequestStatuses.Cancelled, ActorUserId = actor,
+                    Reason = request.Reason, CreatedAtUtc = now });
+            }
+        }
+        Transition(booking, BookingStatuses.Cancelled, actor, cleanReason, now);
+        booking.CancelledByUserId = actor;
+        // Billing requires confirmed arrival and an approved one-way road distance.
+        // No road-distance source is configured, so a claim remains non-chargeable.
+        booking.TransportChargeEligible = false;
+        Notify(customer ? provider!.UserId : booking.CustomerUserId,
+            NotificationType.NearFixBookingCancelled, booking.BookingId, ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(booking);
     }
@@ -267,6 +353,21 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(409, "Provider is not available.");
     }
 
+    private async Task<(decimal Amount, Guid Version)> ConfirmLabourPriceAsync(
+        BookingWriteRequest request, Guid serviceId, CancellationToken ct)
+    {
+        var service = db.Database.IsNpgsql()
+            ? await db.Services.FromSqlInterpolated($"SELECT * FROM nearfix.services WHERE service_id = {serviceId} FOR SHARE")
+                .AsNoTracking().SingleOrDefaultAsync(ct)
+            : await db.Services.AsNoTracking().SingleOrDefaultAsync(x => x.ServiceId == serviceId, ct);
+        if (service?.FixedLabourChargeLkr is not decimal currentAmount
+            || service.LabourPriceVersionId is not Guid currentVersion)
+            throw new BookingProblem(409, "This service does not have an Admin-configured labour charge yet.");
+        if (request.LabourPriceVersionId != currentVersion || request.VisibleLabourChargeLkr != currentAmount)
+            throw new BookingProblem(409, "The service labour charge changed. Refresh the service and reconfirm the current price.");
+        return (currentAmount, currentVersion);
+    }
+
     private async Task<Guid> IdentityAsync(CancellationToken ct)
     {
         var principal = context.HttpContext?.User;
@@ -340,6 +441,11 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
     {
         if (booking.Status != BookingStatuses.Pending || booking.CreatedAtUtc > now.AddHours(-24)) return false;
         Transition(booking, BookingStatuses.Expired, null, "Pending request expired after 24 hours.", now);
+        Notify(booking.CustomerUserId, NotificationType.NearFixBookingExpired, booking.BookingId, default);
+        var providerUser = booking.Provider?.UserId
+            ?? db.Providers.Local.FirstOrDefault(x => x.ProviderId == booking.ProviderId)?.UserId;
+        if (providerUser is Guid recipient)
+            Notify(recipient, NotificationType.NearFixBookingExpired, booking.BookingId, default);
         return true;
     }
 
@@ -358,6 +464,9 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         => db.BookingStatusHistory.Add(new BookingStatusHistory { HistoryId = Guid.NewGuid(), BookingId = booking.BookingId,
             PreviousStatus = previous, NewStatus = next, ActorUserId = actor, Reason = reason, CreatedAtUtc = now });
 
+    private void Notify(Guid recipient, NotificationType type, Guid reference, CancellationToken ct)
+        => notifications?.Stage(new NotificationWriteRequest(recipient, type, reference), ct);
+
     private void ValidateWrite(BookingWriteRequest request)
     {
         if (request.ProviderId is null || request.ProviderId == Guid.Empty
@@ -365,8 +474,36 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             || request.WorkDescription?.Trim() is not { Length: > 0 and <= 2000 }
             || request.CustomerLatitude is not double lat || !double.IsFinite(lat) || lat is < -90 or > 90
             || request.CustomerLongitude is not double lon || !double.IsFinite(lon) || lon is < -180 or > 180
-            || request.PreferredAtUtc is not DateTime preferred || preferred.Kind != DateTimeKind.Utc || preferred <= Now)
+            || (request.BookingType == BookingTypes.Instant
+                ? request.PreferredAtUtc is not null
+                : request.PreferredAtUtc is not DateTime preferred || preferred.Kind != DateTimeKind.Utc || preferred <= Now)
+            || request.BookingType is not null and not (BookingTypes.Advance or BookingTypes.SameDay or BookingTypes.Instant))
             throw new BookingProblem(400, "Invalid booking request.");
+    }
+
+    private static string ClassifyType(BookingWriteRequest request, DateTime now)
+    {
+        if (request.BookingType == BookingTypes.Instant) return BookingTypes.Instant;
+        var localNow = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(now, "Asia/Colombo").Date;
+        var localPreferred = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(request.PreferredAtUtc!.Value, "Asia/Colombo").Date;
+        var type = localPreferred > localNow ? BookingTypes.Advance : BookingTypes.SameDay;
+        if (request.BookingType is not null && request.BookingType != type)
+            throw new BookingProblem(400, "Booking type does not match the Sri Lankan service date.");
+        return type;
+    }
+
+    private async Task<TransportSetting?> ConsentedRateAsync(Guid? version, CancellationToken ct)
+    {
+        var rate = await db.TransportSettings.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.SettingId == TransportSettingService.SettingId, ct);
+        if (rate is null)
+        {
+            if (version.HasValue) throw new BookingProblem(409, "Transport rate is not configured.");
+            return null;
+        }
+        if (version != rate.Version)
+            throw new BookingProblem(409, "Customer must consent to the current transport rate version.");
+        return rate;
     }
 
     private static string ValidateReason(string? value)
@@ -382,14 +519,19 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
     private static void ValidateStatusFilter(string? status)
     {
         if (status is not null && status is not (BookingStatuses.Pending or BookingStatuses.Accepted
-            or BookingStatuses.Rejected or BookingStatuses.Cancelled or BookingStatuses.Expired))
+            or BookingStatuses.Rejected or BookingStatuses.Cancelled or BookingStatuses.Expired
+            or BookingStatuses.Terminated))
             throw new BookingProblem(400, "Invalid status filter.");
     }
 
-    private static BookingResponse ToResponse(Booking x) => new(x.BookingId, x.CustomerUserId, x.ProviderId,
+    private static BookingResponse ToResponse(Booking x) => new BookingResponse(x.BookingId, x.CustomerUserId, x.ProviderId,
         x.ServiceId, x.WorkDescription, x.CustomerLatitude, x.CustomerLongitude, x.PreferredAtUtc,
         x.Status, x.Reason, x.CreatedAtUtc, x.UpdatedAtUtc, x.AcceptedAtUtc, x.RejectedAtUtc,
-        x.CancelledAtUtc, x.ExpiredAtUtc);
+        x.CancelledAtUtc, x.ExpiredAtUtc, x.BookingType, x.CancellationDeadlineAtUtc,
+        x.CancellationReminderAtUtc, x.CancelledByUserId, x.ArrivalVerified,
+        x.TransportChargeEligible, x.AgreedTransportRateLkrPerKm, x.TransportRateConsentVersion, x.AgreedDistanceKm,
+        x.AgreedTransportChargeLkr, x.TerminatedAtUtc) with
+        { AgreedLabourChargeLkr = x.AgreedLabourChargeLkr, LabourPriceVersionId = x.LabourPriceVersionId };
 
     private static BookingMessageResponse ToResponse(BookingMessage x) => new(x.MessageId, x.BookingId,
         x.SenderUserId, x.Content, x.IsRead, x.ReadAtUtc, x.CreatedAtUtc);

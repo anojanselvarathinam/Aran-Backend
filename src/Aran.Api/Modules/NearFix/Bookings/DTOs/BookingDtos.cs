@@ -9,19 +9,37 @@ public sealed class BookingWriteRequest
     [Required, StringLength(2000, MinimumLength = 1)] public string? WorkDescription { get; init; }
     [Required, Range(-90, 90)] public double? CustomerLatitude { get; init; }
     [Required, Range(-180, 180)] public double? CustomerLongitude { get; init; }
-    [Required] public DateTime? PreferredAtUtc { get; init; }
+    public DateTime? PreferredAtUtc { get; init; }
+    public string? BookingType { get; init; }
+    public Guid? TransportRateConsentVersion { get; init; }
+    public decimal? VisibleLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
 }
 
 public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid ProviderId, Guid ServiceId,
     string WorkDescription, double CustomerLatitude, double CustomerLongitude, DateTime PreferredAtUtc,
     string Status, string? Reason, DateTime CreatedAtUtc, DateTime UpdatedAtUtc,
-    DateTime? AcceptedAtUtc, DateTime? RejectedAtUtc, DateTime? CancelledAtUtc, DateTime? ExpiredAtUtc);
+    DateTime? AcceptedAtUtc, DateTime? RejectedAtUtc, DateTime? CancelledAtUtc, DateTime? ExpiredAtUtc,
+    string BookingType, DateTime? CancellationDeadlineAtUtc, DateTime? CancellationReminderAtUtc,
+    Guid? CancelledByUserId, bool ArrivalVerified, bool TransportChargeEligible,
+    decimal? AgreedTransportRateLkrPerKm, Guid? TransportRateConsentVersion,
+    decimal? AgreedDistanceKm, decimal? AgreedTransportChargeLkr,
+    DateTime? TerminatedAtUtc = null)
+{
+    public decimal? AgreedLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
 
 public sealed record BookingPage(BookingResponse[] Items, int Page, int PageSize);
-public sealed record BookingDashboard(int Pending, int Accepted, int Rejected, int Cancelled, int Expired);
+public sealed record BookingDashboard(int Pending, int Accepted, int Rejected, int Cancelled, int Expired,
+    int Terminated = 0);
 public sealed class BookingReasonRequest
 {
     [Required, StringLength(1000, MinimumLength = 3)] public string? Reason { get; init; }
+}
+public sealed class BookingCancellationRequest
+{
+    public string? Reason { get; init; }
 }
 public sealed class BookingMessageRequest
 {

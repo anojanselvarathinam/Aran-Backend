@@ -7,6 +7,15 @@ public static class BookingStatuses
     public const string Rejected = "Rejected";
     public const string Cancelled = "Cancelled";
     public const string Expired = "Expired";
+    public const string Terminated = "Terminated";
+}
+
+public static class BookingTypes
+{
+    public const string Legacy = "Legacy";
+    public const string Advance = "Advance";
+    public const string SameDay = "SameDay";
+    public const string Instant = "Instant";
 }
 
 public sealed class Booking
@@ -15,10 +24,23 @@ public sealed class Booking
     public Guid CustomerUserId { get; set; }
     public Guid ProviderId { get; set; }
     public Guid ServiceId { get; set; }
+    public decimal? AgreedLabourChargeLkr { get; set; }
+    public Guid? LabourPriceVersionId { get; set; }
     public string WorkDescription { get; set; } = string.Empty;
     public double CustomerLatitude { get; set; }
     public double CustomerLongitude { get; set; }
     public DateTime PreferredAtUtc { get; set; }
+    public string BookingType { get; set; } = BookingTypes.Advance;
+    public DateTime? CancellationDeadlineAtUtc { get; set; }
+    public DateTime? CancellationReminderAtUtc { get; set; }
+    public DateTime? CancellationReminderSentAtUtc { get; set; }
+    public Guid? CancelledByUserId { get; set; }
+    public bool ArrivalVerified { get; set; }
+    public bool TransportChargeEligible { get; set; }
+    public decimal? AgreedTransportRateLkrPerKm { get; set; }
+    public Guid? TransportRateConsentVersion { get; set; }
+    public decimal? AgreedDistanceKm { get; set; }
+    public decimal? AgreedTransportChargeLkr { get; set; }
     public string Status { get; set; } = BookingStatuses.Pending;
     public string? Reason { get; set; }
     public DateTime CreatedAtUtc { get; set; }
@@ -27,6 +49,7 @@ public sealed class Booking
     public DateTime? RejectedAtUtc { get; set; }
     public DateTime? CancelledAtUtc { get; set; }
     public DateTime? ExpiredAtUtc { get; set; }
+    public DateTime? TerminatedAtUtc { get; set; }
     public Infrastructure.Persistence.Entities.User Customer { get; set; } = null!;
     public Providers.Provider Provider { get; set; } = null!;
     public ServiceCategories.ServiceCatalogEntry Service { get; set; } = null!;

@@ -7,7 +7,10 @@ using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Bookings.Controllers;
 using Aran.Api.Modules.NearFix.Bookings.DTOs;
+using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.DTOs;
+using Aran.Api.Services;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -25,7 +28,7 @@ using Xunit;
 
 namespace Aran.UnitTests;
 
-public sealed class NearFixBookingHttpTests : IDisposable
+public sealed partial class NearFixBookingHttpTests : IDisposable
 {
     private readonly string _database = $"Data Source=booking-http-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
     private readonly SqliteConnection _anchor;
@@ -33,6 +36,7 @@ public sealed class NearFixBookingHttpTests : IDisposable
     private readonly SymmetricSecurityKey _key = new(RandomNumberGenerator.GetBytes(32));
     private readonly Guid _customer = Guid.NewGuid(), _other = Guid.NewGuid(), _providerUser = Guid.NewGuid();
     private readonly Guid _provider = Guid.NewGuid(), _service = Guid.NewGuid();
+    private readonly Guid _labourPriceVersion = Guid.NewGuid();
 
     public NearFixBookingHttpTests()
     {
@@ -53,7 +57,11 @@ public sealed class NearFixBookingHttpTests : IDisposable
                 Latitude = 0, Longitude = 0, ServiceRadiusKm = 30,
                 VerificationStatus = ProviderVerificationStatus.Verified, IsAvailable = true });
             db.ServiceCategories.Add(new ServiceCategory { CategoryId = category, Name = "Cleaning", IsActive = true });
-            db.Services.Add(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category, Name = "Home cleaning", IsActive = true });
+            db.Services.Add(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category, Name = "Home cleaning",
+                IsActive = true, FixedLabourChargeLkr = 5000m, LabourPriceVersionId = _labourPriceVersion });
+            db.ServiceLabourChargeVersions.Add(new ServiceLabourChargeVersion { VersionId = _labourPriceVersion,
+                ServiceId = _service, AmountLkr = 5000m, ChangedByAdminUserId = Guid.NewGuid(),
+                EffectiveAtUtc = DateTime.UtcNow.AddDays(-1) });
             db.ProviderServices.Add(new ProviderServiceRegistration { ProviderId = _provider, ServiceId = _service, IsActive = true });
             db.SaveChanges();
         }
@@ -67,6 +75,9 @@ public sealed class NearFixBookingHttpTests : IDisposable
                 services.AddScoped<ProviderAvailabilityStore>();
                 services.AddScoped<IProviderJobState, BookingJobState>();
                 services.AddScoped<BookingService>();
+                services.AddScoped<JobLifecycle>();
+                services.AddScoped<IJobService, JobService>();
+                services.AddScoped<NotificationService>();
                 services.AddSingleton<TimeProvider>(TimeProvider.System);
                 services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
                 {
@@ -108,7 +119,8 @@ public sealed class NearFixBookingHttpTests : IDisposable
         var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", new BookingWriteRequest
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
-            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2)
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _labourPriceVersion
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.Contains("no-store", created.Headers.CacheControl?.ToString());
@@ -120,6 +132,37 @@ public sealed class NearFixBookingHttpTests : IDisposable
         using var other = Client(_other, "normal_user", "shared");
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/nearfix/bookings/{booking.BookingId}")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await provider.GetAsync($"/api/nearfix/provider/bookings/{booking.BookingId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProviderCancellationRouteRequiresReasonAndReleasesJob()
+    {
+        using var customer = Client(_customer, "normal_user", "shared");
+        using var provider = Client(_providerUser, "service_provider", "nearfix");
+        var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", new BookingWriteRequest
+        {
+            ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
+            CustomerLatitude = 0, CustomerLongitude = 0,
+            PreferredAtUtc = DateTime.UtcNow.AddDays(2), VisibleLabourChargeLkr = 5000m,
+            LabourPriceVersionId = _labourPriceVersion
+        });
+        var booking = (await created.Content.ReadFromJsonAsync<BookingResponse>())!;
+        var path = $"/api/nearfix/provider/bookings/{booking.BookingId}";
+        Assert.Equal(HttpStatusCode.OK, (await provider.PatchAsync(path + "/accept", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await provider.PatchAsJsonAsync(path + "/cancel",
+            new BookingCancellationRequest())).StatusCode);
+        var cancelled = await provider.PatchAsJsonAsync(path + "/cancel",
+            new BookingCancellationRequest { Reason = "Cannot attend" });
+        Assert.Equal(HttpStatusCode.OK, cancelled.StatusCode);
+        Assert.False((await cancelled.Content.ReadFromJsonAsync<BookingResponse>())!.TransportChargeEligible);
+        using var db = Db();
+        Assert.Equal(JobStatuses.Cancelled, (await db.Jobs.SingleAsync()).Status);
+        Assert.Equal(1, await db.Notifications.CountAsync(x => x.UserId == _providerUser
+            && x.NotificationType == NotificationType.NearFixBookingRequested));
+        Assert.Equal(1, await db.Notifications.CountAsync(x => x.UserId == _customer
+            && x.NotificationType == NotificationType.NearFixBookingAccepted));
+        Assert.Equal(1, await db.Notifications.CountAsync(x => x.UserId == _customer
+            && x.NotificationType == NotificationType.NearFixBookingCancelled));
     }
 
     private SqliteConnection Open()
