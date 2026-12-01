@@ -23,7 +23,7 @@ public sealed class AuthenticationModelTests
         foreach (var entityType in new[]
                  {
                      typeof(User), typeof(Role), typeof(UserRole), typeof(UserCredential),
-                     typeof(UserProfile), typeof(EmailOtpChallenge)
+                     typeof(UserProfile), typeof(EmailOtpChallenge), typeof(AdminSession), typeof(AdminSessionRefreshToken)
                  })
         {
             var entity = Assert.IsAssignableFrom<IEntityType>(model.FindEntityType(entityType));
@@ -45,6 +45,11 @@ public sealed class AuthenticationModelTests
 
         var otp = model.FindEntityType(typeof(EmailOtpChallenge))!;
         Assert.Equal(5, otp.GetCheckConstraints().Count());
+        var sessions = model.FindEntityType(typeof(AdminSession))!;
+        Assert.Contains(sessions.GetIndexes(), index => index.GetDatabaseName() == "ix_admin_sessions_absolute_expires_at_utc");
+        var refreshTokens = model.FindEntityType(typeof(AdminSessionRefreshToken))!;
+        Assert.Contains(refreshTokens.GetIndexes(), index => index.IsUnique
+            && index.GetDatabaseName() == "ux_admin_session_refresh_tokens_token_hash");
     }
 
     [Fact]
@@ -78,7 +83,10 @@ public sealed class AuthenticationModelTests
             "20261130122300_AddNearFixRatings",
             "20261130122424_AddNearFixRatingParticipantKeys",
             "20261130125321_AddNearFixComplaints",
-            "20261130175147_AddNearFixServiceLabourPricing"
+            "20261130175147_AddNearFixServiceLabourPricing",
+            "20261201000100_EnforceMaximumTwoAdminAccounts",
+            "20261201113724_AddPersistedAdminSessions",
+            "20261201114749_AddAdminRefreshRotation"
         }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",

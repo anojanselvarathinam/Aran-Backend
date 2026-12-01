@@ -17,19 +17,22 @@ public sealed class AuthenticationController : ControllerBase
     private readonly IEmailOtpVerificationService _emailOtpVerificationService;
     private readonly JwtTokenService _jwtTokenService;
     private readonly ILogger<AuthenticationController> _logger;
+    private readonly IAdminSessionService _adminSessions;
 
     public AuthenticationController(
         ILoginService loginService,
         IEmailOtpRequestService emailOtpRequestService,
         IEmailOtpVerificationService emailOtpVerificationService,
         JwtTokenService jwtTokenService,
-        ILogger<AuthenticationController> logger)
+        ILogger<AuthenticationController> logger,
+        IAdminSessionService adminSessions)
     {
         _loginService = loginService;
         _emailOtpRequestService = emailOtpRequestService;
         _emailOtpVerificationService = emailOtpVerificationService;
         _jwtTokenService = jwtTokenService;
         _logger = logger;
+        _adminSessions = adminSessions;
     }
 
     [AllowAnonymous]
@@ -51,8 +54,10 @@ public sealed class AuthenticationController : ControllerBase
                 return Unauthorized(new { message = "Invalid email or OTP." });
 
             var token = _jwtTokenService.GenerateAccessToken(userId, result.Roles);
+            var session = token.AdminSessionId is Guid adminSessionId
+                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken) : null;
             return Ok(new LoginResponse(userId, token.AccessToken, "Bearer", token.ExpiresAtUtc,
-                result.Roles.Select(role => role.RoleCode).ToArray()));
+                result.Roles.Select(role => role.RoleCode).ToArray(), session?.RefreshToken, session?.AbsoluteExpiresAtUtc));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return SafeFailure(); }
@@ -115,12 +120,14 @@ public sealed class AuthenticationController : ControllerBase
             }
 
             var generatedToken = _jwtTokenService.GenerateAccessToken(userId, result.Roles);
+            var session = generatedToken.AdminSessionId is Guid adminSessionId
+                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken) : null;
             var response = new LoginResponse(
                 userId,
                 generatedToken.AccessToken,
                 "Bearer",
                 generatedToken.ExpiresAtUtc,
-                result.Roles.Select(role => role.RoleCode).ToArray());
+                result.Roles.Select(role => role.RoleCode).ToArray(), session?.RefreshToken, session?.AbsoluteExpiresAtUtc);
 
             return Ok(response);
         }
@@ -132,6 +139,63 @@ public sealed class AuthenticationController : ControllerBase
         catch (Exception)
         {
             return SafeFailure();
+        }
+    }
+
+    [AllowAnonymous]
+    [HttpPost("admin/refresh")]
+    [EnableRateLimiting("admin-refresh")]
+    [ProducesResponseType<AdminRefreshResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<AdminRefreshResponse>> RefreshAdminToken(
+        [FromBody] AdminRefreshRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await _adminSessions.RefreshAsync(request.RefreshToken, cancellationToken);
+            if (result is null) return Unauthorized(new { message = "The Admin session is invalid or expired." });
+            return Ok(new AdminRefreshResponse(result.AccessToken, "Bearer", result.AccessExpiresAtUtc,
+                result.RefreshToken, result.AbsoluteExpiresAtUtc));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            _logger.LogError("Admin token refresh failed due to an unexpected error.");
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Token refresh could not be completed." });
+        }
+    }
+
+    [Authorize(Policy = "SharedAdmin")]
+    [HttpPost("admin/activity")]
+    [EnableRateLimiting("admin-activity")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> RecordAdminActivity(CancellationToken cancellationToken)
+    {
+        if (!await _adminSessions.RecordActivityAsync(User, cancellationToken)) return Forbid();
+        return NoContent();
+    }
+
+    [Authorize]
+    [HttpPost("logout")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!await _adminSessions.LogoutAsync(User, cancellationToken)) return Forbid();
+            return NoContent();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            _logger.LogError("Admin logout failed due to an unexpected error.");
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Logout could not be completed." });
         }
     }
 

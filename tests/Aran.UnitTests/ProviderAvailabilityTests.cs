@@ -251,11 +251,12 @@ public sealed class ProviderAvailabilityTests : IDisposable
     [Fact]
     public async Task ReactivationRequiresInactivityReasonAndAdminApprovalAndReturnsOffline()
     {
-        using var owner = Client(_owner); using var admin = Client(_admin, true);
+        using var owner = Client(_owner);
         Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsync("/api/providers/me/reactivation-request", null)).StatusCode);
         await owner.PutAsJsonAsync(Route, new { status = "Offline" });
         _clock.Advance(TimeSpan.FromDays(14)); await Process();
         _clock.Advance(TimeSpan.FromDays(7)); await Process();
+        using var admin = Client(_admin, true);
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(Route)).StatusCode);
         var first = await owner.PostAsync("/api/providers/me/reactivation-request", null);
         Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
@@ -275,7 +276,7 @@ public sealed class ProviderAvailabilityTests : IDisposable
     [Fact]
     public async Task AdministrativeDeactivationCannotUseInactivityReactivationAndRejectPreservesHistory()
     {
-        using var owner = Client(_owner); using var admin = Client(_admin, true);
+        using var owner = Client(_owner);
         using (var db = Db())
         {
             await db.Providers.Where(x => x.ProviderId == _provider).ExecuteUpdateAsync(s => s
@@ -290,6 +291,7 @@ public sealed class ProviderAvailabilityTests : IDisposable
         await owner.PutAsJsonAsync(Route, new { status = "Offline" });
         _clock.Advance(TimeSpan.FromDays(14)); await Process();
         _clock.Advance(TimeSpan.FromDays(7)); await Process();
+        using var admin = Client(_admin, true);
         var item = (await (await owner.PostAsync("/api/providers/me/reactivation-request", null))
             .Content.ReadFromJsonAsync<ProviderReactivationRequest>())!;
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PatchAsJsonAsync(
@@ -341,11 +343,19 @@ public sealed class ProviderAvailabilityTests : IDisposable
         var client = _host.GetTestClient();
         if (!user.HasValue) return client;
         var role = admin ? "admin" : "service_provider"; var scope = admin ? "shared" : "nearfix";
+        var claims = new Dictionary<string, object> { ["sub"] = user.ToString()!, ["role"] = new[] { role },
+            ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } };
+        if (admin)
+        {
+            var sid = Guid.NewGuid(); var now = _clock.GetUtcNow().UtcDateTime; claims["sid"] = sid.ToString("D");
+            using var db = Db();
+            db.AdminSessions.Add(new AdminSession { SessionId = sid, UserId = user.Value, CreatedAtUtc = now,
+                LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) }); db.SaveChanges();
+        }
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "availability-tests", Audience = "availability-tests", Expires = DateTime.UtcNow.AddMinutes(5),
-            Claims = new Dictionary<string, object> { ["sub"] = user.ToString()!, ["role"] = new[] { role },
-                ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } },
+            Claims = claims,
             SigningCredentials = new SigningCredentials(_key, SecurityAlgorithms.HmacSha256)
         });
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);

@@ -13,7 +13,8 @@ using Aran.Api.Services;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
+var setupAdminCommand = args.Length == 1 && string.Equals(args[0], "setup-admin", StringComparison.Ordinal);
+var builder = WebApplication.CreateBuilder(setupAdminCommand ? Array.Empty<string>() : args);
 
 // Supabase PostgreSQL Connection
 var connectionString = builder.Configuration
@@ -28,6 +29,19 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddApiServices();
+
+// This explicit one-time terminal command exits before app construction, hosted services,
+// OpenAPI, or web-server startup. Ordinary startup never bootstraps an Admin.
+if (setupAdminCommand)
+{
+    await using var setupDb = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
+        .UseNpgsql(connectionString).Options);
+    var setupAudit = new AuditLogService(setupDb, TimeProvider.System);
+    var exitCode = await InitialAdminSetupCommand.RunAsync(setupDb, new PasswordHashingService(),
+        setupAudit, TimeProvider.System, connectionString);
+    Environment.ExitCode = exitCode;
+    return;
+}
 
 var jwtIssuer = builder.Configuration["Jwt:Issuer"];
 var jwtAudience = builder.Configuration["Jwt:Audience"];
@@ -175,6 +189,28 @@ builder.Services.AddRateLimiter(options =>
             });
     });
 
+    options.AddPolicy("admin-refresh", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var key = remoteIp is null ? "unknown" : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+        return RateLimitPartition.GetSlidingWindowLimiter(key, _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = 12, Window = TimeSpan.FromMinutes(1), SegmentsPerWindow = 6,
+            QueueLimit = 0, AutoReplenishment = true
+        });
+    });
+
+    options.AddPolicy("admin-activity", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        var key = remoteIp is null ? "unknown" : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+        return RateLimitPartition.GetSlidingWindowLimiter(key, _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = 20, Window = TimeSpan.FromMinutes(1), SegmentsPerWindow = 4,
+            QueueLimit = 0, AutoReplenishment = true
+        });
+    });
+
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
@@ -184,6 +220,8 @@ builder.Services.AddRateLimiter(options =>
         {
             "otp-request" => "Too many OTP requests. Try again later.",
             "otp-verify" => "Too many OTP verification attempts. Try again later.",
+            "admin-refresh" => "Too many Admin token refresh attempts. Try again later.",
+            "admin-activity" => "Too many Admin activity updates. Try again later.",
             _ => "Too many registration requests. Try again later."
         };
         await context.HttpContext.Response.WriteAsJsonAsync(

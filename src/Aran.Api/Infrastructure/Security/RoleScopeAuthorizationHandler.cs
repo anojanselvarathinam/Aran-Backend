@@ -1,6 +1,9 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Aran.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Aran.Api.Infrastructure.Security;
 
@@ -10,6 +13,14 @@ public sealed record RoleScopeRequirement(string RoleCode, string Scope)
 public sealed class RoleScopeAuthorizationHandler
     : AuthorizationHandler<RoleScopeRequirement>
 {
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _clock;
+
+    public RoleScopeAuthorizationHandler(IServiceScopeFactory scopeFactory, TimeProvider? clock = null)
+    {
+        _scopeFactory = scopeFactory;
+        _clock = clock ?? TimeProvider.System;
+    }
     private const string RoleClaimType = "role";
     private const string RoleScopesClaimType = "role_scopes";
 
@@ -23,21 +34,39 @@ public sealed class RoleScopeAuthorizationHandler
             ["volunteer"] = "rescuelink"
         };
 
-    protected override Task HandleRequirementAsync(
+    protected override async Task HandleRequirementAsync(
         AuthorizationHandlerContext context,
         RoleScopeRequirement requirement)
     {
         if (!TryReadConsistentRoleScopes(context.User, out var roleScopes))
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        if (roleScopes.Contains((requirement.RoleCode, requirement.Scope)))
+        if (!roleScopes.Contains((requirement.RoleCode, requirement.Scope))) return;
+
+        if (requirement.RoleCode == "admin")
         {
-            context.Succeed(requirement);
+            var subjects = context.User.Identities.Where(x => x.IsAuthenticated)
+                .SelectMany(x => x.FindAll("sub")).ToArray();
+            if (subjects.Length != 1 || !Guid.TryParse(subjects[0].Value, out var userId) || userId == Guid.Empty)
+                return;
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+            var now = _clock.GetUtcNow().UtcDateTime;
+            if (!await db.Users.AnyAsync(x => x.UserId == userId && x.AccountStatus == "active")
+                || !await db.UserRoles.AnyAsync(x => x.UserId == userId
+                    && x.Role.RoleCode == "admin" && x.Role.Scope == "shared")) return;
+            var sessionClaims = context.User.Identities.Where(x => x.IsAuthenticated)
+                .SelectMany(x => x.FindAll("sid")).ToArray();
+            if (sessionClaims.Length != 1 || !Guid.TryParse(sessionClaims[0].Value, out var sessionId)
+                || sessionId == Guid.Empty
+                || !await db.AdminSessions.AnyAsync(x => x.SessionId == sessionId && x.UserId == userId
+                    && x.RevokedAtUtc == null && x.AbsoluteExpiresAtUtc > now
+                    && x.LastActivityAtUtc > now.AddMinutes(-30))) return;
         }
 
-        return Task.CompletedTask;
+        context.Succeed(requirement);
     }
 
     private static bool TryReadConsistentRoleScopes(

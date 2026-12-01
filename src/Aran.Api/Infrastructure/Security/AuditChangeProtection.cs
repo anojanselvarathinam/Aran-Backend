@@ -32,6 +32,8 @@ internal static class AuditChangeProtection
             && field.Value.TryGetDecimal(out var charge) && charge is > 0 and <= 9999999999.99m,
         "status" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is
             "pending" or "active" or "inactive" or "suspended" or "Pending" or "Verified" or "Rejected",
+        "adminSessionRevoked" => field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        "adminSessionCreated" => field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         "roleCode" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is
             "admin" or "normal_user" or "service_provider" or "donor" or "volunteer",
         "scope" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is "shared" or "nearfix" or "rescuelink",

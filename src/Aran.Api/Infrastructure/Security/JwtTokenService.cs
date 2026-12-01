@@ -22,19 +22,23 @@ public sealed class JwtTokenService
     private readonly string _issuer;
     private readonly string _audience;
     private readonly SymmetricSecurityKey _signingKey;
+    private readonly TimeProvider _clock;
 
-    public JwtTokenService(IConfiguration configuration)
+    public JwtTokenService(IConfiguration configuration, TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
         _issuer = GetRequiredSetting(configuration, "Jwt:Issuer");
         _audience = GetRequiredSetting(configuration, "Jwt:Audience");
         _signingKey = CreateSigningKey(GetRequiredSetting(configuration, "Jwt:SigningKey"));
+        _clock = clock ?? TimeProvider.System;
     }
 
     public GeneratedJwtAccessToken GenerateAccessToken(
         Guid verifiedUserId,
-        IReadOnlyList<LoginRole> verifiedRoles)
+        IReadOnlyList<LoginRole> verifiedRoles,
+        Guid? existingAdminSessionId = null,
+        DateTimeOffset? expiresAtLimitUtc = null)
     {
         if (verifiedUserId == Guid.Empty)
         {
@@ -70,19 +74,26 @@ public sealed class JwtTokenService
             .Select(role => role.RoleScope)
             .ToArray();
 
+        var isAdmin = validatedRoles.Any(role => role.RoleCode == "admin");
+        if (existingAdminSessionId == Guid.Empty || existingAdminSessionId.HasValue && !isAdmin)
+            throw new ArgumentException("An existing session identifier is valid only for Admin tokens.", nameof(existingAdminSessionId));
+        var adminSessionId = isAdmin ? existingAdminSessionId ?? Guid.NewGuid() : (Guid?)null;
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             [JwtRegisteredClaimNames.Sub] = verifiedUserId.ToString("D"),
             [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
             ["role_scopes"] = roleScopes
         };
+        if (adminSessionId.HasValue) claims["sid"] = adminSessionId.Value.ToString("D");
 
         claims["role"] = validatedRoles
             .Select(role => role.RoleCode)
             .ToArray();
 
-        var issuedAtUtc = DateTimeOffset.UtcNow;
+        var issuedAtUtc = _clock.GetUtcNow();
         var expiresAtUtc = issuedAtUtc.Add(AccessTokenLifetime);
+        if (expiresAtLimitUtc is DateTimeOffset limit && limit < expiresAtUtc) expiresAtUtc = limit;
+        if (expiresAtUtc <= issuedAtUtc) throw new InvalidOperationException("The Admin session has expired.");
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Issuer = _issuer,
@@ -98,7 +109,7 @@ public sealed class JwtTokenService
 
         var encodedToken = new JsonWebTokenHandler().CreateToken(tokenDescriptor);
 
-        return new GeneratedJwtAccessToken(encodedToken, expiresAtUtc);
+        return new GeneratedJwtAccessToken(encodedToken, expiresAtUtc, adminSessionId);
     }
 
     private static string GetRequiredSetting(IConfiguration configuration, string key)
@@ -137,4 +148,4 @@ public sealed class JwtTokenService
     }
 }
 
-public sealed record GeneratedJwtAccessToken(string AccessToken, DateTimeOffset ExpiresAtUtc);
+public sealed record GeneratedJwtAccessToken(string AccessToken, DateTimeOffset ExpiresAtUtc, Guid? AdminSessionId = null);

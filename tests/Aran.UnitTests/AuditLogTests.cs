@@ -37,6 +37,9 @@ public sealed class AuditLogTests : IDisposable
     private readonly DbContextOptions<AranDbContext> _options;
     private readonly SymmetricSecurityKey _key = new(RandomNumberGenerator.GetBytes(32));
     private readonly TestClock _clock = new();
+    private readonly Guid _adminUserId = Guid.NewGuid();
+    private readonly Guid _adminRoleId = Guid.NewGuid();
+    private Guid _lastSessionId;
     private readonly IHost _host;
     private readonly HttpClient _client;
 
@@ -45,7 +48,15 @@ public sealed class AuditLogTests : IDisposable
         _connection.Open();
         SqliteTestCompatibility.Register(_connection);
         _options = new DbContextOptionsBuilder<AranDbContext>().UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options;
-        using (var db = new AranDbContext(_options)) db.Database.EnsureCreated();
+        using (var db = new AranDbContext(_options))
+        {
+            db.Database.EnsureCreated();
+            db.Roles.Add(new Role { RoleId = _adminRoleId, RoleCode = "admin", Scope = "shared" });
+            db.Users.Add(new User { UserId = _adminUserId, LoginIdentifier = "admin@example.test",
+                NormalizedLoginIdentifier = "admin@example.test", AccountStatus = "active" });
+            db.UserRoles.Add(new UserRole { UserId = _adminUserId, RoleId = _adminRoleId });
+            db.SaveChanges();
+        }
         _host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
         {
             services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
@@ -204,6 +215,52 @@ public sealed class AuditLogTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync(Route + suffix)).StatusCode);
     }
 
+    [Fact]
+    public async Task PersistedAdminRoleRevocationRejectsAnAlreadyIssuedJwt()
+    {
+        Authorize();
+        using (var db = new AranDbContext(_options))
+        {
+            var assignment = await db.UserRoles.SingleAsync(x => x.UserId == _adminUserId);
+            db.UserRoles.Remove(assignment);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(Route)).StatusCode);
+    }
+
+    [Fact]
+    public async Task MissingOrRevokedAdminSessionRejectsAnOtherwiseValidJwt()
+    {
+        Authorize(includeSession: false);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(Route)).StatusCode);
+        Authorize(includeSession: false, sessionClaim: "not-a-guid");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(Route)).StatusCode);
+        Authorize();
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(Route)).StatusCode);
+        using (var db = new AranDbContext(_options))
+        {
+            var session = await db.AdminSessions.SingleAsync(x => x.SessionId == _lastSessionId);
+            session.RevokedAtUtc = _clock.GetUtcNow().UtcDateTime;
+            session.RevocationReason = "logout";
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(Route)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ExpiredPersistedSessionRejectsAnOtherwiseValidJwt()
+    {
+        Authorize();
+        using (var db = new AranDbContext(_options))
+        {
+            var session = await db.AdminSessions.SingleAsync(x => x.SessionId == _lastSessionId);
+            session.CreatedAtUtc = _clock.GetUtcNow().UtcDateTime.AddHours(-24).AddSeconds(-2);
+            session.AbsoluteExpiresAtUtc = _clock.GetUtcNow().UtcDateTime.AddSeconds(-1);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(Route)).StatusCode);
+    }
+
     [Theory]
     [InlineData("POST", "")]
     [InlineData("PUT", "/00000000-0000-0000-0000-000000000001")]
@@ -304,7 +361,14 @@ public sealed class AuditLogTests : IDisposable
             ["Jwt:Issuer"] = "audit-tests", ["Jwt:Audience"] = "audit-tests",
             ["Jwt:SigningKey"] = Convert.ToBase64String(_key.Key)
         }).Build();
-        var token = new JwtTokenService(config).GenerateAccessToken(Guid.NewGuid(), [new LoginRole("admin", "shared")]);
+        var token = new JwtTokenService(config).GenerateAccessToken(_adminUserId, [new LoginRole("admin", "shared")]);
+        using (var db = new AranDbContext(_options))
+        {
+            var now = _clock.GetUtcNow().UtcDateTime;
+            db.AdminSessions.Add(new AdminSession { SessionId = token.AdminSessionId!.Value, UserId = _adminUserId,
+                CreatedAtUtc = now, LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) });
+            db.SaveChanges();
+        }
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
         var id = await Record(Event());
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(Route)).StatusCode);
@@ -548,9 +612,21 @@ public sealed class AuditLogTests : IDisposable
         AuditAction.Updated, AuditEntityType.User, Guid.NewGuid());
     private static JsonElement Json(string value) => JsonSerializer.Deserialize<JsonElement>(value);
 
-    private void Authorize(string role = "admin", string scope = "shared", bool wrongKey = false, bool expired = false)
+    private void Authorize(string role = "admin", string scope = "shared", bool wrongKey = false, bool expired = false,
+        bool includeSession = true, string? sessionClaim = null)
     {
         var key = wrongKey ? new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32)) : _key;
+        var principalUserId = role == "admin" && scope == "shared" ? _adminUserId : Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+        if (role == "admin" && scope == "shared" && includeSession)
+        {
+            using var db = new AranDbContext(_options);
+            var now = _clock.GetUtcNow().UtcDateTime;
+            db.AdminSessions.Add(new AdminSession { SessionId = sessionId, UserId = _adminUserId,
+                CreatedAtUtc = now, LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) });
+            db.SaveChanges();
+            _lastSessionId = sessionId;
+        }
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "audit-tests", Audience = "audit-tests",
@@ -559,10 +635,19 @@ public sealed class AuditLogTests : IDisposable
             SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256),
             Claims = new Dictionary<string, object>
             {
-                ["sub"] = Guid.NewGuid().ToString(), ["role"] = new[] { role },
+                ["sub"] = principalUserId.ToString(), ["role"] = new[] { role },
                 ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } }
             }
         });
+        if (role == "admin" && scope == "shared" && (includeSession || sessionClaim is not null))
+            token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+            {
+                Issuer = "audit-tests", Audience = "audit-tests", NotBefore = DateTime.UtcNow.AddMinutes(-10),
+                Expires = DateTime.UtcNow.AddMinutes(expired ? -1 : 10), SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256),
+                Claims = new Dictionary<string, object> { ["sub"] = principalUserId.ToString(), ["role"] = new[] { role },
+                    ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } },
+                    ["sid"] = sessionClaim ?? sessionId.ToString("D") }
+            });
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 

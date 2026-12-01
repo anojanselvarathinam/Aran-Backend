@@ -222,11 +222,19 @@ public sealed class ProviderServiceCoverageTests : IDisposable
         var client = _host.GetTestClient();
         if (!user.HasValue) return client;
         var role = admin ? "admin" : "service_provider"; var scope = admin ? "shared" : "nearfix";
+        var claims = new Dictionary<string, object> { ["sub"] = user.ToString()!, ["role"] = new[] { role },
+            ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } };
+        if (admin)
+        {
+            var sid = Guid.NewGuid(); var now = DateTime.UtcNow; claims["sid"] = sid.ToString("D");
+            using var db = Db();
+            db.AdminSessions.Add(new AdminSession { SessionId = sid, UserId = user.Value, CreatedAtUtc = now,
+                LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) }); db.SaveChanges();
+        }
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "service-tests", Audience = "service-tests", Expires = DateTime.UtcNow.AddMinutes(5),
-            Claims = new Dictionary<string, object> { ["sub"] = user.ToString()!, ["role"] = new[] { role },
-                ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } },
+            Claims = claims,
             SigningCredentials = new SigningCredentials(_key, SecurityAlgorithms.HmacSha256)
         });
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
