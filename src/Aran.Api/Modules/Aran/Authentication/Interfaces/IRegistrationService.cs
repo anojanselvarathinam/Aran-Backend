@@ -5,6 +5,8 @@ namespace Aran.Api.Controllers;
 public interface IRegistrationService
 {
     Task<RegistrationResult> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken);
+    Task<bool> VerifyOtpAsync(string email, string otp, CancellationToken cancellationToken);
+    Task ResendOtpAsync(string email, CancellationToken cancellationToken);
 }
 
 public enum RegistrationResultKind
@@ -12,7 +14,8 @@ public enum RegistrationResultKind
     Created,
     InvalidRole,
     Conflict,
-    RoleUnavailable
+    RoleUnavailable,
+    InvalidInput
 }
 
 public sealed record RegistrationResult(

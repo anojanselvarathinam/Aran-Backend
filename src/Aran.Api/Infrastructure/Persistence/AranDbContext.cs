@@ -51,6 +51,7 @@ public class AranDbContext : DbContext
     public DbSet<UserCredential> UserCredentials => Set<UserCredential>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
     public DbSet<EmailOtpChallenge> EmailOtpChallenges => Set<EmailOtpChallenge>();
+    public DbSet<RegistrationOtpChallenge> RegistrationOtpChallenges => Set<RegistrationOtpChallenge>();
     public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
     public DbSet<AdminSessionRefreshToken> AdminSessionRefreshTokens => Set<AdminSessionRefreshToken>();
 
@@ -210,6 +211,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new UserCredentialConfiguration());
         modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
         modelBuilder.ApplyConfiguration(new EmailOtpChallengeConfiguration());
+        modelBuilder.ApplyConfiguration(new RegistrationOtpChallengeConfiguration());
         modelBuilder.ApplyConfiguration(new AdminSessionConfiguration());
         modelBuilder.ApplyConfiguration(new AdminSessionRefreshTokenConfiguration());
     }

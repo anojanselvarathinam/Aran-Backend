@@ -327,6 +327,49 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.RegistrationOtpChallenge", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_attempts");
+
+                    b.Property<byte[]>("OtpHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("otp_hash");
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("registration_otp_challenges", "public", t =>
+                        {
+                            t.HasCheckConstraint("registration_otp_attempts_range", "failed_attempts BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("registration_otp_hash_length", "octet_length(otp_hash) = 32");
+
+                            t.HasCheckConstraint("registration_otp_valid_expiry", "expires_at > created_at");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
                 {
                     b.Property<Guid>("RoleId")
@@ -559,9 +602,22 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("display_name");
 
+                    b.Property<string>("MobileNumber")
+                        .HasMaxLength(12)
+                        .HasColumnType("text")
+                        .HasColumnName("mobile_number");
+
+                    b.Property<DateTimeOffset?>("PrivacyAcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("privacy_accepted_at_utc");
+
                     b.Property<string>("ProfileImageUrl")
                         .HasColumnType("text")
                         .HasColumnName("profile_image_url");
+
+                    b.Property<DateTimeOffset?>("TermsAcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("terms_accepted_at_utc");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .ValueGeneratedOnAdd()
@@ -2365,6 +2421,17 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_notifications_users_user_id");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.RegistrationOtpChallenge", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Infrastructure.Persistence.Entities.RegistrationOtpChallenge", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.RoleApplication", b =>

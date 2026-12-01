@@ -10,6 +10,7 @@ namespace Aran.Api.Infrastructure.Security;
 public sealed class EmailOtpService : IEmailOtpService
 {
     private static ReadOnlySpan<byte> HashDomain => "Aran.EmailOtp.v1"u8;
+    private static ReadOnlySpan<byte> RegistrationHashDomain => "Aran.RegistrationOtp.v1"u8;
 
     private readonly string _configuredHashingKey;
 
@@ -26,6 +27,12 @@ public sealed class EmailOtpService : IEmailOtpService
     public TimeSpan ResendCooldown => TimeSpan.FromSeconds(60);
 
     public GeneratedEmailOtp Generate(Guid userId)
+        => GenerateForDomain(userId, HashDomain);
+
+    public GeneratedEmailOtp GenerateRegistration(Guid userId)
+        => GenerateForDomain(userId, RegistrationHashDomain);
+
+    private GeneratedEmailOtp GenerateForDomain(Guid userId, ReadOnlySpan<byte> domain)
     {
         ValidateUserId(userId);
 
@@ -34,11 +41,17 @@ public sealed class EmailOtpService : IEmailOtpService
 
         return new GeneratedEmailOtp(
             otp,
-            ComputeHash(userId, otp),
+            ComputeHash(userId, otp, domain),
             DateTimeOffset.UtcNow.Add(ValidityPeriod));
     }
 
     public bool Verify(Guid userId, string otp, ReadOnlySpan<byte> expectedHash)
+        => VerifyForDomain(userId, otp, expectedHash, HashDomain);
+
+    public bool VerifyRegistration(Guid userId, string otp, ReadOnlySpan<byte> expectedHash)
+        => VerifyForDomain(userId, otp, expectedHash, RegistrationHashDomain);
+
+    private bool VerifyForDomain(Guid userId, string otp, ReadOnlySpan<byte> expectedHash, ReadOnlySpan<byte> domain)
     {
         ValidateUserId(userId);
 
@@ -47,7 +60,7 @@ public sealed class EmailOtpService : IEmailOtpService
             return false;
         }
 
-        var actualHash = ComputeHash(userId, otp);
+        var actualHash = ComputeHash(userId, otp, domain);
         try
         {
             return CryptographicOperations.FixedTimeEquals(actualHash, expectedHash);
@@ -58,15 +71,15 @@ public sealed class EmailOtpService : IEmailOtpService
         }
     }
 
-    private byte[] ComputeHash(Guid userId, string otp)
+    private byte[] ComputeHash(Guid userId, string otp, ReadOnlySpan<byte> domain)
     {
         var key = DecodeAndValidateKey(_configuredHashingKey);
         try
         {
-            Span<byte> message = stackalloc byte[HashDomain.Length + 16 + 6];
-            HashDomain.CopyTo(message);
-            userId.TryWriteBytes(message[HashDomain.Length..(HashDomain.Length + 16)]);
-            Encoding.ASCII.GetBytes(otp, message[(HashDomain.Length + 16)..]);
+            Span<byte> message = stackalloc byte[domain.Length + 16 + 6];
+            domain.CopyTo(message);
+            userId.TryWriteBytes(message[domain.Length..(domain.Length + 16)]);
+            Encoding.ASCII.GetBytes(otp, message[(domain.Length + 16)..]);
 
             return HMACSHA256.HashData(key, message);
         }

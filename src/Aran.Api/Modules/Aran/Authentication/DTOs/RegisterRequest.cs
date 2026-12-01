@@ -35,4 +35,10 @@ public sealed class RegisterRequest
         get => _role;
         init => _role = value?.Trim() ?? string.Empty;
     }
+
+    public string MobileNumber { get; init; } = string.Empty;
+
+    public bool AcceptTerms { get; init; }
+
+    public bool AcceptPrivacy { get; init; }
 }

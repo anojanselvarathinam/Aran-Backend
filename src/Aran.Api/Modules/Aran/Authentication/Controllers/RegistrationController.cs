@@ -41,6 +41,7 @@ public sealed class RegistrationController : ControllerBase
             {
                 RegistrationResultKind.Created => StatusCode(StatusCodes.Status201Created, result.Response),
                 RegistrationResultKind.InvalidRole => BadRequest(new { message = "The requested role is not available for public registration." }),
+                RegistrationResultKind.InvalidInput => BadRequest(new { message = "A valid Sri Lankan mobile number and Terms and Privacy acceptance are required." }),
                 RegistrationResultKind.Conflict => Conflict(new { message = "Registration could not be completed due to a conflict." }),
                 RegistrationResultKind.RoleUnavailable => SafeFailure(),
                 _ => SafeFailure()
@@ -57,6 +58,32 @@ catch (Exception)
     return SafeFailure();
 }
 
+    }
+
+    [AllowAnonymous]
+    [HttpPost("register/verify-otp")]
+    [EnableRateLimiting("otp-verify")]
+    public async Task<IActionResult> VerifyOtp([FromBody] RegistrationOtpVerifyRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!await _registrationService.VerifyOtpAsync(request.Email, request.Otp, cancellationToken))
+                return BadRequest(new { message = "The registration code is invalid or expired." });
+            return Ok(new { message = "Email verified. You can now log in if your account is approved." });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { return SafeFailure(); }
+    }
+
+    [AllowAnonymous]
+    [HttpPost("register/resend-otp")]
+    [EnableRateLimiting("otp-request")]
+    public async Task<IActionResult> ResendOtp([FromBody] RegistrationOtpResendRequest request, CancellationToken cancellationToken)
+    {
+        try { await _registrationService.ResendOtpAsync(request.Email, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { _logger.LogWarning("Registration code resend could not complete."); }
+        return Accepted(new { message = "If the address is eligible, a registration code will be sent." });
     }
 
     private ObjectResult SafeFailure()

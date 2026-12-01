@@ -29,8 +29,8 @@ public sealed class NearFixJobSwaggerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
-        // 155 controller actions plus the development OpenAPI document route.
-        Assert.Equal(156, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        // 157 controller actions plus the development OpenAPI document route.
+        Assert.Equal(158, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         var expected = new[] { ("", "get"), ("/{id}", "get"), ("/{id}/start", "patch"),
             ("/{id}/start/accept", "patch"), ("/{id}/start/reject", "patch"),
             ("/{id}/start/requests", "get"), ("/{id}/complete", "patch"),
