@@ -29,16 +29,17 @@ public sealed class NearFixJobSwaggerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
-        // 151 controller actions plus the development OpenAPI document route.
-        Assert.Equal(152, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        // 152 controller actions plus the development OpenAPI document route.
+        Assert.Equal(153, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         var expected = new[] { ("", "get"), ("/{id}", "get"), ("/{id}/start", "patch"),
             ("/{id}/start/accept", "patch"), ("/{id}/start/reject", "patch"),
             ("/{id}/start/requests", "get"), ("/{id}/complete", "patch"),
             ("/{id}/confirm", "patch"), ("/{id}/history", "get"),
             ("/{id}/arrival", "post"), ("/{id}/arrival", "get"),
             ("/{id}/arrival/confirm", "patch"), ("/{id}/arrival/dispute", "patch"),
+            ("/{id}/navigation", "get"),
             ("/{id}/completion/reject", "patch"), ("/{id}/report-issue", "post") };
-        Assert.Equal(23, paths.EnumerateObject().Count(x => x.Name.StartsWith("/api/nearfix/jobs", StringComparison.Ordinal)));
+        Assert.Equal(24, paths.EnumerateObject().Count(x => x.Name.StartsWith("/api/nearfix/jobs", StringComparison.Ordinal)));
         foreach (var (suffix, method) in expected)
         {
             var action = paths.GetProperty("/api/nearfix/jobs" + suffix).GetProperty(method);
