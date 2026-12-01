@@ -89,7 +89,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_audit_logs_action", "action IN ('Created', 'Updated', 'Deleted', 'StatusChanged', 'RoleAssigned', 'RoleRemoved')");
 
-                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory', 'TransportSetting', 'JobResolution', 'CommissionSetting', 'NearFixComplaint')");
+                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory', 'TransportSetting', 'JobResolution', 'CommissionSetting', 'NearFixComplaint', 'ServiceLabourCharge')");
 
                             t.HasCheckConstraint("ck_audit_logs_module", "module IN ('Shared', 'NearFix', 'RescueLink')");
                         });
@@ -586,6 +586,11 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(12,3)")
                         .HasColumnName("agreed_distance_km");
 
+                    b.Property<decimal?>("AgreedLabourChargeLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("agreed_labour_charge_lkr");
+
                     b.Property<decimal?>("AgreedTransportChargeLkr")
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
@@ -646,6 +651,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expired_at_utc");
 
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
+
                     b.Property<DateTime>("PreferredAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("preferred_at_utc");
@@ -698,6 +707,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.HasKey("BookingId")
                         .HasName("pk_bookings");
 
+                    b.HasIndex("LabourPriceVersionId");
+
                     b.HasIndex("ServiceId");
 
                     b.HasIndex("ProviderId", "Status")
@@ -712,6 +723,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("bookings", "nearfix", t =>
                         {
                             t.HasCheckConstraint("ck_bookings_description", "length(trim(work_description)) BETWEEN 1 AND 2000");
+
+                            t.HasCheckConstraint("ck_bookings_labour_snapshot", "(agreed_labour_charge_lkr IS NULL AND labour_price_version_id IS NULL) OR (agreed_labour_charge_lkr > 0 AND agreed_labour_charge_lkr <= 9999999999.99 AND labour_price_version_id IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_bookings_latitude", "customer_latitude BETWEEN -90 AND 90");
 
@@ -1076,7 +1089,13 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(12,2)")
                         .HasColumnName("labour_lkr");
 
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
+
                     b.HasKey("JobId");
+
+                    b.HasIndex("LabourPriceVersionId");
 
                     b.ToTable("job_financial_amounts", "nearfix", t =>
                         {
@@ -2093,9 +2112,18 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("description");
 
+                    b.Property<decimal?>("FixedLabourChargeLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("fixed_labour_charge_lkr");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean")
                         .HasColumnName("is_active");
+
+                    b.Property<Guid?>("LabourPriceVersionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("labour_price_version_id");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -2119,6 +2147,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("services", "nearfix", t =>
                         {
                             t.HasCheckConstraint("ck_services_description", "description IS NULL OR length(description) <= 2000");
+
+                            t.HasCheckConstraint("ck_services_fixed_labour_charge", "(fixed_labour_charge_lkr IS NULL AND labour_price_version_id IS NULL) OR (fixed_labour_charge_lkr > 0 AND fixed_labour_charge_lkr <= 9999999999.99 AND labour_price_version_id IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_services_name", "length(trim(name)) BETWEEN 1 AND 150");
 
@@ -2163,6 +2193,43 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ux_service_categories_name");
 
                     b.ToTable("service_categories", "nearfix");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("version_id");
+
+                    b.Property<decimal>("AmountLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount_lkr");
+
+                    b.Property<Guid>("ChangedByAdminUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("changed_by_admin_user_id");
+
+                    b.Property<DateTime>("EffectiveAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_at_utc");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_id");
+
+                    b.HasKey("VersionId")
+                        .HasName("pk_service_labour_charge_versions");
+
+                    b.HasIndex("ServiceId", "EffectiveAtUtc", "VersionId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("ix_service_labour_charge_versions_history");
+
+                    b.ToTable("service_labour_charge_versions", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_service_labour_charge_versions_amount", "amount_lkr > 0 AND amount_lkr <= 9999999999.99");
+                        });
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
@@ -2275,6 +2342,12 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("LabourPriceVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_bookings_labour_price_version");
+
                     b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", "Provider")
                         .WithMany()
                         .HasForeignKey("ProviderId")
@@ -2376,6 +2449,12 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasForeignKey("Aran.Api.Modules.NearFix.Bookings.Models.JobFinancialAmount", "JobId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("LabourPriceVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_job_financial_amounts_labour_price_version");
 
                     b.Navigation("Job");
                 });
@@ -2617,6 +2696,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_services_category");
 
                     b.Navigation("Category");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceLabourChargeVersion", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_service_labour_charge_versions_service");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>

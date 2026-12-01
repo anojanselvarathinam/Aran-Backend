@@ -17,7 +17,11 @@ public sealed record AdminCustomer(Guid UserId, string LoginIdentifier, string? 
 public sealed record AdminProvider(Guid ProviderId, Guid UserId, string DisplayName,
     string AccountStatus, bool IsActive, string VerificationStatus, bool IsAvailable,
     int Bookings, int Jobs, int Complaints, int PublishedRatings, decimal RealOutstandingCommissionLkr);
-public sealed record AdminProviderService(Guid ServiceId, Guid CategoryId, string Name, bool IsActive);
+public sealed record AdminProviderService(Guid ServiceId, Guid CategoryId, string Name, bool IsActive)
+{
+    public decimal? FixedLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
 public sealed record AdminProviderDetail(AdminProvider Provider, AdminProviderService[] Services,
     Guid[] CategoryIds, decimal? AveragePublishedRating);
 public sealed record AdminBooking(Guid BookingId, Guid CustomerUserId, Guid ProviderId, Guid ServiceId,
@@ -25,12 +29,20 @@ public sealed record AdminBooking(Guid BookingId, Guid CustomerUserId, Guid Prov
     DateTime PreferredAtUtc, DateTime? CancelledAtUtc, Guid? CancelledByUserId,
     string? Reason, Guid? JobId, bool TransportChargeEligible,
     decimal? AgreedTransportRateLkrPerKm, Guid? TransportRateConsentVersion,
-    decimal? AgreedDistanceKm, decimal? AgreedTransportChargeLkr);
+    decimal? AgreedDistanceKm, decimal? AgreedTransportChargeLkr)
+{
+    public decimal? AgreedLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
 public sealed record AdminJob(Guid JobId, Guid BookingId, Guid CustomerUserId, Guid ProviderId,
     Guid CategoryId, string Status, DateTime CreatedAtUtc, DateTime? StartedAtUtc,
     DateTime? WorkCompletedAtUtc, DateTime? ConfirmedAtUtc, DateTime? TerminatedAtUtc,
     Guid? TerminatedByUserId, string? ArrivalStatus, string? StartWorkStatus,
-    string? CompletionReviewStatus, Guid? PaymentId, string? PaymentStatus);
+    string? CompletionReviewStatus, Guid? PaymentId, string? PaymentStatus)
+{
+    public decimal? LabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
 public sealed record AdminPayment(Guid PaymentId, Guid JobId, Guid ProviderId, Guid CustomerUserId,
     string Method, string Status, bool IsSimulated, decimal LabourLkr, decimal TransportLkr,
     decimal TotalLkr, decimal CommissionLkr, decimal PreviousCommissionDeductedLkr,
@@ -173,7 +185,9 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
         var provider = await ProviderAsync(id, ct);
         var services = await db.ProviderServices.AsNoTracking().Where(x => x.ProviderId == id)
             .OrderBy(x => x.Service.Name).Select(x => new AdminProviderService(x.ServiceId,
-                x.Service.CategoryId, x.Service.Name, x.IsActive)).ToArrayAsync(ct);
+                x.Service.CategoryId, x.Service.Name, x.IsActive)
+                { FixedLabourChargeLkr = x.Service.FixedLabourChargeLkr,
+                    LabourPriceVersionId = x.Service.LabourPriceVersionId }).ToArrayAsync(ct);
         var categories = await db.ProviderCategories.AsNoTracking().Where(x => x.ProviderId == id)
             .Select(x => x.CategoryId).ToArrayAsync(ct);
         var average = await db.JobRatings.AsNoTracking().Where(x => x.ProviderId == id
@@ -199,7 +213,9 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
                 x.PreferredAtUtc, x.CancelledAtUtc, x.CancelledByUserId, x.Reason,
                 db.Jobs.Where(j => j.BookingId == x.BookingId).Select(j => (Guid?)j.JobId).FirstOrDefault(),
                 x.TransportChargeEligible, x.AgreedTransportRateLkrPerKm,
-                x.TransportRateConsentVersion, x.AgreedDistanceKm, x.AgreedTransportChargeLkr));
+                x.TransportRateConsentVersion, x.AgreedDistanceKm, x.AgreedTransportChargeLkr)
+                { AgreedLabourChargeLkr = x.AgreedLabourChargeLkr,
+                    LabourPriceVersionId = x.LabourPriceVersionId });
     }
 
     public async Task<AdminPage<AdminBooking>> BookingsAsync(AdminQuery q, CancellationToken ct)
@@ -247,7 +263,11 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
                 db.JobPayments.Where(p => p.JobId == x.JobId).OrderByDescending(p => p.CreatedAtUtc)
                     .Select(p => (Guid?)p.PaymentId).FirstOrDefault(),
                 db.JobPayments.Where(p => p.JobId == x.JobId).OrderByDescending(p => p.CreatedAtUtc)
-                    .Select(p => p.Status).FirstOrDefault()));
+                    .Select(p => p.Status).FirstOrDefault())
+                { LabourChargeLkr = db.JobFinancialAmounts.Where(a => a.JobId == x.JobId)
+                    .Select(a => (decimal?)a.LabourLkr).FirstOrDefault(),
+                    LabourPriceVersionId = db.JobFinancialAmounts.Where(a => a.JobId == x.JobId)
+                        .Select(a => (Guid?)a.LabourPriceVersionId).FirstOrDefault() });
     }
 
     public async Task<AdminPage<AdminJob>> JobsAsync(AdminQuery q, CancellationToken ct)

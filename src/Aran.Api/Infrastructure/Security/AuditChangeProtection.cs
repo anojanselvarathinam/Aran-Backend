@@ -28,6 +28,8 @@ internal static class AuditChangeProtection
         "experienceYears" => field.Value.TryGetInt32Safely(out var number) && number is >= 0 and <= 100,
         "rateLkrPerKm" => field.Value.ValueKind == JsonValueKind.Number
             && field.Value.TryGetDecimal(out var rate) && rate is >= 0 and <= 9999999999.99m,
+        "fixedLabourChargeLkr" => field.Value.ValueKind == JsonValueKind.Number
+            && field.Value.TryGetDecimal(out var charge) && charge is > 0 and <= 9999999999.99m,
         "status" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is
             "pending" or "active" or "inactive" or "suspended" or "Pending" or "Verified" or "Rejected",
         "roleCode" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is

@@ -29,8 +29,8 @@ public sealed class NearFixJobSwaggerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
-        // 148 controller actions plus the development OpenAPI document route.
-        Assert.Equal(149, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        // 151 controller actions plus the development OpenAPI document route.
+        Assert.Equal(152, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         var expected = new[] { ("", "get"), ("/{id}", "get"), ("/{id}/start", "patch"),
             ("/{id}/start/accept", "patch"), ("/{id}/start/reject", "patch"),
             ("/{id}/start/requests", "get"), ("/{id}/complete", "patch"),
@@ -51,5 +51,9 @@ public sealed class NearFixJobSwaggerTests
         Assert.True(paths.GetProperty(admin + "/{id}/review").TryGetProperty("patch", out _));
         Assert.True(paths.GetProperty(admin + "/{id}/case").TryGetProperty("get", out _));
         Assert.True(paths.GetProperty("/api/admin/nearfix/jobs/{id}/resolve-dispute").TryGetProperty("patch", out _));
+        var labourCharge = "/api/admin/nearfix/services/{id}/labour-charge";
+        Assert.True(paths.GetProperty(labourCharge).TryGetProperty("get", out _));
+        Assert.True(paths.GetProperty(labourCharge).TryGetProperty("put", out _));
+        Assert.True(paths.GetProperty(labourCharge + "/history").TryGetProperty("get", out _));
     }
 }

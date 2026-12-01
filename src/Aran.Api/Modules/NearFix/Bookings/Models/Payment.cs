@@ -8,6 +8,7 @@ public sealed class JobFinancialAmount
     public decimal LabourLkr { get; set; }
     public Guid ApprovedByUserId { get; set; }
     public DateTime ApprovedAtUtc { get; set; }
+    public Guid? LabourPriceVersionId { get; set; }
     public Job Job { get; set; } = null!;
 }
 

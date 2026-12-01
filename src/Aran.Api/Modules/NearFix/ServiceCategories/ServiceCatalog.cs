@@ -10,7 +10,8 @@ namespace Aran.Api.Modules.NearFix.ServiceCategories;
 public sealed class ServiceCatalog(AranDbContext db, NearFixServiceAccess access, TimeProvider clock) : IServiceCatalog
 {
     internal static readonly Expression<Func<ServiceCatalogEntry, ServiceResponse>> Projection = x =>
-        new(x.ServiceId, x.CategoryId, x.Name, x.Description, x.IsActive, x.CreatedAt, x.UpdatedAt);
+        new ServiceResponse(x.ServiceId, x.CategoryId, x.Name, x.Description, x.IsActive, x.CreatedAt, x.UpdatedAt)
+        { FixedLabourChargeLkr = x.FixedLabourChargeLkr, LabourPriceVersionId = x.LabourPriceVersionId };
 
     public async Task<ServiceResponse[]> ListAsync(Guid? categoryId, int page, int pageSize, CancellationToken ct = default)
     {
@@ -59,7 +60,9 @@ public sealed class ServiceCatalog(AranDbContext db, NearFixServiceAccess access
             .SetProperty(x => x.CategoryId, request.CategoryId).SetProperty(x => x.IsActive, request.IsActive)
             .SetProperty(x => x.UpdatedAt, now), ct);
         await transaction.CommitAsync(ct);
-        return new(id, request.CategoryId, name, description, request.IsActive, existing.CreatedAt, now);
+        return new ServiceResponse(id, request.CategoryId, name, description, request.IsActive, existing.CreatedAt, now)
+            { FixedLabourChargeLkr = existing.FixedLabourChargeLkr,
+                LabourPriceVersionId = existing.LabourPriceVersionId };
     }
 
     public async Task DeactivateAsync(Guid id, CancellationToken ct = default)

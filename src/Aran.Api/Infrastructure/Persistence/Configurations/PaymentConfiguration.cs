@@ -1,4 +1,5 @@
 using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -14,7 +15,10 @@ public sealed class JobFinancialAmountConfiguration : IEntityTypeConfiguration<J
         b.Property(x => x.LabourLkr).HasColumnName("labour_lkr").HasPrecision(12, 2);
         b.Property(x => x.ApprovedByUserId).HasColumnName("approved_by_user_id");
         b.Property(x => x.ApprovedAtUtc).HasColumnName("approved_at_utc").HasColumnType("timestamp with time zone");
+        b.Property(x => x.LabourPriceVersionId).HasColumnName("labour_price_version_id");
         b.HasOne(x => x.Job).WithOne().HasForeignKey<JobFinancialAmount>(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<ServiceLabourChargeVersion>().WithMany().HasForeignKey(x => x.LabourPriceVersionId)
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_job_financial_amounts_labour_price_version");
     }
 }
 

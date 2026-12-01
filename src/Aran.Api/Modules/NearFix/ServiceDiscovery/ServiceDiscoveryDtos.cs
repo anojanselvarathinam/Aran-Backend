@@ -63,7 +63,11 @@ public sealed record ServiceDiscoveryProviderResponse(
     double? ApproximateDistanceMeters)
 {
     public string Availability { get; init; } = "Unknown";
+    public IReadOnlyList<ServiceDiscoveryLabourPrice> Services { get; init; } = [];
 }
+
+public sealed record ServiceDiscoveryLabourPrice(Guid ServiceId, string Name,
+    decimal? FixedLabourChargeLkr, Guid? LabourPriceVersionId);
 
 public sealed record ServiceDiscoveryCategoryResponse(
     Guid CategoryId,

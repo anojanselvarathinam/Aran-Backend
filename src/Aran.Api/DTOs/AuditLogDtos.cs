@@ -9,7 +9,7 @@ public enum AuditModule { Shared, NearFix, RescueLink }
 [JsonConverter(typeof(JsonStringEnumConverter<AuditAction>))]
 public enum AuditAction { Created, Updated, Deleted, StatusChanged, RoleAssigned, RoleRemoved }
 [JsonConverter(typeof(JsonStringEnumConverter<AuditEntityType>))]
-public enum AuditEntityType { User, Role, UserRole, UserProfile, Provider, ServiceCategory, TransportSetting, JobResolution, CommissionSetting, NearFixComplaint }
+public enum AuditEntityType { User, Role, UserRole, UserProfile, Provider, ServiceCategory, TransportSetting, JobResolution, CommissionSetting, NearFixComplaint, ServiceLabourCharge }
 
 public sealed class AuditLogQuery : IValidatableObject
 {

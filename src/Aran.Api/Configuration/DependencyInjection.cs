@@ -71,6 +71,7 @@ public static class DependencyInjection
         services.TryAddScoped<NotificationService>();
         services.AddScoped<NearFixServiceAccess>();
         services.AddScoped<IServiceCatalog, ServiceCatalog>();
+        services.AddScoped<ServiceLabourChargeService>();
         services.AddScoped<IProviderServiceRegistrations, ProviderServiceRegistrations>();
         services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
         services.AddScoped<IProviderJobState, BookingJobState>();

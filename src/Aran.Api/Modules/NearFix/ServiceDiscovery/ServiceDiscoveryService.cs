@@ -32,6 +32,16 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
             request.PageSize,
             cancellationToken);
 
+        var providerIds = results.Select(x => x.ProviderId).ToArray();
+        var registrations = await _dbContext.ProviderServices.AsNoTracking()
+            .Where(x => providerIds.Contains(x.ProviderId) && x.IsActive
+                && x.Service.IsActive && x.Service.Category.IsActive)
+            .OrderBy(x => x.Service.Name).ThenBy(x => x.ServiceId)
+            .Select(x => new { x.ProviderId, Price = new ServiceDiscoveryLabourPrice(
+                x.ServiceId, x.Service.Name, x.Service.FixedLabourChargeLkr, x.Service.LabourPriceVersionId) })
+            .ToArrayAsync(cancellationToken);
+        var servicesByProvider = registrations.GroupBy(x => x.ProviderId)
+            .ToDictionary(x => x.Key, x => (IReadOnlyList<ServiceDiscoveryLabourPrice>)x.Select(y => y.Price).ToArray());
         return results.Select(provider => new ServiceDiscoveryProviderResponse(
             provider.ProviderId,
             provider.DisplayName,
@@ -39,7 +49,8 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
             provider.ExperienceYears,
             provider.IsAvailable,
             provider.Categories,
-            provider.ApproximateDistanceMeters) { Availability = provider.Availability }).ToList();
+            provider.ApproximateDistanceMeters) { Availability = provider.Availability,
+                Services = servicesByProvider.GetValueOrDefault(provider.ProviderId, []) }).ToList();
     }
 
     public async Task<IReadOnlyList<ServiceDiscoveryCategoryResponse>> GetCategoriesAsync(

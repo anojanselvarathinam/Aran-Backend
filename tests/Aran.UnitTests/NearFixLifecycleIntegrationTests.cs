@@ -34,7 +34,8 @@ public sealed partial class NearFixBookingTests
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Repair sink",
             CustomerLatitude = 0, CustomerLongitude = 0,
             BookingType = type,
-            PreferredAtUtc = type == BookingTypes.Instant ? null : now.UtcDateTime.AddMinutes(preferredMinutes)
+            PreferredAtUtc = type == BookingTypes.Instant ? null : now.UtcDateTime.AddMinutes(preferredMinutes),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion
         }, default);
         Actor(_providerUser);
         var accepted = await bookings.AcceptAsync(booking.BookingId, default);
@@ -115,7 +116,8 @@ public sealed partial class NearFixBookingTests
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Repair sink",
             CustomerLatitude = 0, CustomerLongitude = 0,
-            BookingType = BookingTypes.SameDay, PreferredAtUtc = now.UtcDateTime.AddMinutes(20)
+            BookingType = BookingTypes.SameDay, PreferredAtUtc = now.UtcDateTime.AddMinutes(20),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion
         }, default);
         var after = new BookingService(_db, new ProviderAvailabilityStore(_db),
             new BookingJobState(_db), _http, new FixedClock(now.AddMinutes(21)), new JobLifecycle(_db));
@@ -167,7 +169,8 @@ public sealed partial class NearFixBookingTests
         Actor(_customer);
         var input = new BookingWriteRequest { ProviderId = _provider, ServiceId = _service,
             WorkDescription = "Repair sink", CustomerLatitude = 0, CustomerLongitude = 0,
-            PreferredAtUtc = DateTime.UtcNow.AddDays(2), TransportRateConsentVersion = first.Version };
+            PreferredAtUtc = DateTime.UtcNow.AddDays(2), TransportRateConsentVersion = first.Version,
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion };
         var booking = await _bookings.CreateAsync(input, default);
         Actor(admin);
         var second = await settings.UpdateAsync(new(150.00m), default);

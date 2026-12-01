@@ -17,6 +17,17 @@ public sealed class JobLifecycle(AranDbContext db)
         var job = new Job { JobId = Guid.NewGuid(), BookingId = booking.BookingId,
             ProviderId = booking.ProviderId, CreatedAtUtc = now, UpdatedAtUtc = now };
         db.Jobs.Add(job);
+        if (booking.LabourPriceVersionId is Guid priceVersionId
+            && booking.AgreedLabourChargeLkr is decimal labourCharge)
+        {
+            var price = await db.ServiceLabourChargeVersions.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.VersionId == priceVersionId
+                    && x.ServiceId == booking.ServiceId && x.AmountLkr == labourCharge, ct);
+            if (price is null) throw new BookingProblem(409, "The booking labour price snapshot is invalid.");
+            db.JobFinancialAmounts.Add(new JobFinancialAmount { JobId = job.JobId,
+                LabourLkr = labourCharge, ApprovedByUserId = price.ChangedByAdminUserId,
+                ApprovedAtUtc = price.EffectiveAtUtc, LabourPriceVersionId = price.VersionId });
+        }
         Record(job, null, actor, now);
     }
 

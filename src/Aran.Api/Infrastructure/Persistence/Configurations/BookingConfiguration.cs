@@ -1,4 +1,5 @@
 using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -17,6 +18,7 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
             t.HasCheckConstraint("ck_bookings_timestamps", "updated_at_utc >= created_at_utc AND preferred_at_utc > created_at_utc");
             t.HasCheckConstraint("ck_bookings_type", "booking_type IN ('Legacy','Advance','SameDay','Instant')");
             t.HasCheckConstraint("ck_bookings_transport", "(agreed_transport_rate_lkr_per_km IS NULL OR agreed_transport_rate_lkr_per_km >= 0) AND (agreed_distance_km IS NULL OR agreed_distance_km >= 0) AND (agreed_transport_charge_lkr IS NULL OR agreed_transport_charge_lkr >= 0) AND (NOT transport_charge_eligible OR arrival_verified)");
+            t.HasCheckConstraint("ck_bookings_labour_snapshot", "(agreed_labour_charge_lkr IS NULL AND labour_price_version_id IS NULL) OR (agreed_labour_charge_lkr > 0 AND agreed_labour_charge_lkr <= 9999999999.99 AND labour_price_version_id IS NOT NULL)");
             t.HasCheckConstraint("ck_bookings_lifecycle", "(status = 'Pending' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Accepted' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Rejected' AND accepted_at_utc IS NULL AND rejected_at_utc IS NOT NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Cancelled' AND rejected_at_utc IS NULL AND cancelled_at_utc IS NOT NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NULL) OR (status = 'Expired' AND accepted_at_utc IS NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NOT NULL AND terminated_at_utc IS NULL) OR (status = 'Terminated' AND accepted_at_utc IS NOT NULL AND rejected_at_utc IS NULL AND cancelled_at_utc IS NULL AND expired_at_utc IS NULL AND terminated_at_utc IS NOT NULL)");
         });
         b.HasKey(x => x.BookingId).HasName("pk_bookings");
@@ -24,6 +26,8 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         b.Property(x => x.CustomerUserId).HasColumnName("customer_user_id");
         b.Property(x => x.ProviderId).HasColumnName("provider_id");
         b.Property(x => x.ServiceId).HasColumnName("service_id");
+        b.Property(x => x.AgreedLabourChargeLkr).HasColumnName("agreed_labour_charge_lkr").HasPrecision(12, 2);
+        b.Property(x => x.LabourPriceVersionId).HasColumnName("labour_price_version_id");
         b.Property(x => x.WorkDescription).HasColumnName("work_description").HasMaxLength(2000).IsRequired();
         b.Property(x => x.CustomerLatitude).HasColumnName("customer_latitude");
         b.Property(x => x.CustomerLongitude).HasColumnName("customer_longitude");
@@ -51,6 +55,8 @@ public sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         b.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.Provider).WithMany().HasForeignKey(x => x.ProviderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.Service).WithMany().HasForeignKey(x => x.ServiceId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<ServiceLabourChargeVersion>().WithMany().HasForeignKey(x => x.LabourPriceVersionId)
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_bookings_labour_price_version");
         b.HasIndex(x => new { x.ProviderId, x.Status }).HasDatabaseName("ix_bookings_provider_status");
         b.HasIndex(x => new { x.CustomerUserId, x.CreatedAtUtc, x.BookingId }).HasDatabaseName("ix_bookings_customer_history");
         b.HasIndex(x => new { x.ProviderId, x.CreatedAtUtc, x.BookingId }).HasDatabaseName("ix_bookings_provider_history");

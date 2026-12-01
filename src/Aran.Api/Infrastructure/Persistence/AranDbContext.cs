@@ -18,6 +18,7 @@ public class AranDbContext : DbContext
     public DbSet<Provider> Providers => Set<Provider>();
     public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
     public DbSet<ServiceCatalogEntry> Services => Set<ServiceCatalogEntry>();
+    public DbSet<ServiceLabourChargeVersion> ServiceLabourChargeVersions => Set<ServiceLabourChargeVersion>();
     public DbSet<ProviderServiceRegistration> ProviderServices => Set<ProviderServiceRegistration>();
     public DbSet<ProviderInactivityReminder> ProviderInactivityReminders => Set<ProviderInactivityReminder>();
     public DbSet<ProviderReminderAttempt> ProviderReminderAttempts => Set<ProviderReminderAttempt>();
@@ -174,6 +175,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ProviderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
+        modelBuilder.ApplyConfiguration(new ServiceLabourChargeVersionConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderServiceRegistrationConfiguration());
         modelBuilder.ApplyConfiguration(new BookingConfiguration());
         modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());

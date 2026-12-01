@@ -32,6 +32,7 @@ public sealed record AllocationView(Guid DebtPaymentId, Guid CardPaymentId, deci
 public sealed class PaymentService(AranDbContext db, IHttpContextAccessor context, TimeProvider clock,
     AuditLogService audit, NotificationService notifications, IWebHostEnvironment environment)
 {
+    public const string SyntheticDevelopmentTestCardToken = "NEARFIX_TEST_CARD_V1";
     public static readonly Guid InitialVersionId = Guid.Parse("e9f16c7e-d781-459b-963a-0aa9287b32ce");
 
     public static decimal CalculateCommission(decimal labour, CommissionRates rates)
@@ -75,7 +76,7 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             payment?.PreviousCommissionDeductedLkr ?? 0m, payment?.NetCardEarningsLkr ?? 0m,
             payment?.CommissionVersionId, payment?.PaidAtUtc,
             job.Status != JobStatuses.Completed ? "Job is not completed."
-            : amount is null ? "An authorized final labour amount is required."
+            : amount is null ? "An Admin-authorized booking labour price is required."
             : null, payment?.PaymentId);
 
     public async Task<PaymentView> ReadAsync(Guid id, CancellationToken ct)
@@ -102,8 +103,13 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             throw new JobProblem(409, "Job already has an unresolved or paid payment.");
         var amount = await db.JobFinancialAmounts.SingleOrDefaultAsync(x => x.JobId == job.JobId, ct);
         if (amount is null || amount.LabourLkr <= 0 || decimal.Round(amount.LabourLkr, 2) != amount.LabourLkr
-            || amount.ApprovedByUserId == Guid.Empty || amount.ApprovedAtUtc > clock.GetUtcNow().UtcDateTime)
-            throw new JobProblem(409, "An authorized final labour amount is required.");
+            || amount.ApprovedByUserId == Guid.Empty || amount.ApprovedAtUtc > clock.GetUtcNow().UtcDateTime
+            || amount.LabourPriceVersionId is not Guid priceVersion
+            || priceVersion != job.Booking.LabourPriceVersionId
+            || amount.LabourLkr != job.Booking.AgreedLabourChargeLkr
+            || !await db.ServiceLabourChargeVersions.AnyAsync(x => x.VersionId == priceVersion
+                && x.ServiceId == job.Booking.ServiceId && x.AmountLkr == amount.LabourLkr, ct))
+            throw new JobProblem(409, "An Admin-authorized booking labour price is required.");
         var rate = await db.CommissionRateVersions.OrderByDescending(x => x.EffectiveAtUtc)
             .ThenByDescending(x => x.VersionId).FirstAsync(ct);
         return (amount, rate);
@@ -145,9 +151,11 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
         return View(payment.Job, await db.JobFinancialAmounts.SingleAsync(x => x.JobId == id, ct), payment);
     }
 
-    public async Task<PaymentView> CardAsync(Guid id, string outcome, CancellationToken ct)
+    public async Task<PaymentView> CardAsync(Guid id, string syntheticTestCardToken, string outcome, CancellationToken ct)
     {
         RequireSimulation();
+        if (syntheticTestCardToken != SyntheticDevelopmentTestCardToken)
+            throw new JobProblem(400, "Use the supported synthetic test-card token; card credentials are not accepted.");
         if (outcome is not ("Pending" or "Failed" or "Paid"))
             throw new JobProblem(400, "Invalid simulated outcome.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -161,6 +169,9 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
         await tx.CommitAsync(ct);
         return View(job, amount, payment);
     }
+
+    public Task<PaymentView> CardAsync(Guid id, string outcome, CancellationToken ct)
+        => CardAsync(id, SyntheticDevelopmentTestCardToken, outcome, ct);
 
     public async Task<PaymentView> ResolveCardAsync(Guid id, Guid attemptId, string outcome, CancellationToken ct)
     {

@@ -1,5 +1,7 @@
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
+using Aran.Api.Modules.NearFix.Bookings.Controllers;
+using Aran.Api.Modules.NearFix.ServiceCategories;
 using Aran.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
@@ -19,6 +21,13 @@ public sealed partial class NearFixBookingTests
 
     private async Task<Job> PaidReadyJobAsync(decimal labour)
     {
+        var current = await _db.Services.SingleAsync(x => x.ServiceId == _service);
+        var version = new ServiceLabourChargeVersion { VersionId = Guid.NewGuid(), ServiceId = _service,
+            AmountLkr = labour, ChangedByAdminUserId = Guid.NewGuid(), EffectiveAtUtc = DateTime.UtcNow };
+        _db.ServiceLabourChargeVersions.Add(version);
+        current.FixedLabourChargeLkr = labour;
+        current.LabourPriceVersionId = version.VersionId;
+        await _db.SaveChangesAsync();
         var job = await AcceptedJobAsync();
         Actor(_providerUser);
         var start = await JobService().StartAsync(job.JobId, default);
@@ -28,14 +37,39 @@ public sealed partial class NearFixBookingTests
         await JobService().CompleteAsync(job.JobId, default);
         Actor(_customer);
         await JobService().ConfirmAsync(job.JobId, default);
-        _db.JobFinancialAmounts.Add(new() { JobId = job.JobId, LabourLkr = labour,
-            ApprovedByUserId = _customer, ApprovedAtUtc = DateTime.UtcNow.AddMinutes(-1) });
         if (!await _db.CommissionRateVersions.AnyAsync())
             _db.CommissionRateVersions.Add(new() { VersionId = PaymentService.InitialVersionId,
                 FirstRatePercent = 10m, SecondRatePercent = 15m, RemainingRatePercent = 20m,
                 EffectiveAtUtc = DateTime.UnixEpoch });
         await _db.SaveChangesAsync();
         return job;
+    }
+
+    [Fact]
+    public async Task CardSimulationRejectsRawCardDataAndRequiresSyntheticIdentifier()
+    {
+        var job = await PaidReadyJobAsync(5000m);
+        Actor(_customer);
+        var service = CreatePaymentService();
+        var error = await Assert.ThrowsAsync<JobProblem>(() => service.CardAsync(job.JobId,
+            "4111111111111111", "Paid", default));
+        Assert.Equal(400, error.Status);
+        Assert.Contains("synthetic", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await _db.JobPayments.ToListAsync());
+        var pending = await service.CardAsync(job.JobId,
+            PaymentService.SyntheticDevelopmentTestCardToken, "Pending", default);
+        Assert.Equal("Pending", pending.Status);
+        Assert.DoesNotContain("4111111111111111", System.Text.Json.JsonSerializer.Serialize(pending));
+    }
+
+    [Fact]
+    public void CardRequestRejectsRawCredentialFieldsWithoutEchoingThem()
+    {
+        var json = "{\"testCardToken\":\"NEARFIX_TEST_CARD_V1\",\"outcome\":\"Paid\",\"cardNumber\":\"4111111111111111\",\"cvv\":\"123\"}";
+        var error = Assert.Throws<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<SimulatedCardRequest>(json));
+        Assert.DoesNotContain("4111111111111111", error.Message);
+        Assert.DoesNotContain("123", error.Message);
     }
 
     [Fact]

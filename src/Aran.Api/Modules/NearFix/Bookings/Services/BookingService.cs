@@ -1,4 +1,5 @@
 using System.Data;
+using System.ComponentModel.DataAnnotations;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.DTOs;
 using Aran.Api.Modules.NearFix.Bookings.Models;
@@ -29,12 +30,14 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             ?? throw new BookingProblem(400, "Provider is not eligible.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
             request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         var now = Now;
         var rate = await ConsentedRateAsync(request.TransportRateConsentVersion, ct);
         var booking = new Booking
         {
             BookingId = Guid.NewGuid(), CustomerUserId = actor, ProviderId = provider.ProviderId,
             ServiceId = request.ServiceId.Value, WorkDescription = request.WorkDescription!.Trim(),
+            AgreedLabourChargeLkr = labourCharge, LabourPriceVersionId = labourPriceVersion,
             CustomerLatitude = request.CustomerLatitude.Value, CustomerLongitude = request.CustomerLongitude.Value,
             PreferredAtUtc = request.BookingType == BookingTypes.Instant
                 ? now.AddTicks(10) : request.PreferredAtUtc!.Value,
@@ -103,7 +106,10 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(409, "Only a pending booking may be edited; provider cannot change.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
             request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+        var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         booking.ServiceId = request.ServiceId.Value;
+        booking.AgreedLabourChargeLkr = labourCharge;
+        booking.LabourPriceVersionId = labourPriceVersion;
         booking.WorkDescription = request.WorkDescription!.Trim();
         booking.CustomerLatitude = request.CustomerLatitude.Value;
         booking.CustomerLongitude = request.CustomerLongitude.Value;
@@ -347,6 +353,21 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(409, "Provider is not available.");
     }
 
+    private async Task<(decimal Amount, Guid Version)> ConfirmLabourPriceAsync(
+        BookingWriteRequest request, Guid serviceId, CancellationToken ct)
+    {
+        var service = db.Database.IsNpgsql()
+            ? await db.Services.FromSqlInterpolated($"SELECT * FROM nearfix.services WHERE service_id = {serviceId} FOR SHARE")
+                .AsNoTracking().SingleOrDefaultAsync(ct)
+            : await db.Services.AsNoTracking().SingleOrDefaultAsync(x => x.ServiceId == serviceId, ct);
+        if (service?.FixedLabourChargeLkr is not decimal currentAmount
+            || service.LabourPriceVersionId is not Guid currentVersion)
+            throw new BookingProblem(409, "This service does not have an Admin-configured labour charge yet.");
+        if (request.LabourPriceVersionId != currentVersion || request.VisibleLabourChargeLkr != currentAmount)
+            throw new BookingProblem(409, "The service labour charge changed. Refresh the service and reconfirm the current price.");
+        return (currentAmount, currentVersion);
+    }
+
     private async Task<Guid> IdentityAsync(CancellationToken ct)
     {
         var principal = context.HttpContext?.User;
@@ -503,13 +524,14 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(400, "Invalid status filter.");
     }
 
-    private static BookingResponse ToResponse(Booking x) => new(x.BookingId, x.CustomerUserId, x.ProviderId,
+    private static BookingResponse ToResponse(Booking x) => new BookingResponse(x.BookingId, x.CustomerUserId, x.ProviderId,
         x.ServiceId, x.WorkDescription, x.CustomerLatitude, x.CustomerLongitude, x.PreferredAtUtc,
         x.Status, x.Reason, x.CreatedAtUtc, x.UpdatedAtUtc, x.AcceptedAtUtc, x.RejectedAtUtc,
         x.CancelledAtUtc, x.ExpiredAtUtc, x.BookingType, x.CancellationDeadlineAtUtc,
         x.CancellationReminderAtUtc, x.CancelledByUserId, x.ArrivalVerified,
         x.TransportChargeEligible, x.AgreedTransportRateLkrPerKm, x.TransportRateConsentVersion, x.AgreedDistanceKm,
-        x.AgreedTransportChargeLkr, x.TerminatedAtUtc);
+        x.AgreedTransportChargeLkr, x.TerminatedAtUtc) with
+        { AgreedLabourChargeLkr = x.AgreedLabourChargeLkr, LabourPriceVersionId = x.LabourPriceVersionId };
 
     private static BookingMessageResponse ToResponse(BookingMessage x) => new(x.MessageId, x.BookingId,
         x.SenderUserId, x.Content, x.IsRead, x.ReadAtUtc, x.CreatedAtUtc);

@@ -12,6 +12,8 @@ public sealed class BookingWriteRequest
     public DateTime? PreferredAtUtc { get; init; }
     public string? BookingType { get; init; }
     public Guid? TransportRateConsentVersion { get; init; }
+    public decimal? VisibleLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
 }
 
 public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid ProviderId, Guid ServiceId,
@@ -22,7 +24,11 @@ public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid P
     Guid? CancelledByUserId, bool ArrivalVerified, bool TransportChargeEligible,
     decimal? AgreedTransportRateLkrPerKm, Guid? TransportRateConsentVersion,
     decimal? AgreedDistanceKm, decimal? AgreedTransportChargeLkr,
-    DateTime? TerminatedAtUtc = null);
+    DateTime? TerminatedAtUtc = null)
+{
+    public decimal? AgreedLabourChargeLkr { get; init; }
+    public Guid? LabourPriceVersionId { get; init; }
+}
 
 public sealed record BookingPage(BookingResponse[] Items, int Page, int PageSize);
 public sealed record BookingDashboard(int Pending, int Accepted, int Rejected, int Cancelled, int Expired,

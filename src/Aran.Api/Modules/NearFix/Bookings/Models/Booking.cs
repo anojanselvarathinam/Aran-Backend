@@ -24,6 +24,8 @@ public sealed class Booking
     public Guid CustomerUserId { get; set; }
     public Guid ProviderId { get; set; }
     public Guid ServiceId { get; set; }
+    public decimal? AgreedLabourChargeLkr { get; set; }
+    public Guid? LabourPriceVersionId { get; set; }
     public string WorkDescription { get; set; } = string.Empty;
     public double CustomerLatitude { get; set; }
     public double CustomerLongitude { get; set; }

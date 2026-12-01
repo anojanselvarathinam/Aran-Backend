@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.ComponentModel.DataAnnotations;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Modules.NearFix.Bookings.DTOs;
@@ -6,6 +7,7 @@ using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
+using Aran.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +25,7 @@ public sealed partial class NearFixBookingTests : IDisposable
     private readonly BookingService _bookings;
     private readonly Guid _customer = Guid.NewGuid(), _otherCustomer = Guid.NewGuid(), _providerUser = Guid.NewGuid();
     private readonly Guid _provider = Guid.NewGuid(), _service = Guid.NewGuid(), _secondService = Guid.NewGuid();
+    private readonly Guid _servicePriceVersion = Guid.NewGuid(), _secondServicePriceVersion = Guid.NewGuid();
 
     public NearFixBookingTests()
     {
@@ -44,8 +47,15 @@ public sealed partial class NearFixBookingTests : IDisposable
             VerificationStatus = ProviderVerificationStatus.Verified, IsAvailable = true });
         _db.ServiceCategories.Add(new ServiceCategory { CategoryId = category, Name = "Cleaning", IsActive = true });
         _db.Services.AddRange(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category,
-            Name = "Home cleaning", IsActive = true }, new ServiceCatalogEntry { ServiceId = _secondService,
-            CategoryId = category, Name = "Office cleaning", IsActive = true });
+            Name = "Home cleaning", IsActive = true, FixedLabourChargeLkr = 5000m,
+            LabourPriceVersionId = _servicePriceVersion }, new ServiceCatalogEntry { ServiceId = _secondService,
+            CategoryId = category, Name = "Office cleaning", IsActive = true,
+            FixedLabourChargeLkr = 3000m, LabourPriceVersionId = _secondServicePriceVersion });
+        _db.ServiceLabourChargeVersions.AddRange(
+            new ServiceLabourChargeVersion { VersionId = _servicePriceVersion, ServiceId = _service,
+                AmountLkr = 5000m, ChangedByAdminUserId = Guid.NewGuid(), EffectiveAtUtc = DateTime.UtcNow.AddDays(-1) },
+            new ServiceLabourChargeVersion { VersionId = _secondServicePriceVersion, ServiceId = _secondService,
+                AmountLkr = 3000m, ChangedByAdminUserId = Guid.NewGuid(), EffectiveAtUtc = DateTime.UtcNow.AddDays(-1) });
         _db.ProviderServices.AddRange(new ProviderServiceRegistration { ProviderId = _provider,
             ServiceId = _service, IsActive = true }, new ProviderServiceRegistration { ProviderId = _provider,
             ServiceId = _secondService, IsActive = true });
@@ -59,12 +69,13 @@ public sealed partial class NearFixBookingTests : IDisposable
         User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", id.ToString())], "test"))
     };
 
-    private BookingWriteRequest Request(Guid? service = null, double latitude = 0) => new()
+    private BookingWriteRequest Request(Guid? service = null, double latitude = 0)
     {
-        ProviderId = _provider, ServiceId = service ?? _service, WorkDescription = "Repair sink",
-        CustomerLatitude = latitude, CustomerLongitude = 0,
-        PreferredAtUtc = DateTime.UtcNow.AddDays(2)
-    };
+        var price = _db.Services.Single(x => x.ServiceId == (service ?? _service));
+        return new() { ProviderId = _provider, ServiceId = price.ServiceId, WorkDescription = "Repair sink",
+            CustomerLatitude = latitude, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2),
+            VisibleLabourChargeLkr = price.FixedLabourChargeLkr, LabourPriceVersionId = price.LabourPriceVersionId };
+    }
 
     [Fact]
     public async Task CreationChecksServiceCoverageAvailabilityAndPersistedRole()
@@ -80,6 +91,62 @@ public sealed partial class NearFixBookingTests : IDisposable
         Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
         Actor(_providerUser);
         Assert.Equal(403, (await Assert.ThrowsAsync<BookingProblem>(() => _bookings.CreateAsync(Request(), default))).Status);
+    }
+
+    [Fact]
+    public async Task LabourPriceIsAdminVersionedCustomerConfirmedAndSnapshottedAcrossJobs()
+    {
+        var admin = await AdminActorAsync();
+        var prices = new ServiceLabourChargeService(_db, _http, TimeProvider.System,
+            new AuditLogService(_db, TimeProvider.System));
+        Actor(admin);
+        var first = await prices.UpdateAsync(_service, new LabourChargeUpdateRequest { AmountLkr = 6200m }, default);
+        Assert.Equal(6200m, first.AmountLkr);
+        Assert.Equal(2, (await prices.HistoryAsync(_service, default)).Length);
+        Assert.Single(await _db.AuditLogs.ToListAsync());
+
+        Actor(_customer);
+        var staleRequest = Request();
+        Actor(admin);
+        var second = await prices.UpdateAsync(_service, new LabourChargeUpdateRequest { AmountLkr = 7000m }, default);
+        Actor(_customer);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(
+            () => _bookings.CreateAsync(staleRequest, default))).Status);
+        var booking = await _bookings.CreateAsync(Request(), default);
+        Assert.Equal(7000m, booking.AgreedLabourChargeLkr);
+        Assert.Equal(second.VersionId, booking.LabourPriceVersionId);
+
+        Actor(admin);
+        await prices.UpdateAsync(_service, new LabourChargeUpdateRequest { AmountLkr = 8000m }, default);
+        Actor(_providerUser);
+        await _bookings.AcceptAsync(booking.BookingId, default);
+        var job = await _db.Jobs.SingleAsync(x => x.BookingId == booking.BookingId);
+        var amount = await _db.JobFinancialAmounts.SingleAsync(x => x.JobId == job.JobId);
+        Assert.Equal(7000m, amount.LabourLkr);
+        Assert.Equal(second.VersionId, amount.LabourPriceVersionId);
+        Actor(admin);
+        Assert.Equal(4, (await prices.HistoryAsync(_service, default)).Length);
+    }
+
+    [Fact]
+    public async Task UnconfiguredAndInvalidLabourPricesAreRejected()
+    {
+        var admin = await AdminActorAsync();
+        var prices = new ServiceLabourChargeService(_db, _http, TimeProvider.System,
+            new AuditLogService(_db, TimeProvider.System));
+        Actor(admin);
+        foreach (var amount in new decimal?[] { null, 0m, -1m, 1.001m, 10000000000m })
+            await Assert.ThrowsAsync<ValidationException>(() => prices.UpdateAsync(_service,
+                new LabourChargeUpdateRequest { AmountLkr = amount }, default));
+        _db.Services.Single(x => x.ServiceId == _service).FixedLabourChargeLkr = null;
+        _db.Services.Single(x => x.ServiceId == _service).LabourPriceVersionId = null;
+        await _db.SaveChangesAsync();
+        Actor(_customer);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(
+            () => _bookings.CreateAsync(Request(), default))).Status);
+        Actor(_providerUser);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => prices.UpdateAsync(_service,
+            new LabourChargeUpdateRequest { AmountLkr = 5000m }, default));
     }
 
     [Fact]
@@ -175,7 +242,8 @@ public sealed partial class NearFixBookingTests : IDisposable
         var edited = await _bookings.EditAsync(booking.BookingId, new BookingWriteRequest
         {
             ProviderId = _provider, ServiceId = _secondService, WorkDescription = "Fix taps",
-            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(3)
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(3),
+            VisibleLabourChargeLkr = 3000m, LabourPriceVersionId = _secondServicePriceVersion
         }, default);
         Assert.Equal(_secondService, edited.ServiceId);
         Assert.Single((await _bookings.ListAsync(false, 1, 1, BookingStatuses.Pending, default)).Items);

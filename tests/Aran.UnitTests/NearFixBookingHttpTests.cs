@@ -36,6 +36,7 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
     private readonly SymmetricSecurityKey _key = new(RandomNumberGenerator.GetBytes(32));
     private readonly Guid _customer = Guid.NewGuid(), _other = Guid.NewGuid(), _providerUser = Guid.NewGuid();
     private readonly Guid _provider = Guid.NewGuid(), _service = Guid.NewGuid();
+    private readonly Guid _labourPriceVersion = Guid.NewGuid();
 
     public NearFixBookingHttpTests()
     {
@@ -56,7 +57,11 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
                 Latitude = 0, Longitude = 0, ServiceRadiusKm = 30,
                 VerificationStatus = ProviderVerificationStatus.Verified, IsAvailable = true });
             db.ServiceCategories.Add(new ServiceCategory { CategoryId = category, Name = "Cleaning", IsActive = true });
-            db.Services.Add(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category, Name = "Home cleaning", IsActive = true });
+            db.Services.Add(new ServiceCatalogEntry { ServiceId = _service, CategoryId = category, Name = "Home cleaning",
+                IsActive = true, FixedLabourChargeLkr = 5000m, LabourPriceVersionId = _labourPriceVersion });
+            db.ServiceLabourChargeVersions.Add(new ServiceLabourChargeVersion { VersionId = _labourPriceVersion,
+                ServiceId = _service, AmountLkr = 5000m, ChangedByAdminUserId = Guid.NewGuid(),
+                EffectiveAtUtc = DateTime.UtcNow.AddDays(-1) });
             db.ProviderServices.Add(new ProviderServiceRegistration { ProviderId = _provider, ServiceId = _service, IsActive = true });
             db.SaveChanges();
         }
@@ -114,7 +119,8 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
         var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", new BookingWriteRequest
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
-            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2)
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _labourPriceVersion
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.Contains("no-store", created.Headers.CacheControl?.ToString());
@@ -137,7 +143,8 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
             CustomerLatitude = 0, CustomerLongitude = 0,
-            PreferredAtUtc = DateTime.UtcNow.AddDays(2)
+            PreferredAtUtc = DateTime.UtcNow.AddDays(2), VisibleLabourChargeLkr = 5000m,
+            LabourPriceVersionId = _labourPriceVersion
         });
         var booking = (await created.Content.ReadFromJsonAsync<BookingResponse>())!;
         var path = $"/api/nearfix/provider/bookings/{booking.BookingId}";
