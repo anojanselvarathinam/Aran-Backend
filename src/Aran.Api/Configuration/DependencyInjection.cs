@@ -64,6 +64,8 @@ public static class DependencyInjection
 
     public static IServiceCollection AddProviderServices(this IServiceCollection services)
     {
+        services.AddOptions<RoutingOptions>().BindConfiguration(RoutingOptions.SectionName);
+        services.AddHttpClient<IRoutingService, OpenRouteServiceClient>();
         services.AddScoped<IProviderService, ProviderService>();
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddHttpContextAccessor();
@@ -76,6 +78,7 @@ public static class DependencyInjection
         services.AddScoped<IProviderServiceCoverage, ProviderServiceCoverage>();
         services.AddScoped<IProviderJobState, BookingJobState>();
         services.AddScoped<BookingService>();
+        services.AddScoped<ProviderNavigationService>();
         services.AddScoped<JobLifecycle>();
         services.AddScoped<IJobService, JobService>();
         services.AddScoped<JobEvidenceService>();
