@@ -719,8 +719,18 @@ public sealed class RoleApplicationTests : IDisposable
 
     private RoleApplicationService Service(AranDbContext db, Guid user, string role = "normal_user")
     {
-        var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", user.ToString()), new Claim("role", role),
-            new Claim("role_scopes", JsonSerializer.Serialize(new { roleCode = role, scope = "shared" }))], "test"));
+        var claims = new List<Claim> { new("sub", user.ToString()), new("role", role),
+            new("role_scopes", JsonSerializer.Serialize(new { roleCode = role, scope = "shared" })) };
+        if (role == "admin")
+        {
+            var sid = Guid.NewGuid(); claims.Add(new Claim("sid", sid.ToString("D")));
+            var now = _clock.GetUtcNow().UtcDateTime;
+            using var sessionDb = new AranDbContext(_options);
+            sessionDb.AdminSessions.Add(new AdminSession { SessionId = sid, UserId = user, CreatedAtUtc = now,
+                LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) });
+            sessionDb.SaveChanges();
+        }
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
         return new(db, _clock, new HttpContextAccessor { HttpContext = new DefaultHttpContext { User = principal } },
             _host.Services.GetRequiredService<IAuthorizationService>());
     }
@@ -739,11 +749,22 @@ public sealed class RoleApplicationTests : IDisposable
     private AuthenticationHeaderValue Token(Guid user, string role, bool invalidSignature = false, bool expired = false,
         string scope = "shared", string? subject = null)
     {
+        var claims = new Dictionary<string, object> { ["sub"] = subject ?? user.ToString(), ["role"] = new[] { role },
+            ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } };
+        if (role == "admin")
+        {
+            var sid = Guid.NewGuid();
+            claims["sid"] = sid.ToString("D");
+            var now = _clock.GetUtcNow().UtcDateTime;
+            using var db = new AranDbContext(_options);
+            db.AdminSessions.Add(new AdminSession { SessionId = sid, UserId = user, CreatedAtUtc = now,
+                LastActivityAtUtc = now, AbsoluteExpiresAtUtc = now.AddHours(24) });
+            db.SaveChanges();
+        }
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "role-application-tests", Audience = "role-application-tests",
-            Claims = new Dictionary<string, object> { ["sub"] = subject ?? user.ToString(), ["role"] = new[] { role },
-                ["role_scopes"] = new[] { new Dictionary<string, string> { ["roleCode"] = role, ["scope"] = scope } } },
+            Claims = claims,
             IssuedAt = DateTime.UtcNow.AddMinutes(-10), NotBefore = DateTime.UtcNow.AddMinutes(-10),
             Expires = expired ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddMinutes(5),
             SigningCredentials = new SigningCredentials(invalidSignature ? new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32)) : _key,

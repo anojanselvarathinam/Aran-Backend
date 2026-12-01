@@ -22,6 +22,7 @@ public static class DependencyInjection
         services.AddSingleton<IEmailOtpService, EmailOtpService>();
         services.AddScoped<IEmailOtpRequestService, EmailOtpRequestService>();
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
+        services.AddScoped<IAdminSessionService, AdminSessionService>();
         services.AddAuditLogServices();
         services.AddNotificationServices();
         services.AddProfileServices();

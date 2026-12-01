@@ -23,6 +23,96 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id");
+
+                    b.Property<DateTime>("AbsoluteExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("absolute_expires_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTime>("LastActivityAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_activity_at_utc");
+
+                    b.Property<string>("RevocationReason")
+                        .HasColumnType("text")
+                        .HasColumnName("revocation_reason");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("SessionId")
+                        .HasName("admin_sessions_pkey");
+
+                    b.HasIndex("AbsoluteExpiresAtUtc")
+                        .HasDatabaseName("ix_admin_sessions_absolute_expires_at_utc");
+
+                    b.HasIndex("UserId", "AbsoluteExpiresAtUtc", "RevokedAtUtc")
+                        .HasDatabaseName("ix_admin_sessions_user_expiry_revocation");
+
+                    b.ToTable("admin_sessions", "public", t =>
+                        {
+                            t.HasCheckConstraint("admin_sessions_valid_lifetime", "absolute_expires_at_utc > created_at_utc");
+
+                            t.HasCheckConstraint("admin_sessions_valid_revocation", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("admin_sessions_valid_revocation_reason", "(revoked_at_utc IS NULL) = (revocation_reason IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSessionRefreshToken", b =>
+                {
+                    b.Property<Guid>("RefreshTokenId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("refresh_token_id");
+
+                    b.Property<DateTime?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("character(64)")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("RefreshTokenId")
+                        .HasName("admin_session_refresh_tokens_pkey");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ux_admin_session_refresh_tokens_token_hash");
+
+                    b.HasIndex("SessionId", "ConsumedAtUtc")
+                        .HasDatabaseName("ix_admin_session_refresh_tokens_session_consumed");
+
+                    b.ToTable("admin_session_refresh_tokens", "public", t =>
+                        {
+                            t.HasCheckConstraint("admin_session_refresh_tokens_valid_consumption", "consumed_at_utc IS NULL OR consumed_at_utc >= created_at_utc");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AuditLog", b =>
                 {
                     b.Property<Guid>("AuditId")
@@ -2232,6 +2322,30 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("admin_sessions_user_fk");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSessionRefreshToken", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", "Session")
+                        .WithMany("RefreshTokens")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("admin_session_refresh_tokens_session_fk");
+
+                    b.Navigation("Session");
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.EmailOtpChallenge", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
@@ -2706,6 +2820,11 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_service_labour_charge_versions_service");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
+                {
+                    b.Navigation("RefreshTokens");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
