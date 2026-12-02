@@ -1,6 +1,7 @@
 namespace Aran.Api.Configuration;
 
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.RescueLink.DisasterInformation;
 using Aran.Api.Modules.RescueLink.Relief;
 using Aran.Api.Modules.RescueLink.Shelters;
@@ -20,6 +21,7 @@ public static class DependencyInjection
         services.AddScoped<IReliefLogisticsGateway, UnavailableReliefLogisticsGateway>();
         services.AddScoped<IDisasterInformationService, DisasterInformationService>();
         services.AddScoped<IShelterService, ShelterService>();
+        services.AddSingleton<IJwtTokenService, JwtTokenService>();
         return services;
     }
 }
