@@ -31,9 +31,9 @@ public sealed class NearFixBookingMigrationTests
             delta.OfType<CreateTableOperation>().Select(x => x.Name).OrderBy(x => x).ToArray());
         Assert.Equal(9, delta.OfType<CreateIndexOperation>().Count());
         Assert.DoesNotContain(delta, x => x is DropTableOperation or DropColumnOperation or DeleteDataOperation or UpdateDataOperation);
-        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db);
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
         var snapshot = initializer.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
-        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(differ.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(differ.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
     }
 
     [Fact]

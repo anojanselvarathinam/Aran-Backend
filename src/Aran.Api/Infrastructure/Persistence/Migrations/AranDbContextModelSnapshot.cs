@@ -236,6 +236,193 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", b =>
+                {
+                    b.Property<Guid>("GuestId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("guest_id");
+
+                    b.Property<DateTime?>("ConvertedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("converted_at_utc");
+
+                    b.Property<Guid?>("ConvertedUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("converted_user_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<int>("UsedRequests")
+                        .HasColumnType("integer")
+                        .HasColumnName("used_requests");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint")
+                        .HasColumnName("version");
+
+                    b.HasKey("GuestId");
+
+                    b.HasIndex("ConvertedUserId")
+                        .HasDatabaseName("ix_guest_accounts_converted_user");
+
+                    b.ToTable("guest_accounts", "public", t =>
+                        {
+                            t.HasCheckConstraint("guest_conversion_pair", "(converted_user_id IS NULL) = (converted_at_utc IS NULL)");
+
+                            t.HasCheckConstraint("guest_quota_range", "used_requests BETWEEN 0 AND 3");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestLocation", b =>
+                {
+                    b.Property<Guid>("LocationId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("location_id");
+
+                    b.Property<double>("AccuracyMeters")
+                        .HasColumnType("double precision")
+                        .HasColumnName("accuracy_meters");
+
+                    b.Property<DateTime>("CapturedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("captured_at_utc");
+
+                    b.Property<Guid>("GuestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("guest_id");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at_utc");
+
+                    b.Property<Guid>("RequestReference")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_reference");
+
+                    b.HasKey("LocationId");
+
+                    b.HasIndex("GuestId", "RequestReference")
+                        .IsUnique()
+                        .HasDatabaseName("ux_guest_locations_request");
+
+                    b.ToTable("guest_locations", "public", t =>
+                        {
+                            t.HasCheckConstraint("guest_location_coordinates", "latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180 AND accuracy_meters >= 0 AND accuracy_meters <= 100000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestRequestUsage", b =>
+                {
+                    b.Property<Guid>("UsageId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("usage_id");
+
+                    b.Property<DateTime>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at_utc");
+
+                    b.Property<string>("AcceptedReference")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("accepted_reference");
+
+                    b.Property<bool>("CountsTowardQuota")
+                        .HasColumnType("boolean")
+                        .HasColumnName("counts_toward_quota");
+
+                    b.Property<string>("Feature")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("feature");
+
+                    b.Property<Guid>("GuestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("guest_id");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
+                    b.HasKey("UsageId");
+
+                    b.HasIndex("GuestId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_guest_usage_idempotency");
+
+                    b.ToTable("guest_request_usage", "public");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestSession", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("GuestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("guest_id");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("ExpiresAtUtc")
+                        .HasDatabaseName("ix_guest_sessions_expiry");
+
+                    b.HasIndex("GuestId")
+                        .HasDatabaseName("ix_guest_sessions_guest");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ux_guest_sessions_token_hash");
+
+                    b.ToTable("guest_sessions", "public", t =>
+                        {
+                            t.HasCheckConstraint("guest_session_expiry", "expires_at_utc > created_at_utc");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.MobileRefreshToken", b =>
                 {
                     b.Property<Guid>("TokenId")
@@ -477,6 +664,103 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("password_reset_tokens", "public", t =>
                         {
                             t.HasCheckConstraint("reset_valid_expiry", "expires_at_utc > created_at_utc");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.ProviderIdentityCase", b =>
+                {
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<string>("BackContentType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("back_content_type");
+
+                    b.Property<string>("BackSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("back_sha256");
+
+                    b.Property<string>("BackStorageKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("back_storage_key");
+
+                    b.Property<DateTime?>("BackUploadedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("back_uploaded_at_utc");
+
+                    b.Property<string>("FrontContentType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("front_content_type");
+
+                    b.Property<string>("FrontSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("front_sha256");
+
+                    b.Property<string>("FrontStorageKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("front_storage_key");
+
+                    b.Property<DateTime?>("FrontUploadedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("front_uploaded_at_utc");
+
+                    b.Property<string>("ReviewReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("review_reason");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at_utc");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("SubmittedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint")
+                        .HasColumnName("version");
+
+                    b.HasKey("ApplicationId");
+
+                    b.HasIndex("ReviewedBy")
+                        .HasDatabaseName("ix_provider_identity_reviewer");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("ix_provider_identity_status");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_provider_identity_owner");
+
+                    b.ToTable("provider_identity_cases", "public", t =>
+                        {
+                            t.HasCheckConstraint("provider_identity_review_pair", "(reviewed_by IS NULL) = (reviewed_at_utc IS NULL)");
+
+                            t.HasCheckConstraint("provider_identity_status", "status IN ('Draft','Submitted','CorrectionRequired','Approved','Rejected')");
+
+                            t.HasCheckConstraint("provider_identity_submission", "status NOT IN ('Submitted','Approved','Rejected') OR (front_storage_key IS NOT NULL AND back_storage_key IS NOT NULL AND submitted_at_utc IS NOT NULL)");
                         });
                 });
 
@@ -2585,6 +2869,41 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ConvertedUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestLocation", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", null)
+                        .WithMany()
+                        .HasForeignKey("GuestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestRequestUsage", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", null)
+                        .WithMany()
+                        .HasForeignKey("GuestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.GuestSession", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", null)
+                        .WithMany()
+                        .HasForeignKey("GuestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.MobileRefreshToken", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.MobileSession", null)
@@ -2628,6 +2947,26 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.ProviderIdentityCase", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.RoleApplication", null)
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Infrastructure.Persistence.Entities.ProviderIdentityCase", "ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

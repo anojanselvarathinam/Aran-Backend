@@ -27,7 +27,7 @@ public sealed class NearFixJobMigrationTests
         Assert.DoesNotContain(migration.UpOperations, x => x is DropTableOperation or DropColumnOperation
             or DeleteDataOperation or UpdateDataOperation);
         Assert.Equal("ux_bookings_one_active_provider", Assert.Single(migration.UpOperations.OfType<DropIndexOperation>()).Name);
-        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db);
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
         var job = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(Job))!;
         Assert.True(job.FindProperty(nameof(Job.Status))!.IsConcurrencyToken);
         Assert.Contains(job.GetIndexes(), x => x.IsUnique && x.GetDatabaseName() == "ux_jobs_booking");

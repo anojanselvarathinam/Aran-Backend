@@ -32,7 +32,7 @@ public sealed class CommonBackendMigrationTests
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!.Model;
         var initialized = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot, designTime: true);
         var current = db.GetService<IDesignTimeModel>().Model;
-        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db.GetService<IMigrationsModelDiffer>()
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db.GetService<IMigrationsModelDiffer>()
             .GetDifferences(initialized.GetRelationalModel(), current.GetRelationalModel()));
     }
 

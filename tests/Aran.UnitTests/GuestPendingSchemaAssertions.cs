@@ -8,16 +8,19 @@ using Xunit;
 
 namespace Aran.UnitTests;
 
-// Owner explicitly deferred migration generation. Permit exactly the Guest and provider identity additive schema,
-// keeping every existing table/column/index covered by snapshot comparison.
+// Require a complete current snapshot and retain the exact Guest/provider identity
+// structural contract for inspection of the migration that closes the former gap.
 internal static class GuestPendingSchemaAssertions
 {
-    internal static void AssertOnlyGuestChanges(AranDbContext db)
+    internal static void AssertSnapshotMatches(AranDbContext db)
     {
-        Assert.True(db.Database.HasPendingModelChanges());
+        Assert.False(db.Database.HasPendingModelChanges());
         var snapshot = db.GetService<IModelRuntimeInitializer>().Initialize(db.GetService<IMigrationsAssembly>().ModelSnapshot!.Model, designTime: true);
-        AssertOnlyGuestChanges(db.GetService<IMigrationsModelDiffer>().GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        AssertSnapshotMatches(db.GetService<IMigrationsModelDiffer>().GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
     }
+
+    internal static void AssertSnapshotMatches(IReadOnlyList<MigrationOperation> changes)
+        => Assert.Empty(changes);
 
     internal static void AssertOnlyGuestChanges(IReadOnlyList<MigrationOperation> changes)
     {
