@@ -17,6 +17,7 @@ public static class DependencyInjection
         services.AddDbContext<AranDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
         services.AddScoped<IReliefRequestService, ReliefRequestService>();
+        services.AddScoped<IReliefLogisticsGateway, UnavailableReliefLogisticsGateway>();
         services.AddScoped<IDisasterInformationService, DisasterInformationService>();
         services.AddScoped<IShelterService, ShelterService>();
         return services;

@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.Admin.Reports;
 
 [ApiController, Authorize(Policy = "Admin"), Route("api/rescuelink/admin/reports")]
-public class ReportsController(AranDbContext db) : ControllerBase
+public class ReportsController(AranDbContext db, IReliefLogisticsGateway logistics) : ControllerBase
 {
     [HttpGet("sos")]
     public IActionResult Sos() => Problem(
@@ -61,8 +61,20 @@ public class ReportsController(AranDbContext db) : ControllerBase
     }
 
     [HttpGet("donations-deliveries")]
-    public IActionResult DonationsDeliveries() => Problem(
-        detail: "Donations and delivery reporting is unavailable because this repository has no donations, inventory allocation or deliveries database schema from Developer 02.",
-        statusCode: StatusCodes.Status501NotImplemented,
-        title: "Not Implemented");
+    public IActionResult DonationsDeliveries()
+    {
+        if (logistics.IsAvailable)
+        {
+            // Reserved for approved Developer 02 aggregation once a real gateway is registered.
+            return Problem(
+                detail: "Logistics gateway is registered but reporting contract is not yet implemented.",
+                statusCode: StatusCodes.Status501NotImplemented,
+                title: "Not Implemented");
+        }
+
+        return Problem(
+            detail: "Donations and delivery reporting is unavailable because this repository has no donations, inventory allocation or deliveries database schema from Developer 02.",
+            statusCode: StatusCodes.Status501NotImplemented,
+            title: "Not Implemented");
+    }
 }
