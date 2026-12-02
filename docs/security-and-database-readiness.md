@@ -22,14 +22,10 @@ Migration: `20261202163506_RescueLinkDisasterRelief`
 - Check constraint `CK_Shelter_Capacity` (`"AvailablePlaces" <= "Capacity"`) is valid PostgreSQL.
 - Enums stored as `integer` (matches numeric JSON contract).
 - Indexes and cascade FKs are PostgreSQL-compatible.
-- **Not applied:** no authorized local PostgreSQL/Docker was available. Do not apply to shared Supabase without integration-lead approval.
+- **Applied (2026-12-02):** isolated local database `aran_rescuelink_test` on `localhost:5432` as `aran_test_user` (PostgreSQL 19.0). Shared Supabase was not touched.
+- Verified objects: 7 RescueLink tables + `__EFMigrationsHistory`, 4 FKs, `CK_Shelter_Capacity`, planned indexes. EF reports migration `20261202163506_RescueLinkDisasterRelief` applied; provider Npgsql; data source `tcp://localhost:5432`.
 
-Apply (isolated DB only):
-
-```powershell
-$env:ConnectionStrings__Default = '<isolated-dev-connection>'
-dotnet ef database update --project src/Aran.Api/Aran.Api.csproj --startup-project src/Aran.Api/Aran.Api.csproj
-```
+Connection for local work uses User Secrets (`ConnectionStrings:Default`), not committed files. Helper: `scripts/set-local-db-secret.ps1`.
 
 ## Production JWT / identity integration
 
