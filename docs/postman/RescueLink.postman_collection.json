@@ -85,6 +85,21 @@
           }
         },
         {
+          "name": "Admin update shelter",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Community Hall\",\n  \"address\": \"Town\",\n  \"latitude\": 6.9271,\n  \"longitude\": 79.8612,\n  \"contactName\": \"Duty officer\",\n  \"contactPhone\": \"+94112223333\",\n  \"capacity\": 120,\n  \"availablePlaces\": 70,\n  \"facilities\": [\"Water\", \"Food\"],\n  \"sourceAttribution\": \"Local authority\",\n  \"isVerified\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/rescuelink/admin/shelters/{{shelterId}}"
+          }
+        },
+        {
           "name": "Admin set evacuation guidance",
           "request": {
             "method": "PUT",
@@ -132,6 +147,21 @@
           "request": {
             "method": "GET",
             "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "url": "{{baseUrl}}/api/rescuelink/relief-requests/{{reliefRequestId}}"
+          }
+        },
+        {
+          "name": "Correct relief request",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"affectedPersonCount\": 5,\n  \"urgency\": 2,\n  \"locationDescription\": \"Town corrected\",\n  \"latitude\": 6.9271,\n  \"longitude\": 79.8612,\n  \"items\": [{\n    \"category\": \"Water\",\n    \"itemName\": \"Drinking water\",\n    \"unit\": \"litre\",\n    \"quantity\": 25\n  }]\n}"
+            },
             "url": "{{baseUrl}}/api/rescuelink/relief-requests/{{reliefRequestId}}"
           }
         },
