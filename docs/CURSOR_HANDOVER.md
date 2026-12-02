@@ -363,8 +363,8 @@ Expected baseline status codes by action are listed in Section 4. Also test 401 
 **Completed:** 25/25 phases on `feature/rescuelink-disaster-relief` (local only; not pushed).  
 **Route handlers:** 23/23 present.  
 **Automated tests (2026-12-02):** Unit 41 passed / 0 failed / 0 skipped; Integration 7 passed / 0 failed / 0 skipped.  
-**Build:** succeeds with 0 errors; 4 NU1902/NU1903 warnings from transitive `System.Security.Cryptography.Pkcs` via EF Design.  
-**Migration:** `RescueLinkDisasterRelief` generated and reviewed; **not applied** (no local PostgreSQL/Docker on this machine). Shared Supabase untouched.  
+**Build:** succeeds with 0 errors after hardening pin of `System.Security.Cryptography.Pkcs` 10.0.13 (see `docs/security-and-database-readiness.md`).  
+**Migration:** `RescueLinkDisasterRelief` generated and reviewed for PostgreSQL compatibility; **not applied** (no local PostgreSQL/Docker on this machine). Shared Supabase untouched.  
 **Task allocation PDF:** unavailable; scope from this handover + master prompt.
 
 ### Endpoint completion matrix
@@ -415,8 +415,13 @@ Expected baseline status codes by action are listed in Section 4. Also test 401 
 2. SOS schema/reporting contract from SOS owner before removing 501.
 3. Developer 02 donation/inventory/delivery contracts before logistics reporting/fulfillment evidence.
 4. Preparedness write APIs require explicit scope approval (not in the 23-route set).
-5. Production identity issuer/audience provisioning beyond local `IJwtTokenService`.
+5. Production identity issuer/audience provisioning beyond local `IJwtTokenService` (Production now **requires** Issuer+Audience config; shared IdP still absent).
 6. Integration-lead approval before shared Supabase migration.
+
+### Post-delivery hardening
+
+- NU1902/NU1903 resolved by direct `System.Security.Cryptography.Pkcs` 10.0.13 pin (chain: EF Design → MSBuild.Tasks.Core → Pkcs 9.0.0).
+- Details: `docs/security-and-database-readiness.md`.
 
 ### Documentation deliverables
 

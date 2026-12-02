@@ -25,9 +25,10 @@ Owner relief responses omit `adminNotes` and status-history actor/note fields. A
 - Relief: `POST /relief-requests`, `GET /relief-requests/me`, `GET /relief-requests/{id}`, `PATCH /relief-requests/{id}`, `GET /admin/relief-requests`, `PATCH /admin/relief-requests/{id}/review`, `PATCH /admin/relief-requests/{id}/status`.
 - Admin: `GET /admin/dashboard/summary`, `GET /admin/reports/sos`, `GET /admin/reports/relief`, `GET /admin/reports/donations-deliveries`.
 
-## Verification snapshot (Developer 01 autonomous run)
+## Verification snapshot (Developer 01 autonomous run + hardening)
 
-- Build: succeeded (0 errors; NU1902/NU1903 package advisories from EF Design transitive dependency).
+- Build: succeeded with 0 errors after pinning `System.Security.Cryptography.Pkcs` 10.0.13 (addresses GHSA-846f-f764-76mx / GHSA-2fmv-rv2c-59x7). See `docs/security-and-database-readiness.md`.
 - Unit tests: 41 passed.
 - Integration tests (InMemory host): 7 passed (auth, privacy, disaster publish, shelter guidance, 501 reports, invalid relief transition).
-- PostgreSQL runtime apply: blocked (no local server/Docker).
+- PostgreSQL runtime apply: blocked (no local server/Docker). Migration SQL types reviewed as PostgreSQL-compatible.
+- Production JWT: Issuer and Audience are mandatory when `ASPNETCORE_ENVIRONMENT=Production`; shared identity provider remains unresolved.

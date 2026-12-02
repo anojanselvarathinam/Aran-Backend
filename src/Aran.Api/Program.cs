@@ -14,16 +14,30 @@ builder.Services.AddAranPersistence(builder.Configuration);
 var jwtSigningKey = builder.Configuration["Authentication:JwtSigningKey"];
 if (string.IsNullOrWhiteSpace(jwtSigningKey) || Encoding.UTF8.GetByteCount(jwtSigningKey) < 32)
     throw new InvalidOperationException("Configure Authentication:JwtSigningKey with at least 32 bytes.");
+
+var jwtIssuer = builder.Configuration["Authentication:Issuer"];
+var jwtAudience = builder.Configuration["Authentication:Audience"];
+// Production requires explicit issuer/audience from the shared identity provider.
+// Development/test may omit them so local HS256 tokens remain usable.
+if (builder.Environment.IsProduction())
+{
+    if (string.IsNullOrWhiteSpace(jwtIssuer) || string.IsNullOrWhiteSpace(jwtAudience))
+        throw new InvalidOperationException(
+            "Production requires Authentication:Issuer and Authentication:Audience from the shared identity integration.");
+}
+
+var requireIssuer = !string.IsNullOrWhiteSpace(jwtIssuer);
+var requireAudience = !string.IsNullOrWhiteSpace(jwtAudience);
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSigningKey)),
-        ValidateIssuer = !string.IsNullOrWhiteSpace(builder.Configuration["Authentication:Issuer"]),
-        ValidIssuer = builder.Configuration["Authentication:Issuer"],
-        ValidateAudience = !string.IsNullOrWhiteSpace(builder.Configuration["Authentication:Audience"]),
-        ValidAudience = builder.Configuration["Authentication:Audience"],
+        ValidateIssuer = requireIssuer,
+        ValidIssuer = jwtIssuer,
+        ValidateAudience = requireAudience,
+        ValidAudience = jwtAudience,
         ValidateLifetime = true,
         RoleClaimType = ClaimTypes.Role,
         NameClaimType = ClaimTypes.NameIdentifier,
