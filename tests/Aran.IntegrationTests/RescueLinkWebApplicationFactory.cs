@@ -14,12 +14,13 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=127.0.0.1;Database=aran_test_placeholder;Username=x;Password=x");
-        Environment.SetEnvironmentVariable("Authentication__JwtSigningKey", SigningKey);
-        Environment.SetEnvironmentVariable("Authentication__Issuer", "aran-test");
-        Environment.SetEnvironmentVariable("Authentication__Audience", "aran-api");
-
         builder.UseEnvironment("Development");
+        // UseSetting wins over appsettings/user-secrets for host configuration.
+        builder.UseSetting("ConnectionStrings:Default", "Host=127.0.0.1;Database=aran_inmemory_placeholder;Username=inmemory;Password=inmemory");
+        builder.UseSetting("Authentication:JwtSigningKey", SigningKey);
+        builder.UseSetting("Authentication:Issuer", "aran-test");
+        builder.UseSetting("Authentication:Audience", "aran-api");
+
         builder.ConfigureServices(services =>
         {
             var descriptors = services.Where(d =>
