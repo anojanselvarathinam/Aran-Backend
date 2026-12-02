@@ -13,7 +13,7 @@ namespace Aran.Api.Controllers;
 [Route("api/role-applications")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [RoleApplicationException]
-public sealed class RoleApplicationsController(IRoleApplicationService applications) : ControllerBase
+public sealed class RoleApplicationsController(IRoleApplicationService applications, ProviderIdentityService identity) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<RoleApplicationResponse>> Create(CreateRoleApplicationRequest request, CancellationToken cancellationToken)
@@ -44,6 +44,20 @@ public sealed class RoleApplicationsController(IRoleApplicationService applicati
             return BadRequest(new ProblemDetails { Status = 400, Title = "Withdrawal does not accept a request body." });
         return Ok(await applications.WithdrawAsync(id, cancellationToken));
     }
+
+    [HttpGet("{id:guid}/identity")]
+    public Task<ProviderIdentityResponse> Identity(Guid id, CancellationToken cancellationToken)
+        => identity.GetMineAsync(id, cancellationToken);
+
+    [HttpPut("{id:guid}/identity/{side:regex(^(front|back)$)}")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(20 * 1024 * 1024 + 1024)]
+    public Task<ProviderIdentityResponse> UploadIdentity(Guid id, string side, [FromForm] IFormFile file, CancellationToken cancellationToken)
+        => identity.UploadAsync(id, side, file, cancellationToken);
+
+    [HttpPost("{id:guid}/identity/submit")]
+    public Task<ProviderIdentityResponse> SubmitIdentity(Guid id, CancellationToken cancellationToken)
+        => identity.SubmitAsync(id, cancellationToken);
 }
 
 public sealed class RoleApplicationExceptionAttribute : ExceptionFilterAttribute
@@ -55,6 +69,9 @@ public sealed class RoleApplicationExceptionAttribute : ExceptionFilterAttribute
             UnauthorizedAccessException => new ForbidResult(),
             RoleApplicationNotFoundException => new NotFoundResult(),
             RoleApplicationConflictException conflict => Problem(409, conflict.Message),
+            ProviderIdentityConflictException conflict => Problem(409, conflict.Message),
+            ProviderIdentityNotFoundException => new NotFoundResult(),
+            PrivateNicStorageUnavailableException => Problem(503, "Private NIC storage is unavailable."),
             ValidationException validation => new BadRequestObjectResult(new ValidationProblemDetails(
                 new Dictionary<string, string[]> { ["application"] = [validation.Message] })),
             _ => DatabaseError(context.Exception)

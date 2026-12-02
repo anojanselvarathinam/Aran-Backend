@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ARAN Flutter APIs",
-    "description": "Source-derived contracts. Registration/reset passwords are 8-128 characters. Login is limited to 5 attempts per connection IP per 60 seconds by default and may return 429. OTP resend waits 60 seconds after successful sending or 30 seconds after failed delivery; a 201/202 response does not prove email delivery. Development CORS allows exact browser origins http://localhost:54321 and http://localhost:4200; use the HTTPS base URL. Select a PRIVATE Postman environment for secrets and extracted tokens. Requires approved isolated migrations and SMTP. Execute individual requests in the documented order; approval/rejection/withdrawal and logout are alternatives, not an unattended runner sequence. NIC storage is unavailable. Guest endpoints require a separately approved Guest migration and privacy/retention decisions. No actual credentials are included.",
+    "description": "Source-derived contracts. Registration/reset passwords are 8-128 characters. Login is limited to 5 attempts per connection IP per 60 seconds by default and may return 429. OTP resend waits 60 seconds after successful sending or 30 seconds after failed delivery; a 201/202 response does not prove email delivery. Development CORS allows exact browser origins http://localhost:54321 and http://localhost:4200; use the HTTPS base URL. Select a PRIVATE Postman environment for secrets and extracted tokens. Requires approved isolated migrations and SMTP. Execute individual requests in the documented order; approval/rejection/withdrawal and logout are alternatives, not an unattended runner sequence. NIC storage defaults to unavailable until an approved encrypted private store is configured; identity endpoints also require a separate migration. Guest endpoints require a separately approved Guest migration and privacy/retention decisions. No actual credentials are included.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -109,6 +109,210 @@
     }
   ],
   "item": [
+    {
+      "name": "Provider NIC and identity review — approved private storage required",
+      "description": "Run only against an isolated database after approved migrations and private storage configuration. Use synthetic images and a private Postman environment. Set applicationId from the existing provider application response. Sign in separately as a verified applicant and Admin.",
+      "item": [
+        {
+          "name": "Applicant identity status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/role-applications/{{applicationId}}/identity",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Upload NIC front",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/role-applications/{{applicationId}}/identity/front",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Upload NIC back",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/role-applications/{{applicationId}}/identity/back",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Submit NIC images",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/role-applications/{{applicationId}}/identity/submit",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Admin identity status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Admin view NIC front",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity/front",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Admin view NIC back",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity/back",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Admin approve identity",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity/approve",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Admin reject identity",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity/reject",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewNotes\": \"Please replace the unclear front image.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Admin request correction",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminAccessToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/role-applications/{{applicationId}}/identity/correction",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewNotes\": \"Please replace the unclear front image.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "Guest management — requires approved Guest schema",
       "description": "Run individually against an approved isolated database. Use a PRIVATE environment. Supply requestReference (UUID) and capturedAt (current UTC ISO timestamp). Conversion requires accessToken from a verified active mobile account and permanently revokes this guest session.",

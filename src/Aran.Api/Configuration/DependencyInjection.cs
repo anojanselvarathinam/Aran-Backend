@@ -109,7 +109,11 @@ public static class DependencyInjection
     {
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddHttpContextAccessor();
+        services.TryAddScoped<AuditLogService>();
+        services.TryAddScoped<IAuditLogWriter>(provider => provider.GetRequiredService<AuditLogService>());
         services.AddScoped<RoleApplicationService>();
+        services.TryAddSingleton<IPrivateNicStorage, UnavailablePrivateNicStorage>();
+        services.AddScoped<ProviderIdentityService>();
         services.AddScoped<IRoleApplicationService>(provider => provider.GetRequiredService<RoleApplicationService>());
         services.AddScoped<IRoleApplicationReviewService>(provider => provider.GetRequiredService<RoleApplicationService>());
         return services;

@@ -109,15 +109,23 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         var application = await db.RoleApplications.AsNoTracking().Where(x => x.UserId == user && x.Role.RoleCode == "service_provider")
             .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.ApplicationId).FirstOrDefaultAsync(cancellationToken);
         var provider = await db.Providers.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == user, cancellationToken);
-        var identity = provider?.VerificationStatus switch
+        var identityCase = application is null ? null : await db.ProviderIdentityCases.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ApplicationId == application.ApplicationId, cancellationToken);
+        var identity = identityCase?.Status switch
         {
-            Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified => "Approved",
-            Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Rejected => "Rejected",
+            ProviderIdentityStatus.Approved => "Approved",
+            ProviderIdentityStatus.Rejected => "Rejected",
+            ProviderIdentityStatus.CorrectionRequired => "CorrectionRequired",
+            ProviderIdentityStatus.Submitted => "Submitted",
+            null when provider?.VerificationStatus == Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified => "Approved",
+            null when provider?.VerificationStatus == Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Rejected => "Rejected",
             _ => "Pending"
         };
         var assigned = await db.UserRoles.AnyAsync(x => x.UserId == user && x.Role.RoleCode == "service_provider" && x.Role.Scope == "nearfix", cancellationToken);
         return new(application?.ApplicationId, application?.Status.ToString(), identity,
-            assigned && identity == "Approved" && provider!.IsActive, false);
+            assigned && (application is null || application.Status == RoleApplicationStatus.Approved) && identity == "Approved"
+                && provider is { IsActive: true, VerificationStatus: Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified },
+            application?.Status == RoleApplicationStatus.Pending && identityCase?.Status is null or ProviderIdentityStatus.Draft or ProviderIdentityStatus.CorrectionRequired);
     }
 
     public Task<AdminRoleApplicationResponse> ApproveAsync(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken = default)
@@ -142,6 +150,9 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             if (application.Status != "Pending") throw new RoleApplicationConflictException("Only pending applications can be reviewed.");
             if (approve)
             {
+                if (application.RoleCode == "service_provider" && !await db.ProviderIdentityCases.AnyAsync(
+                    x => x.ApplicationId == id && x.Status == ProviderIdentityStatus.Approved, cancellationToken))
+                    throw new RoleApplicationConflictException("Provider identity approval is required before role approval.");
                 if (application.RoleCode == "service_provider" && (application.Specialization is null || application.ExperienceYears is null
                     || application.ServiceArea is null || application.ProfessionalDescription is null))
                     throw new RoleApplicationConflictException("This legacy provider application lacks professional details; reject it with resubmission instructions.");

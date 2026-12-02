@@ -30,7 +30,14 @@ public sealed class NearFixJobSwaggerTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
         // Existing routes plus five recovery/mobile and two application detail/status routes.
-        Assert.Equal(170, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        Assert.Equal(178, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        foreach (var (route, method) in new[] { ("/api/role-applications/{id}/identity", "get"),
+            ("/api/role-applications/{id}/identity/{side}", "put"), ("/api/role-applications/{id}/identity/submit", "post"),
+            ("/api/admin/role-applications/{id}/identity", "get"), ("/api/admin/role-applications/{id}/identity/{side}", "get"),
+            ("/api/admin/role-applications/{id}/identity/approve", "patch"),
+            ("/api/admin/role-applications/{id}/identity/reject", "patch"),
+            ("/api/admin/role-applications/{id}/identity/correction", "patch") })
+            Assert.True(paths.GetProperty(route).TryGetProperty(method, out _));
         foreach (var (route, method) in new[] { ("session", "post"), ("me", "get"), ("usage", "get"), ("location", "post"), ("convert", "post") })
             Assert.True(paths.GetProperty("/api/guests/" + route).TryGetProperty(method, out _));
         foreach (var route in new[] { "forgot-password", "forgot-password/verify-otp", "forgot-password/resend-otp", "reset-password", "refresh" })

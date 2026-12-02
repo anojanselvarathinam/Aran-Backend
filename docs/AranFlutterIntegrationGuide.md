@@ -184,12 +184,12 @@ Admin detail/list/decision results add `userId` and `reviewedBy` to the applican
 Provider status response:
 
 ```json
-{"applicationId":"<uuid>","applicationStatus":"Approved","identityVerificationStatus":"Pending","providerAccessEnabled":false,"nicSubmissionAvailable":false}
+{"applicationId":"<uuid>","applicationStatus":"Pending","identityVerificationStatus":"Submitted","providerAccessEnabled":false,"nicSubmissionAvailable":false}
 ```
 
-If no application exists, `applicationId` and `applicationStatus` are null. Identity status maps the existing Provider `Verified` state to API `Approved`; the other values are Pending and Rejected. Application approval assigns the role, but does not verify identity, create/activate a Provider record, or reactivate a deactivated provider. Operational access requires an active account, current provider role, and an existing active, identity-verified Provider record. Mobile JWTs omit the provider role until these checks pass.
+If no application exists, `applicationId` and `applicationStatus` are null. New applicants' identity status comes from the identity case: Pending, Submitted, CorrectionRequired, Approved or Rejected. Existing provisioned providers without a case retain the existing Provider verification status. `nicSubmissionAvailable` is true while a pending provider application is in draft/correction. Application approval assigns the role only after identity approval; it does not create/activate a Provider record or reactivate a deactivated provider. Operational access requires an active account, current provider role and an existing active, verified Provider record. Mobile JWTs omit the provider role until these checks pass.
 
-**Blocked:** no approved private NIC storage/upload infrastructure exists in this repository. NIC front/back upload, private document retrieval and new identity verification cannot be completed safely yet. No public URL workaround or upload endpoint is supplied. The owner must select existing approved private storage and authorize its use; subsequent implementation must validate type/size, authorize owners/reviewers and protect filenames/paths. New provider identity approval/provisioning is consequently incomplete. Existing unavailable provider/category write endpoints remain unavailable. Do not represent role approval as completed provider onboarding.
+**Deployment blocked:** the NIC endpoints and human review workflow are implemented, but private storage defaults to unavailable until an approved provider is configured. The schema migration and provider provisioning remain pending. Existing unavailable provider/category write endpoints remain unavailable. Do not represent role approval as completed provider onboarding.
 
 ## Other existing ARAN APIs
 
@@ -214,6 +214,38 @@ ProfileResponse: `{"displayName":"Name","profileImageUrl":null,"createdAt":"<UTC
 Notification row: `{"notificationId":"<uuid>","module":"Shared","title":"<text>","message":"<text>","notificationType":"AccountUpdated","referenceId":null,"isRead":false,"readAt":null,"createdAt":"<UTC timestamp>"}`. Notification and audit pages use the same items/page/pageSize/totalCount wrapper. Page defaults: 1 and 20; maximum page size 100.
 
 Audit row: `{"auditId":"<uuid>","actorUserId":"<uuid or null>","module":"NearFix","action":"StatusChanged","entityType":"User","entityId":"<uuid or null>","oldValues":null,"newValues":{"applicationId":"<uuid>","applicationStatus":"Approved"},"createdAt":"<UTC timestamp>"}`. Optional audit query filters: actorUserId, module, action, entityType, entityId, from, to, page, pageSize. Existing NearFix business routes are listed in `BackendEndpointInventory.md` and live OpenAPI; that older inventory's authentication counts/status descriptions are superseded by this guide. Guest contracts are below; no RescueLink feature endpoints were developed here.
+
+## Provider NIC and identity review — ARAN-BE-003
+
+This source implementation reuses `POST /api/role-applications`, its existing professional fields, the applicant `provider-status` route and the Admin role application list/detail/review routes. The new private storage interface defaults to unavailable; upload and Admin image retrieval return 503 until an approved encrypted private storage implementation is configured. No bucket or live database was accessed. The one new `provider_identity_cases` table and its sensitive-table permissions also require a separately approved migration.
+
+| Method and path | Who | Purpose |
+| --- | --- | --- |
+| GET `/api/role-applications/{id}/identity` | Active verified applicant | Document status; no image bytes or storage keys |
+| PUT `/api/role-applications/{id}/identity/front` | Active verified applicant | Replace front via `multipart/form-data`, field `file` |
+| PUT `/api/role-applications/{id}/identity/back` | Active verified applicant | Replace back via `multipart/form-data`, field `file` |
+| POST `/api/role-applications/{id}/identity/submit` | Active verified applicant | Submit both images for human review |
+| GET `/api/admin/role-applications/{id}/identity` | Active Admin | Review status and timestamps |
+| GET `/api/admin/role-applications/{id}/identity/front` or `/back` | Active Admin | Stream private image with no-store and nosniff; audited |
+| PATCH `/api/admin/role-applications/{id}/identity/approve` | Active Admin | Approve after human review |
+| PATCH `/api/admin/role-applications/{id}/identity/reject` | Active Admin | Reject; JSON `{ "reviewNotes": "reason" }` |
+| PATCH `/api/admin/role-applications/{id}/identity/correction` | Active Admin | Request correction; JSON `{ "reviewNotes": "reason" }` |
+
+Use `Authorization: Bearer <registered or Admin access token>` as appropriate. The upload form field is exactly `file`; accepted content is JPEG or PNG with matching structural signatures, maximum 5 MiB per image by default (`ProviderIdentity:MaxImageBytes`, bounded to 1 KiB–20 MiB). Original filenames and client content type are ignored. Empty, oversized, malformed, duplicated front/back, unsupported, cross-user and unauthorized uploads are rejected. No permanent document URL or storage identifier appears in API responses. The storage key is a new 256-bit random value on each upload. Responses disable caching.
+
+Example upload response:
+
+```json
+{"applicationId":"<uuid>","status":"Draft","frontUploaded":true,"backUploaded":false,"frontUploadedAtUtc":"2026-12-02T12:00:00Z","backUploadedAtUtc":null,"submittedAtUtc":null,"reviewedBy":null,"reviewedAtUtc":null,"reviewReason":null}
+```
+
+After both images, submission returns status `Submitted`. The Admin review response changes it to `Approved`, `Rejected` or `CorrectionRequired`, and records reviewer/time and any correction/rejection reason. Rejection and role rejection remain separate. Admin role approval of a provider application now requires approved identity, complete professional fields and an active account. Identity approval never assigns the role or creates a Provider record. Operational access still requires an assigned provider role and an active verified Provider record. The existing provider provisioning API remains unavailable; this is a separate production blocker. Existing customer permissions remain independent.
+
+An Admin may request correction on a submitted or identity-approved case while the role application is pending. This clears approval; the applicant can replace documents and resubmit. Uploaded replacement keys supersede old references. Rejection is terminal for that case; a fresh provider application may be needed after the role application is rejected/withdrawn. Concurrent Admin decisions are serialized; only one submitted-case decision succeeds. Admin image access and review are recorded in the existing audit log using bounded event names and application ID, without image bytes or filenames.
+
+Flutter provider screens currently keep NIC bytes locally. After verified normal-user registration and separate login, submit the existing professional application, upload front/back using the returned applicationId, call identity/submit, then poll `provider-status`/identity for review results. Handle 400 validation, 401/403 authorization, 409 transition conflicts and 503 storage unavailability. Never send the Guest token. In Swagger (`/swagger/index.html`), authorize Bearer, create a provider application, use the two multipart PUT operations, submit, then sign in separately as Admin to open the private images and make a human decision. Use synthetic images in isolated testing.
+
+Production setup still needs owner approval for the encrypted private store, access and encryption keys, transport controls, retention/deletion and replacement cleanup, image consent, reviewer access policy and an isolated migration with RLS/grants. Current storage is a fail-closed interface; tests use an in-memory fake. No automatic identity checks or government verification are performed. Unreferenced old images and failed-write orphans require an approved cleanup policy. Direct access to sensitive database tables must be revoked from public and client roles in the future migration.
 
 ## Guest management — ARAN-BE-002
 
@@ -298,7 +330,7 @@ No development accounts were created or verified. Once migrations and SMTP are a
 4. Refresh once, save both replacement tokens, then replay the old refresh token. Confirm the session is revoked and protected access fails. Log in again.
 5. Request recovery, check generic 202 for an unknown address too, test cooldown/incorrect code, then verify the delivered recovery code. Reset with the returned token. Confirm old password fails, new password works, old sessions fail, and reset replay fails.
 6. Submit a provider application, retrieve its details/status, and verify duplicate submission returns 409. Confirm no provider operational access is granted.
-7. An already authorized Admin signs in separately, lists pending provider applications and reviews a different user's details. Approve or reject using the existing endpoints; inspect the audit log. Identity remains Pending for new applicants because NIC storage is blocked.
+7. An already authorized Admin signs in separately, lists pending provider applications and reviews a different user's details. After an approved private store and migration are available, review submitted NIC images through the Admin identity routes, record an identity decision, then approve or reject the professional role application. Inspect the audit log. Identity and role decisions remain separate.
 8. Log out and confirm both protected access and refresh fail. Test Chrome with the configured port and certificate trust after isolated migrations and SMTP are ready.
 
 Do not create Admin accounts through these steps. Existing Admin setup is an owner-controlled process documented in `AdminSetup.md`. Database backup/restore verification and PostgreSQL transaction/privilege checks remain prerequisites for any shared deployment.

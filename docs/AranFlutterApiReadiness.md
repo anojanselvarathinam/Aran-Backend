@@ -10,7 +10,7 @@
 | Logout | Implemented; focused automated tests passed | Existing endpoint handles mobile and Admin sessions separately; next authenticated request rejects revoked sessions |
 | Provider professional application | Implemented; focused automated tests passed | Existing role application API stores specialization, experience, service area and description, with ownership and duplicate checks |
 | Provider role approval/rejection | Implemented; focused automated tests passed | Existing Admin workflow, pending list/filter, new detail route, audited provider decisions and no self-review |
-| NIC uploads and identity approval | Blocked / partially implemented onboarding | No existing approved private storage found; no upload/download or identity-approval workaround introduced. New Provider provisioning remains incomplete pending secure identity onboarding |
+| NIC uploads and identity approval | Implemented in source; deployment blocked | Private storage interface fails closed until an approved encrypted store is configured. Human Admin review, audit and correction are implemented; migration and Provider provisioning remain pending |
 | Registration OTP database protection | Corrective migration source completed; offline tests passed | Ownership, policy/RLS state, direct/effective/inherited client privileges and backend access verified; same protection for four new sensitive tables |
 | PostgreSQL execution | Live database testing pending; APIs blocked by migrations | No migrations applied; shared Supabase was not accessed |
 | SMTP delivery | Live SMTP testing pending | Existing sender reused; tests use fake mail delivery |
@@ -21,6 +21,34 @@
 | Unexpected exceptions | Generic fallback implemented; focused HTTP test passed | Sanitized 500 ProblemDetails; controller-specific and validation responses retained |
 | Flutter emulator/device | Integration testing pending | Use host address and appropriate TLS/listener configuration in the integration guide |
 | Guest | Implemented in source; deployment blocked | Five endpoints, hashed expiring sessions, transactional quota, request location and verified conversion. Guest migration and privacy/retention approval pending; see integration guide |
+
+### ARAN-BE-003 provider identity change manifest
+
+Created:
+
+- `src/Aran.Api/Infrastructure/Persistence/Configurations/ProviderIdentityCaseConfiguration.cs`
+- `src/Aran.Api/Infrastructure/Persistence/Entities/ProviderIdentityCase.cs`
+- `src/Aran.Api/Services/ProviderIdentityService.cs`
+
+Modified:
+
+- `docs/AranFlutter.postman_collection.json`
+- `docs/AranFlutterApiReadiness.md`
+- `docs/AranFlutterIntegrationGuide.md`
+- `src/Aran.Api/Configuration/DependencyInjection.cs`
+- `src/Aran.Api/Infrastructure/Persistence/AranDbContext.cs`
+- `src/Aran.Api/Infrastructure/Security/AuditChangeProtection.cs`
+- `src/Aran.Api/Modules/Admin/UserManagement/AdminRoleApplicationsController.cs`
+- `src/Aran.Api/Modules/Aran/RoleManagement/RoleApplicationService.cs`
+- `src/Aran.Api/Modules/Aran/RoleManagement/RoleApplicationsController.cs`
+- `tests/Aran.UnitTests/GuestPendingSchemaAssertions.cs`
+- `tests/Aran.UnitTests/NearFixJobSwaggerTests.cs`
+- `tests/Aran.UnitTests/RoleApplicationTests.cs`
+- `tests/Aran.UnitTests/ServiceCategoryTests.cs`
+
+Schema addition: one private `provider_identity_cases` table keyed to the existing role application, with owner/reviewer FKs, front/back opaque storage keys, SHA-256 content digests, media types, upload/submission/review timestamps, review status/reason and concurrency version; three indexes (owner, reviewer, status). The existing migration snapshot remains untouched. A separately approved migration must establish ownership, RLS/grants and isolated PostgreSQL tests. The private storage interface defaults to 503; no production document storage was simulated. Guest security and quota code was not changed.
+
+Focused tests: the new NIC workflow tests passed 4/4, correction/Guest/default-storage/OpenAPI tests passed 4/4, legacy provider compatibility passed 3/3 and synthetic JPEG acceptance passed 1/1. Final complete isolated suite: **671 passed, 0 failed, 0 skipped** (`dotnet test aran-Backend.slnx --no-restore --logger 'console;verbosity=minimal'`, 8m31s). The 663-test baseline gained eight tests. No shared database, migration, external storage, frontend file or backup was touched.
 
 ### ARAN-BE-002 change manifest
 
@@ -57,7 +85,7 @@ Modified:
 
 Existing migration tests now assert exactly the four deferred Guest tables and six indexes as the pending model delta, preserving the existing schema contracts. The snapshot and migration files were not changed. Focused Guest/model/migration/OpenAPI run: **67 passed, 0 failed, 0 skipped**. Complete isolated suite: **663 passed, 0 failed, 0 skipped** (26 added to the 637 baseline), using `dotnet test aran-Backend.slnx --no-restore --logger 'console;verbosity=minimal'`; duration 4m29s. Backend compilation succeeded; `git diff --check` is clean. Guest quota, concurrency and emergency exemptions are tested with isolated SQLite; PostgreSQL locking, grants/RLS and real feature adapter integration remain untested. No database migration, shared database access, frontend edit, dependency change or Git write was performed. The three existing pending migration SQL files were preserved.
 
-Role approval is not identity verification. `identityVerificationStatus` is Pending/Approved/Rejected based on the existing Provider record (Verified maps to Approved). No new applicant is marked verified. An approved professional role alone does not grant mobile provider operations; an active, verified Provider record is also required. Direct registration as service_provider still leaves the account pending; use verified normal_user registration followed by the application workflow. Existing provider reactivation and unavailable category/provider write APIs were not enabled or rewritten.
+Role approval is distinct from identity verification. `identityVerificationStatus` comes from the provider identity case. Provider role approval requires an Approved identity case. An approved professional role alone does not grant mobile provider operations; an active, verified Provider record is also required. Direct registration as service_provider still leaves the account pending; use verified normal_user registration followed by the application workflow. Existing provider reactivation and unavailable category/provider write APIs were not enabled or rewritten.
 
 ## Endpoints added or changed
 
@@ -167,4 +195,4 @@ API origins: `https://localhost:7193`, `http://localhost:5226`; Swagger: `https:
 
 Use `AranFlutterIntegrationGuide.md` for source-derived contracts, secure account creation instructions, Chrome/emulator/device setup and the ordered manual Swagger sequence. Import `AranFlutter.postman_collection.json` and select a private environment for credentials and extracted tokens. Test accounts are not claimed to exist.
 
-Remaining blockers are an updated SQL handoff and owner-approved isolated migration run/backup verification, live SMTP verification, browser certificate trust and Flutter integration testing, and approved private NIC storage with the consequent identity approval/provisioning implementation. Guest implementation is described in the integration guide; its separate migration, privacy decisions and feature integration remain pending.
+Remaining blockers are an updated SQL handoff and owner-approved isolated migration run/backup verification, live SMTP verification, browser certificate trust and Flutter integration testing, approved encrypted private NIC storage, identity-case migration and Provider provisioning. Guest implementation is described in the integration guide; its separate migration, privacy decisions and feature integration remain pending.

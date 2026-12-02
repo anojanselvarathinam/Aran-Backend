@@ -37,6 +37,7 @@ internal static class AuditChangeProtection
         "roleCode" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is
             "admin" or "normal_user" or "service_provider" or "donor" or "volunteer",
         "scope" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is "shared" or "nearfix" or "rescuelink",
+        "providerIdentityEvent" => field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is "DocumentViewed" or "IdentityReviewed",
         _ => false
     };
 

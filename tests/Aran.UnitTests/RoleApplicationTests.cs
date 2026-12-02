@@ -47,6 +47,7 @@ public sealed class RoleApplicationTests : IDisposable
     private readonly Dictionary<string, Guid> _roles = new();
     private readonly SymmetricSecurityKey _key = new(RandomNumberGenerator.GetBytes(32));
     private readonly TestClock _clock = new();
+    private readonly FakePrivateNicStorage _storage = new();
     private readonly IHost _host;
     private readonly HttpClient _client;
 
@@ -68,6 +69,9 @@ public sealed class RoleApplicationTests : IDisposable
             foreach (var id in new[] { _owner, _other, _admin })
                 db.Users.Add(new User { UserId = id, LoginIdentifier = id + "@private.test", NormalizedLoginIdentifier = id + "@private.test",
                     AccountStatus = "active", Credential = new UserCredential { PasswordHash = "private-password-hash" } });
+            foreach (var id in new[] { _owner, _other })
+                db.RegistrationOtpChallenges.Add(new RegistrationOtpChallenge { UserId = id, OtpHash = new byte[32],
+                    CreatedAt = _clock.Utc, SentAt = _clock.Utc, ExpiresAt = _clock.Utc.AddMinutes(5), ConsumedAt = _clock.Utc });
             db.UserRoles.Add(new UserRole { UserId = _admin, RoleId = _roles["admin"] });
             db.SaveChanges();
         }
@@ -79,6 +83,7 @@ public sealed class RoleApplicationTests : IDisposable
                 .AddInterceptors(SqliteTestCompatibility.SchemaCommands));
             services.AddSingleton<TimeProvider>(_clock);
             services.AddRoleApplicationServices();
+            services.AddSingleton<IPrivateNicStorage>(_storage);
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {
                 options.MapInboundClaims = false;
@@ -313,6 +318,7 @@ public sealed class RoleApplicationTests : IDisposable
     public async Task ApprovalAssignsRoleAtomicallyWithoutChangingOtherWorkflows(string role)
     {
         var item = await Create(role: role);
+        if (role == "service_provider") await SeedApprovedIdentity(item.ApplicationId);
         _clock.Utc = _clock.Utc.AddHours(1);
         Authorize(_admin, "admin");
         var response = await Review(item.ApplicationId, "approve", "  Welcome.  ");
@@ -380,6 +386,7 @@ public sealed class RoleApplicationTests : IDisposable
         DateTimeOffset accountTimestamp;
         using (var db = new AranDbContext(_options)) accountTimestamp = (await db.Users.FindAsync(_owner))!.UpdatedAt;
         var id = (await Create(role: "service_provider")).ApplicationId;
+        await SeedApprovedIdentity(id);
         Authorize(_admin, "admin");
         Assert.Equal(HttpStatusCode.OK, (await Review(id, "approve")).StatusCode);
         using var observer = new AranDbContext(_options);
@@ -720,7 +727,8 @@ public sealed class RoleApplicationTests : IDisposable
         var pending = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
         Assert.Equal("Pending", pending!.ApplicationStatus);
         Assert.False(pending.ProviderAccessEnabled);
-        Assert.False(pending.NicSubmissionAvailable);
+        Assert.True(pending.NicSubmissionAvailable);
+        await SeedApprovedIdentity(item.ApplicationId);
         Authorize(_admin, "admin");
         var detail = await _client.GetFromJsonAsync<AdminRoleApplicationResponse>($"{AdminRoute}/{item.ApplicationId}");
         Assert.Equal(_owner, detail!.UserId);
@@ -731,9 +739,26 @@ public sealed class RoleApplicationTests : IDisposable
         Authorize(_owner);
         var approved = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
         Assert.Equal("Approved", approved!.ApplicationStatus);
-        Assert.Equal("Pending", approved.IdentityVerificationStatus);
+        Assert.Equal("Approved", approved.IdentityVerificationStatus);
         Assert.False(approved.ProviderAccessEnabled);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"{AdminRoute}/{item.ApplicationId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ExistingVerifiedProviderWithoutNewIdentityCaseKeepsAccurateOperationalStatus()
+    {
+        using (var db = new AranDbContext(_options))
+        {
+            db.Providers.Add(new Provider { UserId = _owner, DisplayName = "Existing verified provider",
+                IsActive = true, VerificationStatus = ProviderVerificationStatus.Verified });
+            db.UserRoles.Add(new UserRole { UserId = _owner, RoleId = _roles["service_provider"] });
+            await db.SaveChangesAsync();
+        }
+        Authorize(_owner);
+        var status = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
+        Assert.Equal("Approved", status!.IdentityVerificationStatus);
+        Assert.True(status.ProviderAccessEnabled);
+        Assert.Null(status.ApplicationId);
     }
 
     [Fact]
@@ -755,6 +780,214 @@ public sealed class RoleApplicationTests : IDisposable
 
     private Task<HttpResponseMessage> Review(Guid id, string action, string? notes = null)
         => _client.PatchAsync($"{AdminRoute}/{id}/{action}", JsonContent.Create(new { reviewNotes = notes }));
+
+    private async Task SeedApprovedIdentity(Guid applicationId)
+    {
+        using var db = new AranDbContext(_options);
+        db.ProviderIdentityCases.Add(new ProviderIdentityCase { ApplicationId = applicationId, UserId = _owner,
+            FrontStorageKey = Guid.NewGuid().ToString("N"), BackStorageKey = Guid.NewGuid().ToString("N"),
+            FrontContentType = "image/png", BackContentType = "image/png", Status = ProviderIdentityStatus.Approved,
+            SubmittedAtUtc = _clock.Utc.UtcDateTime, ReviewedBy = _admin, ReviewedAtUtc = _clock.Utc.UtcDateTime });
+        await db.SaveChangesAsync();
+    }
+
+    private static byte[] SyntheticPng(byte red)
+    {
+        using var image = new MemoryStream();
+        image.Write(new byte[] { 137,80,78,71,13,10,26,10 });
+        static void Chunk(Stream target, string name, byte[] content)
+        {
+            Span<byte> size = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(size, (uint)content.Length);
+            target.Write(size);
+            var chunk = System.Text.Encoding.ASCII.GetBytes(name).Concat(content).ToArray();
+            target.Write(chunk);
+            uint crc = uint.MaxValue;
+            foreach (var item in chunk) { crc ^= item; for (var i = 0; i < 8; i++) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0xedb88320u); }
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(size, ~crc);
+            target.Write(size);
+        }
+        Chunk(image, "IHDR", new byte[] { 0,0,0,1, 0,0,0,1, 8,6,0,0,0 });
+        using var compressed = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(compressed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            z.Write(new byte[] { 0, red, 1, 2, 255 });
+        Chunk(image, "IDAT", compressed.ToArray());
+        Chunk(image, "IEND", []);
+        return image.ToArray();
+    }
+
+    private async Task<HttpResponseMessage> Upload(Guid id, string side, byte[] bytes, string filename = "private.png")
+    {
+        using var content = new MultipartFormDataContent();
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        content.Add(file, "file", filename);
+        return await _client.PutAsync($"{Route}/{id}/identity/{side}", content);
+    }
+
+    [Fact]
+    public async Task NicUploadSubmissionAdminReviewAndRoleApprovalAreDistinct()
+    {
+        var item = await Create(role: "service_provider");
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
+        Authorize(_owner);
+        Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "front", SyntheticPng(3))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "back", SyntheticPng(4))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Upload(item.ApplicationId, "back", SyntheticPng(3))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        var status = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
+        Assert.Equal("Submitted", status!.IdentityVerificationStatus);
+        Assert.False(status.ProviderAccessEnabled);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"{AdminRoute}/{item.ApplicationId}/identity/front")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null)).StatusCode);
+        Authorize(_other);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"{Route}/{item.ApplicationId}/identity")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Upload(item.ApplicationId, "front", SyntheticPng(7))).StatusCode);
+        Authorize(_admin, "admin");
+        var image = await _client.GetAsync($"{AdminRoute}/{item.ApplicationId}/identity/front");
+        Assert.Equal(HttpStatusCode.OK, image.StatusCode);
+        Assert.Equal("image/png", image.Content.Headers.ContentType!.MediaType);
+        Assert.True(image.Headers.CacheControl!.NoStore);
+        Assert.Equal(SyntheticPng(3), await image.Content.ReadAsByteArrayAsync());
+        var approved = await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null);
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        var decision = (await approved.Content.ReadFromJsonAsync<ProviderIdentityResponse>())!;
+        Assert.Equal("Approved", decision.Status);
+        Assert.Equal(_admin, decision.ReviewedBy);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "approve")).StatusCode);
+        using var db = new AranDbContext(_options);
+        Assert.Single(await db.UserRoles.Where(x => x.UserId == _owner).ToListAsync());
+        Assert.Empty(await db.Providers.ToListAsync());
+        Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.NewValues!.Contains("DocumentViewed"));
+        Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.NewValues!.Contains("IdentityReviewed"));
+    }
+
+    [Fact]
+    public async Task InvalidImagesAndStorageFailureDoNotCreateDocumentReferences()
+    {
+        var item = await Create(role: "service_provider");
+        Authorize(_owner);
+        foreach (var image in new[] { Array.Empty<byte>(), new byte[] { 1, 2, 3 }, SyntheticPng(2)[..^8], new byte[5 * 1024 * 1024 + 1] })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Upload(item.ApplicationId, "front", image)).StatusCode);
+        _storage.FailWrites = true;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Upload(item.ApplicationId, "front", SyntheticPng(2))).StatusCode);
+        using var db = new AranDbContext(_options);
+        Assert.Empty(await db.ProviderIdentityCases.ToListAsync());
+        Assert.Equal(0, _storage.Count);
+    }
+
+    [Fact]
+    public async Task RealJpegContentIsAcceptedWithoutTrustingFilenameOrDeclaredType()
+    {
+        // Generated as a synthetic 1x1 RGB JPEG; contains no personal document data.
+        const string jpeg = "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8r6KKKsg//9k=";
+        var item = await Create(role: "service_provider");
+        Authorize(_owner);
+        var upload = await Upload(item.ApplicationId, "front", Convert.FromBase64String(jpeg), "../../identity.png");
+        Assert.True(upload.StatusCode == HttpStatusCode.OK, await upload.Content.ReadAsStringAsync());
+        using var db = new AranDbContext(_options);
+        var stored = await db.ProviderIdentityCases.SingleAsync();
+        Assert.Equal("image/jpeg", stored.FrontContentType);
+        Assert.DoesNotContain("identity", stored.FrontStorageKey!);
+        Assert.Equal(64, stored.FrontStorageKey!.Length);
+    }
+
+    [Fact]
+    public async Task GuestCredentialCannotUploadProviderDocuments()
+    {
+        var item = await Create(role: "service_provider");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Guest", "guest." + new string('A', 64));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Upload(item.ApplicationId, "front", SyntheticPng(1))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        using var db = new AranDbContext(_options);
+        Assert.Empty(await db.ProviderIdentityCases.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DefaultPrivateStorageFailsClosed()
+    {
+        var unavailable = new UnavailablePrivateNicStorage();
+        await Assert.ThrowsAsync<PrivateNicStorageUnavailableException>(() => unavailable.PutAsync("random", SyntheticPng(1), "image/png", default));
+        await Assert.ThrowsAsync<PrivateNicStorageUnavailableException>(() => unavailable.OpenReadAsync("random", default));
+    }
+
+    [Fact]
+    public async Task CorrectionAndRejectionAllowControlledResubmissionWithoutRetainingApproval()
+    {
+        var item = await Create(role: "service_provider");
+        await Upload(item.ApplicationId, "front", SyntheticPng(1));
+        await Upload(item.ApplicationId, "back", SyntheticPng(2));
+        await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/correction",
+            JsonContent.Create(new { reviewNotes = "Approval withdrawn; replace front image." }))).StatusCode);
+        Authorize(_owner);
+        Assert.Equal("CorrectionRequired", (await _client.GetFromJsonAsync<ProviderIdentityResponse>($"{Route}/{item.ApplicationId}/identity"))!.Status);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
+        Authorize(_owner);
+        Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "front", SyntheticPng(5))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/correction",
+            JsonContent.Create(new { reviewNotes = "Replace the front image." }))).StatusCode);
+        Authorize(_owner);
+        var pending = await _client.GetFromJsonAsync<ProviderIdentityResponse>($"{Route}/{item.ApplicationId}/identity");
+        Assert.Equal("CorrectionRequired", pending!.Status);
+        var replaced = (await (await Upload(item.ApplicationId, "front", SyntheticPng(9))).Content.ReadFromJsonAsync<ProviderIdentityResponse>())!;
+        Assert.Null(replaced.ReviewedBy);
+        Assert.Null(replaced.ReviewedAtUtc);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/reject",
+            JsonContent.Create(new { reviewNotes = "Image remains unreadable." }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
+        Authorize(_owner);
+        Assert.Equal("Rejected", (await _client.GetFromJsonAsync<ProviderIdentityResponse>($"{Route}/{item.ApplicationId}/identity"))!.Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await Upload(item.ApplicationId, "front", SyntheticPng(8))).StatusCode);
+    }
+
+    [Fact]
+    public async Task ConcurrentIdentityReviewsYieldOneTerminalDecision()
+    {
+        var item = await Create(role: "service_provider");
+        await Upload(item.ApplicationId, "front", SyntheticPng(1));
+        await Upload(item.ApplicationId, "back", SyntheticPng(2));
+        await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null);
+        Authorize(_admin, "admin");
+        using var gate = new ManualResetEventSlim();
+        var actions = Enumerable.Range(0, 2).Select(_ => Task.Run(async () => {
+            gate.Wait();
+            return await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null);
+        })).ToArray();
+        gate.Set();
+        var results = await Task.WhenAll(actions);
+        Assert.Single(results, x => x.StatusCode == HttpStatusCode.OK);
+        Assert.All(results.Where(x => x.StatusCode != HttpStatusCode.OK), x => Assert.Contains(x.StatusCode,
+            new[] { HttpStatusCode.Conflict, HttpStatusCode.ServiceUnavailable }));
+        using var db = new AranDbContext(_options);
+        Assert.Equal(ProviderIdentityStatus.Approved, (await db.ProviderIdentityCases.SingleAsync()).Status);
+    }
+
+    private sealed class FakePrivateNicStorage : IPrivateNicStorage
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] Bytes, string Type)> _files = new();
+        public bool FailWrites { get; set; }
+        public Task PutAsync(string key, ReadOnlyMemory<byte> content, string contentType, CancellationToken ct)
+        {
+            if (FailWrites) throw new PrivateNicStorageUnavailableException();
+            _files[key] = (content.ToArray(), contentType);
+            return Task.CompletedTask;
+        }
+        public Task<Stream> OpenReadAsync(string key, CancellationToken ct) =>
+            Task.FromResult<Stream>(new MemoryStream(_files[key].Bytes, writable: false));
+        public Task DeleteAsync(string key, CancellationToken ct) { _files.TryRemove(key, out _); return Task.CompletedTask; }
+        public int Count => _files.Count;
+    }
 
     private Task<HttpResponseMessage> Send(string action, Guid id) => action switch
     {
