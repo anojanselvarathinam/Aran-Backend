@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Aran.Api.Infrastructure.Auditing;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.RescueLink.DisasterInformation.DTOs;
 using Microsoft.AspNetCore.Authorization;
@@ -7,8 +9,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.RescueLink.DisasterInformation;
 
 [ApiController, Route("api/rescuelink")]
-public class DisasterInformationController(AranDbContext db, IDisasterInformationService disasters) : ControllerBase
+public class DisasterInformationController(AranDbContext db, IDisasterInformationService disasters, IModuleAudit audit) : ControllerBase
 {
+    private string Actor => User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub") ?? "unknown";
+
     [HttpGet("disasters")]
     public async Task<IActionResult> List([FromQuery] string? category, CancellationToken ct)
     {
@@ -47,6 +51,7 @@ public class DisasterInformationController(AranDbContext db, IDisasterInformatio
         var e = disasters.CreateEntity(dto, now);
         db.Disasters.Add(e);
         await db.SaveChangesAsync(ct);
+        audit.Record("DisasterInformation", "Create", Actor, e.Id.ToString());
 
         // Draft records are not publicly readable; Location points at the admin resource id, not GET /disasters/{id}.
         return Created($"/api/rescuelink/admin/disasters/{e.Id}", DisasterResponseMapper.ToDto(e));
@@ -74,6 +79,8 @@ public class DisasterInformationController(AranDbContext db, IDisasterInformatio
         if (disasters.ApplyStatus(e, dto, DateTimeOffset.UtcNow) is { } error)
             return BadRequest(error);
         await db.SaveChangesAsync(ct);
+        audit.Record("DisasterInformation", "Status", Actor, e.Id.ToString(),
+            $"{dto.VerificationStatus}/{dto.PublicationStatus}");
         return Ok(DisasterResponseMapper.ToDto(e));
     }
 }

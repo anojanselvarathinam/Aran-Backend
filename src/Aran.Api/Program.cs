@@ -1,7 +1,8 @@
-
 using System.Security.Claims;
 using System.Text;
 using Aran.Api.Configuration;
+using Aran.Api.Infrastructure.Auditing;
+using Aran.Api.Middleware;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 
@@ -30,11 +31,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     };
 });
 builder.Services.AddAuthorization(options => options.AddPolicy("Admin", policy => policy.RequireAuthenticatedUser().RequireRole("Admin")));
+builder.Services.AddSingleton<IModuleAudit, LoggerModuleAudit>();
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
+
+app.UseAranExceptionHandling();
 
 // Enable Swagger UI only in Development
 if (app.Environment.IsDevelopment())
