@@ -14,7 +14,7 @@ Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development 
 
 Preparedness content can be read at `GET /preparedness` when its parent disaster and guidance are both verified, published and not expired. Filtering is centralized in `IDisasterInformationService.ActivePublishedPreparednessQuery`. The requested API set has no preparedness create, update, verification or publication management endpoint. Create DTOs exist for future use but are unused. **Blocked pending scope approval:** do not add preparedness write routes without explicit authorization; seed guidance via approved database tooling until then.
 
-Shelter evacuation guidance is informational and cannot guarantee route or evacuation safety. Users should follow local authority instructions.
+Shelter evacuation guidance is informational and cannot guarantee route or evacuation safety. Users should follow local authority instructions. Public `GET /evacuation-guidance` returns only verified guidance for verified shelters, includes the safety disclaimer, and embeds a shelter summary without contact phone/name. Unverified guidance is omitted from public shelter detail responses. Admin `PUT /admin/shelters/{id}/evacuation-guidance` creates or replaces the one-to-one guidance record with multilingual content and source attribution.
 
 ## Available endpoints
 
