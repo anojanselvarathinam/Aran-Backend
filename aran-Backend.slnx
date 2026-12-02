@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/" />
   <Folder Name="/tests/">
+    <Project Path="tests/Aran.IntegrationTests/Aran.IntegrationTests.csproj" />
     <Project Path="tests/Aran.UnitTests/Aran.UnitTests.csproj" />
   </Folder>
   <Project Path="src/Aran.Api/Aran.Api.csproj" />

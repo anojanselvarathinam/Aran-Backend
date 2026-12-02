@@ -68,3 +68,5 @@ app.MapControllers();
 
 // Start Application
 app.Run();
+
+public partial class Program;
