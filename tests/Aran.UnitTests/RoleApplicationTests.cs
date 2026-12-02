@@ -113,7 +113,9 @@ public sealed class RoleApplicationTests : IDisposable
     {
         Authorize(_owner);
         _client.DefaultRequestHeaders.Add("X-User-Id", _other.ToString());
-        var response = await _client.PostAsJsonAsync(Route + $"?userId={_other}", new { roleCode = role, reason = "  Please consider my application.  " });
+        var response = await _client.PostAsJsonAsync(Route + $"?userId={_other}", new { roleCode = role, reason = "  Please consider my application.  ",
+            specialization = role == "service_provider" ? "Plumber" : null, experienceYears = role == "service_provider" ? (int?)3 : null,
+            serviceArea = role == "service_provider" ? "Colombo" : null, professionalDescription = role == "service_provider" ? "Repairs" : null });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         AssertPrivate(response);
         var item = (await response.Content.ReadFromJsonAsync<RoleApplicationResponse>())!;
@@ -207,7 +209,8 @@ public sealed class RoleApplicationTests : IDisposable
             await db.SaveChangesAsync();
         }
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(Route,
-            new { roleCode = "service_provider", reason = "Again" })).StatusCode);
+            new { roleCode = "service_provider", reason = "Again", specialization = "Plumber", experienceYears = 3,
+                serviceArea = "Colombo", professionalDescription = "Repairs and maintenance" })).StatusCode);
     }
 
     [Theory]
@@ -328,7 +331,7 @@ public sealed class RoleApplicationTests : IDisposable
         Assert.Equal(_clock.Utc, assignment.AssignedAt);
         Assert.Equal("active", (await db.Users.FindAsync(_owner))!.AccountStatus);
         Assert.Empty(await db.Providers.ToListAsync());
-        Assert.Empty(await db.AuditLogs.ToListAsync());
+        Assert.Equal(role == "service_provider" ? 1 : 0, await db.AuditLogs.CountAsync());
         Assert.Empty(await db.Notifications.ToListAsync());
         Authorize(_owner);
         var ownerResponse = await _client.GetAsync($"{Route}/{item.ApplicationId}");
@@ -382,7 +385,7 @@ public sealed class RoleApplicationTests : IDisposable
         using var observer = new AranDbContext(_options);
         Assert.Equal(ProviderVerificationStatus.Pending, (await observer.Providers.SingleAsync()).VerificationStatus);
         Assert.Equal(accountTimestamp, (await observer.Users.FindAsync(_owner))!.UpdatedAt);
-        Assert.Empty(await observer.AuditLogs.ToListAsync());
+        Assert.Single(await observer.AuditLogs.ToListAsync());
         Assert.Empty(await observer.Notifications.ToListAsync());
     }
 
@@ -666,7 +669,7 @@ public sealed class RoleApplicationTests : IDisposable
         var entity = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(RoleApplication))!;
         Assert.Equal("public", entity.GetSchema());
         Assert.Equal("role_applications", entity.GetTableName());
-        Assert.Equal(new[] { "application_id", "created_at", "reason", "review_notes", "reviewed_at", "reviewed_by", "role_id", "status", "updated_at", "user_id" },
+        Assert.Equal(new[] { "application_id", "created_at", "provider_description", "provider_experience_years", "provider_service_area", "provider_specialization", "reason", "review_notes", "reviewed_at", "reviewed_by", "role_id", "status", "updated_at", "user_id" },
             entity.GetProperties().Select(x => x.GetColumnName()).Order(StringComparer.Ordinal));
         Assert.Equal(3, entity.GetForeignKeys().Count());
         Assert.All(entity.GetForeignKeys(), fk => Assert.Equal(DeleteBehavior.Restrict, fk.DeleteBehavior));
@@ -688,9 +691,66 @@ public sealed class RoleApplicationTests : IDisposable
     private async Task<RoleApplicationResponse> Create(Guid? applicant = null, string role = "volunteer")
     {
         Authorize(applicant ?? _owner);
-        var response = await _client.PostAsJsonAsync(Route, new { roleCode = role, reason = "Reason" });
+        var response = await _client.PostAsJsonAsync(Route, new { roleCode = role, reason = "Reason",
+            specialization = role == "service_provider" ? "Plumber" : null,
+            experienceYears = role == "service_provider" ? (int?)3 : null,
+            serviceArea = role == "service_provider" ? "Colombo" : null,
+            professionalDescription = role == "service_provider" ? "Repairs and maintenance" : null });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<RoleApplicationResponse>())!;
+    }
+
+    [Fact]
+    public async Task ProviderProfessionalDetailsRequireAllFields()
+    {
+        Authorize(_owner);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.PostAsJsonAsync(Route,
+            new { roleCode = "service_provider", reason = "I offer repairs" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.PostAsJsonAsync(Route,
+            new { roleCode = "service_provider", reason = "I offer repairs", specialization = "Plumber",
+                experienceYears = -1, serviceArea = "Colombo", professionalDescription = "Repairs" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProviderApplicationDetailsReviewAndStatusKeepIdentityApprovalSeparate()
+    {
+        var item = await Create(role: "service_provider");
+        Assert.Equal("Plumber", item.Specialization);
+        Assert.Equal(3, item.ExperienceYears);
+        var pending = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
+        Assert.Equal("Pending", pending!.ApplicationStatus);
+        Assert.False(pending.ProviderAccessEnabled);
+        Assert.False(pending.NicSubmissionAvailable);
+        Authorize(_admin, "admin");
+        var detail = await _client.GetFromJsonAsync<AdminRoleApplicationResponse>($"{AdminRoute}/{item.ApplicationId}");
+        Assert.Equal(_owner, detail!.UserId);
+        Assert.Equal("Colombo", detail.ServiceArea);
+        var list = await _client.GetFromJsonAsync<RoleApplicationPage<AdminRoleApplicationResponse>>(AdminRoute + "?status=Pending&roleCode=service_provider");
+        Assert.Single(list!.Items);
+        Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "approve", "Professional role approved; identity review remains pending.")).StatusCode);
+        Authorize(_owner);
+        var approved = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
+        Assert.Equal("Approved", approved!.ApplicationStatus);
+        Assert.Equal("Pending", approved.IdentityVerificationStatus);
+        Assert.False(approved.ProviderAccessEnabled);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"{AdminRoute}/{item.ApplicationId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProviderRejectionIsVisibleAndAuditedWithoutPersonalDetails()
+    {
+        var item = await Create(role: "service_provider");
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "reject", "Please provide more professional detail.")).StatusCode);
+        Authorize(_owner);
+        var status = await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status");
+        Assert.Equal("Rejected", status!.ApplicationStatus);
+        Assert.False(status.ProviderAccessEnabled);
+        using var db = new AranDbContext(_options);
+        var audit = Assert.Single(await db.AuditLogs.ToListAsync());
+        Assert.Contains("Rejected", audit.NewValues!);
+        Assert.DoesNotContain("Colombo", audit.NewValues!);
+        Assert.DoesNotContain("Plumber", audit.NewValues!);
     }
 
     private Task<HttpResponseMessage> Review(Guid id, string action, string? notes = null)

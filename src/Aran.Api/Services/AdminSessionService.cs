@@ -13,7 +13,8 @@ namespace Aran.Api.Services;
 
 public interface IAdminSessionService
 {
-    Task<AdminSessionCredentials> CreateAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken);
+    Task<AdminSessionCredentials> CreateAsync(Guid userId, Guid sessionId, CancellationToken cancellationToken,
+        DateTimeOffset? credentialVersion = null, bool checkCredentialVersion = false);
     Task<AdminRefreshResult?> RefreshAsync(string refreshToken, CancellationToken cancellationToken);
     Task<bool> RecordActivityAsync(ClaimsPrincipal principal, CancellationToken cancellationToken);
     Task<bool> LogoutAsync(ClaimsPrincipal principal, CancellationToken cancellationToken);
@@ -30,9 +31,15 @@ public sealed class AdminSessionService(AranDbContext db, IAuditLogWriter audit,
     private static readonly TimeSpan AbsoluteLimit = TimeSpan.FromHours(24);
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromMinutes(15);
 
-    public async Task<AdminSessionCredentials> CreateAsync(Guid userId, Guid sessionId, CancellationToken ct)
+    public async Task<AdminSessionCredentials> CreateAsync(Guid userId, Guid sessionId, CancellationToken ct,
+        DateTimeOffset? credentialVersion = null, bool checkCredentialVersion = false)
     {
         if (userId == Guid.Empty || sessionId == Guid.Empty) throw new ArgumentException("Valid Admin session identifiers are required.");
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await AuthenticationLock.UserAsync(db, userId, ct);
+        if (checkCredentialVersion && await db.UserCredentials.Where(x => x.UserId == userId)
+            .Select(x => x.PasswordChangedAt).SingleOrDefaultAsync(ct) != credentialVersion)
+            throw new UnauthorizedAccessException("Credentials changed during authentication.");
         var now = clock.GetUtcNow().UtcDateTime;
         if (!await IsActiveAdminAsync(userId, ct)) throw new UnauthorizedAccessException("Admin account is no longer eligible to sign in.");
         var refresh = NewRefreshToken(sessionId);
@@ -48,6 +55,7 @@ public sealed class AdminSessionService(AranDbContext db, IAuditLogWriter audit,
         });
         StageAudit(userId, "adminSessionCreated");
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return new AdminSessionCredentials(refresh, new DateTimeOffset(absoluteExpiry, TimeSpan.Zero));
     }
 

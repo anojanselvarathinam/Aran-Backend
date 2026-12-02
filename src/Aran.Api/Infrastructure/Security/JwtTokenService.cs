@@ -38,7 +38,8 @@ public sealed class JwtTokenService
         Guid verifiedUserId,
         IReadOnlyList<LoginRole> verifiedRoles,
         Guid? existingAdminSessionId = null,
-        DateTimeOffset? expiresAtLimitUtc = null)
+        DateTimeOffset? expiresAtLimitUtc = null,
+        Guid? mobileSessionId = null)
     {
         if (verifiedUserId == Guid.Empty)
         {
@@ -75,6 +76,8 @@ public sealed class JwtTokenService
             .ToArray();
 
         var isAdmin = validatedRoles.Any(role => role.RoleCode == "admin");
+        if (mobileSessionId == Guid.Empty || mobileSessionId.HasValue && isAdmin)
+            throw new ArgumentException("Mobile sessions cannot issue Admin tokens.", nameof(mobileSessionId));
         if (existingAdminSessionId == Guid.Empty || existingAdminSessionId.HasValue && !isAdmin)
             throw new ArgumentException("An existing session identifier is valid only for Admin tokens.", nameof(existingAdminSessionId));
         var adminSessionId = isAdmin ? existingAdminSessionId ?? Guid.NewGuid() : (Guid?)null;
@@ -85,6 +88,7 @@ public sealed class JwtTokenService
             ["role_scopes"] = roleScopes
         };
         if (adminSessionId.HasValue) claims["sid"] = adminSessionId.Value.ToString("D");
+        if (mobileSessionId.HasValue) claims["msid"] = mobileSessionId.Value.ToString("D");
 
         claims["role"] = validatedRoles
             .Select(role => role.RoleCode)

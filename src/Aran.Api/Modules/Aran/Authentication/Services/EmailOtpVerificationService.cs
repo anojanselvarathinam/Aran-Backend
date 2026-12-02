@@ -97,8 +97,9 @@ public sealed class EmailOtpVerificationService : IEmailOtpVerificationService
                 return LoginResult.Failed();
             }
         }
+        var version = await _db.UserCredentials.Where(x => x.UserId == id).Select(x => x.PasswordChangedAt).SingleOrDefaultAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return LoginResult.Succeeded(id, allowed);
+        return LoginResult.Succeeded(id, allowed, version);
     }
 
     private static string? NormalizeEmail(string? email)

@@ -23,6 +23,8 @@ public static class DependencyInjection
         services.AddScoped<IEmailOtpRequestService, EmailOtpRequestService>();
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
         services.AddScoped<IAdminSessionService, AdminSessionService>();
+        services.AddScoped<PasswordRecoveryService>();
+        services.AddScoped<MobileSessionService>();
         services.AddAuditLogServices();
         services.AddNotificationServices();
         services.AddProfileServices();

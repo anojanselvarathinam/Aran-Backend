@@ -10,6 +10,7 @@ namespace Aran.Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class AuthenticationController : ControllerBase
 {
     private readonly ILoginService _loginService;
@@ -18,6 +19,7 @@ public sealed class AuthenticationController : ControllerBase
     private readonly JwtTokenService _jwtTokenService;
     private readonly ILogger<AuthenticationController> _logger;
     private readonly IAdminSessionService _adminSessions;
+    private readonly MobileSessionService? _mobileSessions;
 
     public AuthenticationController(
         ILoginService loginService,
@@ -25,7 +27,8 @@ public sealed class AuthenticationController : ControllerBase
         IEmailOtpVerificationService emailOtpVerificationService,
         JwtTokenService jwtTokenService,
         ILogger<AuthenticationController> logger,
-        IAdminSessionService adminSessions)
+        IAdminSessionService adminSessions,
+        MobileSessionService? mobileSessions = null)
     {
         _loginService = loginService;
         _emailOtpRequestService = emailOtpRequestService;
@@ -33,6 +36,7 @@ public sealed class AuthenticationController : ControllerBase
         _jwtTokenService = jwtTokenService;
         _logger = logger;
         _adminSessions = adminSessions;
+        _mobileSessions = mobileSessions;
     }
 
     [AllowAnonymous]
@@ -53,9 +57,11 @@ public sealed class AuthenticationController : ControllerBase
             if (result.Kind != LoginResultKind.Authenticated || result.UserId is not Guid userId || result.Roles is null)
                 return Unauthorized(new { message = "Invalid email or OTP." });
 
+            if (!result.Roles.Any(x => x.RoleCode == "admin"))
+                return await MobileLoginAsync(userId, result.CredentialVersion, cancellationToken);
             var token = _jwtTokenService.GenerateAccessToken(userId, result.Roles);
             var session = token.AdminSessionId is Guid adminSessionId
-                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken) : null;
+                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken, result.CredentialVersion, true) : null;
             return Ok(new LoginResponse(userId, token.AccessToken, "Bearer", token.ExpiresAtUtc,
                 result.Roles.Select(role => role.RoleCode).ToArray(), session?.RefreshToken, session?.AbsoluteExpiresAtUtc));
         }
@@ -119,9 +125,11 @@ public sealed class AuthenticationController : ControllerBase
                 return SafeFailure();
             }
 
+            if (!result.Roles.Any(x => x.RoleCode == "admin"))
+                return await MobileLoginAsync(userId, result.CredentialVersion, cancellationToken);
             var generatedToken = _jwtTokenService.GenerateAccessToken(userId, result.Roles);
             var session = generatedToken.AdminSessionId is Guid adminSessionId
-                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken) : null;
+                ? await _adminSessions.CreateAsync(userId, adminSessionId, cancellationToken, result.CredentialVersion, true) : null;
             var response = new LoginResponse(
                 userId,
                 generatedToken.AccessToken,
@@ -188,7 +196,10 @@ public sealed class AuthenticationController : ControllerBase
     {
         try
         {
-            if (!await _adminSessions.LogoutAsync(User, cancellationToken)) return Forbid();
+            var success = User.HasClaim("role", "admin")
+                ? await _adminSessions.LogoutAsync(User, cancellationToken)
+                : _mobileSessions is not null && await _mobileSessions.LogoutAsync(User, cancellationToken);
+            if (!success) return Forbid();
             return NoContent();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -205,5 +216,29 @@ public sealed class AuthenticationController : ControllerBase
         return StatusCode(
             StatusCodes.Status500InternalServerError,
             new { message = "Login could not be completed." });
+    }
+
+    private async Task<ActionResult<LoginResponse>> MobileLoginAsync(Guid user, DateTimeOffset? version, CancellationToken ct)
+    {
+        var result = _mobileSessions is null ? null : await _mobileSessions.CreateAsync(user, version, ct);
+        return result is null ? Unauthorized(new { message = "The account is not eligible to sign in." }) : Ok(result);
+    }
+
+    [AllowAnonymous, HttpPost("refresh"), EnableRateLimiting("otp-verify")]
+    [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<LoginResponse>> RefreshMobileToken(MobileRefreshRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = _mobileSessions is null ? null : await _mobileSessions.RefreshAsync(request.RefreshToken, ct);
+            return result is null ? Unauthorized(new { message = "The mobile session is invalid or expired." }) : Ok(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return StatusCode(503, new { message = "Token refresh is temporarily unavailable." }); }
     }
 }

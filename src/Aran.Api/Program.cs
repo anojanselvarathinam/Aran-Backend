@@ -92,6 +92,15 @@ builder.Services
     {
         options.MapInboundClaims = false;
         options.IncludeErrorDetails = false;
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var sessions = context.HttpContext.RequestServices.GetRequiredService<MobileSessionService>();
+                if (context.Principal is null || !await sessions.ValidateAccessAsync(context.Principal, context.HttpContext.RequestAborted))
+                    context.Fail("The session is no longer valid.");
+            }
+        };
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuerSigningKey = true,

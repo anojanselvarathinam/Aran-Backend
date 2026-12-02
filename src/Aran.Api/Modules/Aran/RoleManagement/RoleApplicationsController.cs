@@ -26,6 +26,10 @@ public sealed class RoleApplicationsController(IRoleApplicationService applicati
     public async Task<ActionResult<RoleApplicationPage<RoleApplicationResponse>>> Mine([FromQuery] RoleApplicationQuery query, CancellationToken cancellationToken)
         => Ok(await applications.GetMineAsync(query, cancellationToken));
 
+    [HttpGet("provider-status")]
+    public async Task<ActionResult<ProviderOnboardingStatus>> ProviderStatus(CancellationToken cancellationToken)
+        => Ok(await applications.GetProviderStatusAsync(cancellationToken));
+
     [HttpGet("{id}")]
     public async Task<ActionResult<RoleApplicationResponse>> Get(Guid id, CancellationToken cancellationToken)
     {

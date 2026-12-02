@@ -19,6 +19,10 @@ public sealed class AdminRoleApplicationsController(IRoleApplicationReviewServic
     public async Task<ActionResult<AdminRoleApplicationResponse>> Approve(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken)
         => Ok(await reviews.ApproveAsync(id, request, cancellationToken));
 
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<AdminRoleApplicationResponse>> Detail(Guid id, CancellationToken cancellationToken)
+        => Ok(await reviews.GetDetailAsync(id, cancellationToken));
+
     [HttpPatch("{id}/reject")]
     public async Task<ActionResult<AdminRoleApplicationResponse>> Reject(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken)
         => Ok(await reviews.RejectAsync(id, request, cancellationToken));

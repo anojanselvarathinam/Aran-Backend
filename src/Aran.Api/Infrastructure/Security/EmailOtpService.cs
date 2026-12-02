@@ -32,6 +32,12 @@ public sealed class EmailOtpService : IEmailOtpService
     public GeneratedEmailOtp GenerateRegistration(Guid userId)
         => GenerateForDomain(userId, RegistrationHashDomain);
 
+    public GeneratedEmailOtp GenerateRecovery(Guid userId)
+        => GenerateForDomain(userId, "Aran.PasswordRecovery.v1"u8);
+
+    public bool VerifyRecovery(Guid userId, string otp, ReadOnlySpan<byte> expectedHash)
+        => VerifyForDomain(userId, otp, expectedHash, "Aran.PasswordRecovery.v1"u8);
+
     private GeneratedEmailOtp GenerateForDomain(Guid userId, ReadOnlySpan<byte> domain)
     {
         ValidateUserId(userId);
