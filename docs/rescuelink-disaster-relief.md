@@ -1,11 +1,11 @@
 # RescueLink disaster and relief APIs
 
-Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development at `/openapi/v1.json`.
+Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development at `/openapi/v1.json` with JWT bearer security metadata. Swagger UI: `/swagger`. Postman: `docs/postman/RescueLink.postman_collection.json`. Frontend notes: `docs/frontend-integration.md`.
 
 ## Data and setup
 
 - Configure `ConnectionStrings:Default` or `SUPABASE_DB_CONNECTION` with the PostgreSQL connection string.
-- Configure `Authentication:JwtSigningKey` with at least 32 bytes and set issuer/audience when they are used by the issuer. JWTs must carry the authenticated user ID as `sub`/name identifier and the `Admin` role for administrator routes.
+- Configure `Authentication:JwtSigningKey` with at least 32 bytes and set issuer/audience when they are used by the issuer. JWTs must carry the authenticated user ID as `sub`/name identifier and the `Admin` role for administrator routes. Local/test tokens can be issued via `IJwtTokenService` (not a production identity replacement).
 - Migration `RescueLinkDisasterRelief` is generated under `Infrastructure/Persistence/Migrations`. Apply only to an authorized isolated developer database after review (`dotnet ef database update`). No local PostgreSQL was available during generation, so the migration is reviewed but not applied. Never apply to shared Supabase without integration-lead approval.
 - SOS, donations and delivery schemas/integrations are absent. `/admin/reports/sos` and `/admin/reports/donations-deliveries` return 501 until those data sources are integrated; dashboard identifies SOS as unavailable. See `docs/integration-blockers.md` for exact dependency owners and privacy rules.
 - Relief approvals currently record requested supply lines and status history. Inventory reservation and delivery fulfillment require an inventory and delivery integration; no inventory or payment behavior is implied. `Approved` is a review decision; `PartiallyFulfilled` / `Fulfilled` are administrative workflow markers only and do not confirm stock allocation or delivery without Developer 02 logistics evidence. Duplicate status transitions return 409.
@@ -16,9 +16,18 @@ Preparedness content can be read at `GET /preparedness` when its parent disaster
 
 Shelter evacuation guidance is informational and cannot guarantee route or evacuation safety. Users should follow local authority instructions. Public `GET /evacuation-guidance` returns only verified guidance for verified shelters, includes the safety disclaimer, and embeds a shelter summary without contact phone/name. Unverified guidance is omitted from public shelter detail responses. Admin `PUT /admin/shelters/{id}/evacuation-guidance` creates or replaces the one-to-one guidance record with multilingual content and source attribution.
 
+Owner relief responses omit `adminNotes` and status-history actor/note fields. Admin responses include them. JSON request/response enums remain numeric.
+
 ## Available endpoints
 
 - Disaster information: `GET /disasters`, `GET /disasters/{id}`, `GET /preparedness`, `POST /admin/disasters`, `PUT /admin/disasters/{id}`, `PATCH /admin/disasters/{id}/status`.
 - Shelters: `GET /shelters`, `GET /shelters/{id}`, `GET /evacuation-guidance`, `POST /admin/shelters`, `PUT /admin/shelters/{id}`, `PUT /admin/shelters/{id}/evacuation-guidance`.
 - Relief: `POST /relief-requests`, `GET /relief-requests/me`, `GET /relief-requests/{id}`, `PATCH /relief-requests/{id}`, `GET /admin/relief-requests`, `PATCH /admin/relief-requests/{id}/review`, `PATCH /admin/relief-requests/{id}/status`.
 - Admin: `GET /admin/dashboard/summary`, `GET /admin/reports/sos`, `GET /admin/reports/relief`, `GET /admin/reports/donations-deliveries`.
+
+## Verification snapshot (Developer 01 autonomous run)
+
+- Build: succeeded (0 errors; NU1902/NU1903 package advisories from EF Design transitive dependency).
+- Unit tests: 41 passed.
+- Integration tests (InMemory host): 7 passed (auth, privacy, disaster publish, shelter guidance, 501 reports, invalid relief transition).
+- PostgreSQL runtime apply: blocked (no local server/Docker).
