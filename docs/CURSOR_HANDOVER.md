@@ -364,7 +364,8 @@ Expected baseline status codes by action are listed in Section 4. Also test 401 
 **Route handlers:** 23/23 present.  
 **Automated tests (2026-12-02):** Unit 41 passed / 0 failed / 0 skipped; Integration 7 passed / 0 failed / 0 skipped.  
 **Build:** succeeds with 0 errors after hardening pin of `System.Security.Cryptography.Pkcs` 10.0.13 (see `docs/security-and-database-readiness.md`).  
-**Migration:** `RescueLinkDisasterRelief` generated and reviewed for PostgreSQL compatibility; **not applied** (no local PostgreSQL/Docker on this machine). Shared Supabase untouched.  
+**Migration:** `RescueLinkDisasterRelief` **applied** to isolated local PostgreSQL 19 (`localhost:5432` / `aran_rescuelink_test` / `aran_test_user`). Shared Supabase untouched. Connection via User Secrets only.  
+**Automated tests (post-PG):** Unit 41 passed; Integration 8 passed (7 InMemory + 1 PostgreSQL regression). Live Development host verified OpenAPI/Swagger, authz, CRUD, privacy, 501 reports.  
 **Task allocation PDF:** unavailable; scope from this handover + master prompt.
 
 ### Endpoint completion matrix
@@ -411,16 +412,19 @@ Expected baseline status codes by action are listed in Section 4. Also test 401 
 
 ### Remaining blockers / team dependencies
 
-1. Apply migration to an authorized isolated PostgreSQL database (local PG was unavailable).
+1. ~~Apply migration to isolated PostgreSQL~~ **Done** for `aran_rescuelink_test`.
 2. SOS schema/reporting contract from SOS owner before removing 501.
 3. Developer 02 donation/inventory/delivery contracts before logistics reporting/fulfillment evidence.
 4. Preparedness write APIs require explicit scope approval (not in the 23-route set).
 5. Production identity issuer/audience provisioning beyond local `IJwtTokenService` (Production now **requires** Issuer+Audience config; shared IdP still absent).
 6. Integration-lead approval before shared Supabase migration.
+7. **Security hygiene:** rotate `aran_test_user` password if it was ever echoed in a local terminal, then re-run `scripts/set-local-db-secret.ps1`.
 
-### Post-delivery hardening
+### Post-delivery hardening + local PG phases (26–30)
 
-- NU1902/NU1903 resolved by direct `System.Security.Cryptography.Pkcs` 10.0.13 pin (chain: EF Design → MSBuild.Tasks.Core → Pkcs 9.0.0).
+- NU1902/NU1903 resolved by direct `System.Security.Cryptography.Pkcs` 10.0.13 pin.
+- Local PG configured via User Secrets; design-time factory guards `localhost` + `aran_rescuelink_test`.
+- Dev token tooling: `scripts/DevTokenIssuer` (prefer over brittle PowerShell Add-Type).
 - Details: `docs/security-and-database-readiness.md`.
 
 ### Documentation deliverables

@@ -48,5 +48,6 @@ Connection for local work uses User Secrets (`ConnectionStrings:Default`), not c
 | Dashboard / relief reports | Complete |
 | SOS + donations/deliveries | Explicit 501 blockers |
 | Preparedness write APIs | Out of 23-route scope |
-| Migration applied to isolated PG | Blocked (environment) |
+| Migration applied to isolated PG | Done (`aran_rescuelink_test` / localhost) |
+| PG integration regression | Done (`RescueLinkPostgresApiTests`) |
 | Shared Supabase | Not touched |
