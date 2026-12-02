@@ -86,7 +86,8 @@ public sealed class AuthenticationModelTests
             "20261130175147_AddNearFixServiceLabourPricing",
             "20261201000100_EnforceMaximumTwoAdminAccounts",
             "20261201113724_AddPersistedAdminSessions",
-            "20261201114749_AddAdminRefreshRotation"
+            "20261201114749_AddAdminRefreshRotation",
+            "20261202163506_RescueLinkDisasterRelief"
         }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",

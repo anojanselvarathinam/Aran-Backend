@@ -51,19 +51,27 @@ public sealed class RoleScopeAuthorizationHandler
                 .SelectMany(x => x.FindAll("sub")).ToArray();
             if (subjects.Length != 1 || !Guid.TryParse(subjects[0].Value, out var userId) || userId == Guid.Empty)
                 return;
-            await using var scope = _scopeFactory.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
-            var now = _clock.GetUtcNow().UtcDateTime;
-            if (!await db.Users.AnyAsync(x => x.UserId == userId && x.AccountStatus == "active")
-                || !await db.UserRoles.AnyAsync(x => x.UserId == userId
-                    && x.Role.RoleCode == "admin" && x.Role.Scope == "shared")) return;
-            var sessionClaims = context.User.Identities.Where(x => x.IsAuthenticated)
-                .SelectMany(x => x.FindAll("sid")).ToArray();
-            if (sessionClaims.Length != 1 || !Guid.TryParse(sessionClaims[0].Value, out var sessionId)
-                || sessionId == Guid.Empty
-                || !await db.AdminSessions.AnyAsync(x => x.SessionId == sessionId && x.UserId == userId
-                    && x.RevokedAtUtc == null && x.AbsoluteExpiresAtUtc > now
-                    && x.LastActivityAtUtc > now.AddMinutes(-30))) return;
+            try
+            {
+                await using var scope = _scopeFactory.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+                var now = _clock.GetUtcNow().UtcDateTime;
+                if (!await db.Users.AnyAsync(x => x.UserId == userId && x.AccountStatus == "active")
+                    || !await db.UserRoles.AnyAsync(x => x.UserId == userId
+                        && x.Role.RoleCode == "admin" && x.Role.Scope == "shared")) return;
+                var sessionClaims = context.User.Identities.Where(x => x.IsAuthenticated)
+                    .SelectMany(x => x.FindAll("sid")).ToArray();
+                if (sessionClaims.Length != 1 || !Guid.TryParse(sessionClaims[0].Value, out var sessionId)
+                    || sessionId == Guid.Empty
+                    || !await db.AdminSessions.AnyAsync(x => x.SessionId == sessionId && x.UserId == userId
+                        && x.RevokedAtUtc == null && x.AbsoluteExpiresAtUtc > now
+                        && x.LastActivityAtUtc > now.AddMinutes(-30))) return;
+            }
+            catch (Exception)
+            {
+                // Auth schema may be incomplete during isolated module testing; fail closed without 500.
+                return;
+            }
         }
 
         context.Succeed(requirement);
