@@ -16,6 +16,7 @@ public static class DependencyInjection
             throw new InvalidOperationException("Configure ConnectionStrings:Default or SUPABASE_DB_CONNECTION.");
         services.AddDbContext<AranDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
+        services.AddScoped<IReliefRequestService, ReliefRequestService>();
         services.AddScoped<IDisasterInformationService, DisasterInformationService>();
         services.AddScoped<IShelterService, ShelterService>();
         return services;

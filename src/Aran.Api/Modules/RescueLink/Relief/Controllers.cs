@@ -7,33 +7,22 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.RescueLink.Relief;
 
 [ApiController, Route("api/rescuelink")]
-public class ReliefController(AranDbContext db, IReliefWorkflowService workflow) : ControllerBase
+public class ReliefController(
+    AranDbContext db,
+    IReliefWorkflowService workflow,
+    IReliefRequestService requests) : ControllerBase
 {
     private string? Actor => User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
     private bool IsAdmin => User.IsInRole("Admin");
-
-    private static ReliefRequest Make(ReliefRequestCreateDto dto, string owner)
-    {
-        var e = new ReliefRequest
-        {
-            OwnerId = owner,
-            AffectedPersonCount = dto.AffectedPersonCount,
-            Urgency = dto.Urgency,
-            LocationDescription = dto.LocationDescription,
-            Latitude = dto.Latitude,
-            Longitude = dto.Longitude
-        };
-        foreach (var i in dto.Items)
-            e.Items.Add(new() { Category = i.Category, ItemName = i.ItemName, Unit = i.Unit, Quantity = i.Quantity });
-        e.StatusHistory.Add(new() { NewStatus = ReliefRequestStatus.Submitted, ChangedBy = owner, Note = "Request submitted" });
-        return e;
-    }
 
     [Authorize, HttpPost("relief-requests")]
     public async Task<IActionResult> Create(ReliefRequestCreateDto dto, CancellationToken ct)
     {
         if (Actor is not { Length: > 0 } actor) return Unauthorized();
-        var e = Make(dto, actor);
+        if (requests.ValidateSubmission(dto) is { } error) return BadRequest(error);
+
+        // Single SaveChanges persists request, items and initial history atomically.
+        var e = requests.CreateRequest(dto, actor, DateTimeOffset.UtcNow);
         db.ReliefRequests.Add(e);
         await db.SaveChangesAsync(ct);
         return CreatedAtAction(nameof(GetMineById), new { id = e.Id }, ReliefResponseMapper.ToUserDto(e));
@@ -70,21 +59,26 @@ public class ReliefController(AranDbContext db, IReliefWorkflowService workflow)
     public async Task<IActionResult> Correct(Guid id, ReliefRequestCorrectionDto dto, CancellationToken ct)
     {
         if (Actor is not { Length: > 0 } actor) return Unauthorized();
-        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory).FirstOrDefaultAsync(x => x.Id == id, ct);
+        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
-        if (e.OwnerId != actor) return Forbid();
-        if (e.Status is not (ReliefRequestStatus.Submitted or ReliefRequestStatus.UnderReview))
-            return Conflict("Corrections are allowed only before a final decision.");
-        e.AffectedPersonCount = dto.AffectedPersonCount;
-        e.Urgency = dto.Urgency;
-        e.LocationDescription = dto.LocationDescription;
-        e.Latitude = dto.Latitude;
-        e.Longitude = dto.Longitude;
+
+        var result = requests.ApplyCorrection(e, dto, actor, DateTimeOffset.UtcNow);
+        if (result == "forbidden") return Forbid();
+        if (result == "conflict") return Conflict("Corrections are allowed only before a final decision.");
+        if (result is not null) return BadRequest(result);
+
         db.ReliefRequestItems.RemoveRange(e.Items);
         e.Items.Clear();
         foreach (var i in dto.Items)
-            e.Items.Add(new() { Category = i.Category, ItemName = i.ItemName, Unit = i.Unit, Quantity = i.Quantity });
-        e.UpdatedAt = DateTimeOffset.UtcNow;
+            e.Items.Add(new ReliefRequestItem
+            {
+                Category = i.Category,
+                ItemName = i.ItemName,
+                Unit = i.Unit,
+                Quantity = i.Quantity
+            });
+
         await db.SaveChangesAsync(ct);
         return Ok(ReliefResponseMapper.ToUserDto(e));
     }
@@ -109,11 +103,13 @@ public class ReliefController(AranDbContext db, IReliefWorkflowService workflow)
     [Authorize(Policy = "Admin"), HttpPatch("admin/relief-requests/{id:guid}/review")]
     public async Task<IActionResult> Review(Guid id, ReliefReviewDto dto, CancellationToken ct)
     {
-        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory).FirstOrDefaultAsync(x => x.Id == id, ct);
+        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
         if (e.Status is not (ReliefRequestStatus.Submitted or ReliefRequestStatus.UnderReview))
             return Conflict("Request is no longer reviewable.");
         e.AdminNotes = dto.AdminNotes;
+        e.UpdatedAt = DateTimeOffset.UtcNow;
         if (e.Status == ReliefRequestStatus.Submitted)
             Transition(e, ReliefRequestStatus.UnderReview, "Review started");
         await db.SaveChangesAsync(ct);
@@ -123,10 +119,19 @@ public class ReliefController(AranDbContext db, IReliefWorkflowService workflow)
     [Authorize(Policy = "Admin"), HttpPatch("admin/relief-requests/{id:guid}/status")]
     public async Task<IActionResult> Status(Guid id, ReliefStatusDto dto, CancellationToken ct)
     {
-        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory).FirstOrDefaultAsync(x => x.Id == id, ct);
+        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
         if (!workflow.CanTransition(e.Status, dto.Status))
             return Conflict("Invalid status transition.");
+
+        // Fulfillment statuses record workflow intent only. Inventory reservation and delivery
+        // confirmation require Developer 02 logistics integration and are not implied here.
+        if (dto.Status is ReliefRequestStatus.PartiallyFulfilled or ReliefRequestStatus.Fulfilled)
+        {
+            // Explicitly do not assert stock allocation or delivery evidence in this module.
+        }
+
         Transition(e, dto.Status, dto.Note);
         await db.SaveChangesAsync(ct);
         return Ok(ReliefResponseMapper.ToAdminDto(e));
