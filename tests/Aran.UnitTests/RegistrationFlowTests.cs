@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
+using System.ComponentModel.DataAnnotations;
 
 namespace Aran.UnitTests;
 
@@ -58,6 +59,86 @@ public sealed class RegistrationFlowTests : IDisposable
     }
 
     [Theory]
+    [InlineData(7, false)]
+    [InlineData(8, true)]
+    [InlineData(12, true)]
+    [InlineData(128, true)]
+    [InlineData(129, false)]
+    public void RegistrationPasswordLengthIsEightThrough128(int length, bool valid)
+    {
+        var request = new RegisterRequest { Email = "new@example.com", Password = new string('A', length),
+            DisplayName = "New User", Role = "normal_user" };
+        Assert.Equal(valid, Validator.TryValidateObject(request, new ValidationContext(request), [], true));
+    }
+
+    [Fact]
+    public async Task FailedDeliveryRetriesAfterShortReservationWithoutImmediateResend()
+    {
+        _sender.Fail = true;
+        await _service.RegisterAsync(Request(), default);
+        _db.ChangeTracker.Clear();
+        Assert.Null((await _db.RegistrationOtpChallenges.AsNoTracking().SingleAsync()).SentAt);
+        await _service.ResendOtpAsync("new@example.com", default);
+        Assert.Equal(1, _sender.Count);
+        await _db.RegistrationOtpChallenges.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddSeconds(-31)));
+        _db.ChangeTracker.Clear();
+        _sender.Fail = false;
+        await _service.ResendOtpAsync("new@example.com", default);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(2, _sender.Count);
+        Assert.NotNull((await _db.RegistrationOtpChallenges.AsNoTracking().SingleAsync()).SentAt);
+        Assert.True(await _service.VerifyOtpAsync("new@example.com", _sender.Code!, default));
+    }
+
+    [Fact]
+    public async Task FailedResendPreservesVerificationAttemptsAndSuccessfulRetryResetsThem()
+    {
+        await _service.RegisterAsync(Request(), default);
+        _db.ChangeTracker.Clear();
+        Assert.False(await _service.VerifyOtpAsync("new@example.com", "000000", default));
+        await _db.RegistrationOtpChallenges.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddMinutes(-2))
+            .SetProperty(x => x.SentAt, DateTimeOffset.UtcNow.AddMinutes(-2)));
+        _db.ChangeTracker.Clear();
+        _sender.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.ResendOtpAsync("new@example.com", default));
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, (await _db.RegistrationOtpChallenges.AsNoTracking().SingleAsync()).FailedAttempts);
+        await _db.RegistrationOtpChallenges.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddSeconds(-31)));
+        _db.ChangeTracker.Clear();
+        _sender.Fail = false;
+        await _service.ResendOtpAsync("new@example.com", default);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(0, (await _db.RegistrationOtpChallenges.AsNoTracking().SingleAsync()).FailedAttempts);
+    }
+
+    [Fact]
+    public async Task InFlightResendReservationBlocksConcurrentRequest()
+    {
+        await _service.RegisterAsync(Request(), default);
+        _db.ChangeTracker.Clear();
+        await _db.RegistrationOtpChallenges.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddMinutes(-2))
+            .SetProperty(x => x.SentAt, DateTimeOffset.UtcNow.AddMinutes(-2)));
+        _db.ChangeTracker.Clear();
+        _sender.Pause = true;
+        var first = _service.ResendOtpAsync("new@example.com", default);
+        try
+        {
+            await _sender.Sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await _service.ResendOtpAsync("new@example.com", default);
+            Assert.Equal(2, _sender.Count);
+        }
+        finally
+        {
+            _sender.Release.TrySetResult();
+            await first;
+        }
+    }
+
+    [Theory]
     [InlineData("12345", true, true)]
     [InlineData("0771234567", false, true)]
     [InlineData("0771234567", true, false)]
@@ -102,6 +183,7 @@ public sealed class RegistrationFlowTests : IDisposable
         Assert.Equal(first, _sender.Code);
         await _db.RegistrationOtpChallenges.ExecuteUpdateAsync(s => s
             .SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddMinutes(-2))
+            .SetProperty(x => x.SentAt, DateTimeOffset.UtcNow.AddMinutes(-2))
             .SetProperty(x => x.ExpiresAt, DateTimeOffset.UtcNow.AddSeconds(-1)));
         _db.ChangeTracker.Clear();
         Assert.False(await _service.VerifyOtpAsync("new@example.com", first, default));
@@ -126,10 +208,21 @@ public sealed class RegistrationFlowTests : IDisposable
     private sealed class FakeSender : IEmailSender
     {
         public string? Code { get; private set; }
-        public Task SendEmailAsync(string recipientEmail, string subject, string messageBody, CancellationToken cancellationToken)
+        public bool Fail { get; set; }
+        public bool Pause { get; set; }
+        public TaskCompletionSource Sending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Count { get; private set; }
+        public async Task SendEmailAsync(string recipientEmail, string subject, string messageBody, CancellationToken cancellationToken)
         {
+            Count++;
+            if (Fail) throw new InvalidOperationException("Simulated delivery failure");
             Code = System.Text.RegularExpressions.Regex.Match(messageBody, "[0-9]{6}").Value;
-            return Task.CompletedTask;
+            if (Pause)
+            {
+                Sending.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
         }
     }
 

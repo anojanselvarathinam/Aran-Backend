@@ -39,7 +39,7 @@ Do not put real values in this guide or the collection. Trust the local developm
 
 ## Flutter devices and CORS
 
-Chrome on the development computer uses `https://localhost:7193`. The repository currently has only a CORS placeholder and no `AddCors`/`UseCors` registration. Browser integration is blocked until the owner approves a source-level policy. Proposed narrow development setup: `flutter run -d chrome --web-port 54321`, exact origin `http://localhost:54321`, allowed API methods and Authorization/Content-Type headers, with no production wildcard or credential policy. A source change was requested for approval; this guide must be updated if approved.
+Chrome on the development computer uses API `https://localhost:7193`. Run Flutter with `flutter run -d chrome --web-port 54321`; the browser origin is `http://localhost:54321`. Development CORS allows that exact origin and Angular's default `ng serve` origin `http://localhost:4200`. It allows GET, POST, PUT, PATCH, DELETE and OPTIONS with Authorization and Content-Type headers. Production has an empty allowlist until exact deployed origins are configured through `Cors__AllowedOrigins__0` and subsequent entries. No wildcard or credentialed CORS is enabled. OPTIONS preflight is handled before HTTPS redirection; send actual API requests to HTTPS and trust the development certificate.
 
 Android emulator reaches the host through `10.0.2.2`, not emulator `localhost`. Use `https://10.0.2.2:7193` only with a trusted development certificate valid for that host; the default localhost certificate is insufficient. HTTP `http://10.0.2.2:5226` also depends on HTTPS redirection and Android's development network policy. Configure transport trust deliberately in the frontend's own environment; no Flutter source was changed here.
 
@@ -80,7 +80,7 @@ Registration:
 }
 ```
 
-Password: 12–128 characters, the existing registration policy. Email: valid address, maximum 254 characters. Display name: maximum 100 characters. Mobile: Sri Lankan mobile format `07XXXXXXXX`, `947XXXXXXXX` or `+947XXXXXXXX`; spaces and hyphens are normalized. Both consent flags must be true. Successful response:
+Registration and reset passwords: 8–128 characters. The eight-character minimum increases exposure to password guessing compared with the previous twelve-character minimum; use strong, unique passwords, and rely on the login limiter as an additional control. Existing login passwords are not revalidated against this length rule. Email: valid address, maximum 254 characters. Display name: maximum 100 characters. Mobile: Sri Lankan mobile format `07XXXXXXXX`, `947XXXXXXXX` or `+947XXXXXXXX`; spaces and hyphens are normalized. Both consent flags must be true. Successful response:
 
 ```json
 {"userId":"<uuid>","role":"normal_user","accountStatus":"pending","verificationRequired":true}
@@ -125,15 +125,16 @@ These are actual code values, not proposed configuration:
 | Admin absolute lifetime | 24 hours |
 | Admin inactivity timeout | 30 minutes; explicit `/admin/activity` updates activity |
 | Recovery OTP | 5 minutes; 6 digits; maximum 5 failed attempts |
-| Recovery resend cooldown | 60 seconds |
+| Recovery resend cooldown | 60 seconds after successful sending; 30-second reservation after failed/in-flight SMTP delivery |
 | Password reset authorization | 10 minutes; one use |
-| Registration/login OTP | Existing 5 minutes / 5 attempts / 60 seconds |
+| Registration/login OTP | Existing 5 minutes / 5 attempts / 60 seconds after successful sending; 30-second failed-delivery reservation |
+| Password login limiter | 5 requests per connection IP per 60 seconds by default; configure `Authentication__LoginRateLimit__PermitLimit` and `Authentication__LoginRateLimit__WindowSeconds` |
 | Registration limiter | 5 requests per IP per minute |
 | OTP send/resend limiter | 3 requests per IP per minute, shared policy |
 | OTP verification, recovery reset and mobile refresh limiter | 10 requests per IP per 5 minutes, shared policy |
 | Admin refresh/activity limiter | 12 / 20 requests per IP per minute |
 
-Limits are in `EmailOtpService`, `PasswordRecoveryService`, `MobileSessionService`, `JwtTokenService`, `AdminSessionService`, and `Program.cs`; they are not adjustable through invented environment keys.
+OTP requests also have a shared 3-per-IP-per-minute limit. Failed SMTP delivery leaves the challenge unsent and the public response generic; HTTP 201/202 is not proof of delivery. Retry only after the 30-second reservation, and keep the successful-send 60-second cooldown. Login limiting uses the direct connection IP and ignores untrusted forwarded headers. Configure trusted proxies explicitly before deploying behind a reverse proxy, or all clients may share the proxy's quota.
 
 Keep refresh tokens in platform secure storage, keep access tokens transient where possible, and never log secrets. On app restart, refresh the stored mobile token to restore the session. Save each replacement refresh token atomically. Serialize refresh calls: simultaneous refresh of the same credential is treated as replay, revoking the whole session. Invalid/replayed/expired refresh returns 401; clear local credentials and require login. Do not send Admin refresh tokens to the mobile route or vice versa.
 
@@ -225,8 +226,8 @@ ASP.NET input validation returns 400 ValidationProblemDetails, for example `{"ti
 | 403 | Valid authentication without current permission/ownership/account eligibility |
 | 404 | Record missing or hidden by owner checks |
 | 409 | Duplicate/stale application, concurrent review, disallowed role transition |
-| 429 | Per-IP limiter rejected the request; message identifies OTP/registration/Admin category |
-| 500 | Existing login/registration/Admin refresh/logout unexpected failure |
+| 429 | Per-IP limiter rejected the request; includes generic login throttling message |
+| 500 | Unexpected failure; generic ProblemDetails fallback or existing endpoint-specific response |
 | 503 | Recovery verification/reset/mobile refresh or domain persistence temporarily unavailable |
 
 Specific recovery errors are `Invalid or expired recovery code.` and `Invalid or expired reset token.`; mobile refresh uses `The mobile session is invalid or expired.` Existing login uses `Invalid email or password.` and login OTP uses `Invalid email or OTP.`
@@ -246,6 +247,6 @@ No development accounts were created or verified. Once migrations and SMTP are a
 5. Request recovery, check generic 202 for an unknown address too, test cooldown/incorrect code, then verify the delivered recovery code. Reset with the returned token. Confirm old password fails, new password works, old sessions fail, and reset replay fails.
 6. Submit a provider application, retrieve its details/status, and verify duplicate submission returns 409. Confirm no provider operational access is granted.
 7. An already authorized Admin signs in separately, lists pending provider applications and reviews a different user's details. Approve or reject using the existing endpoints; inspect the audit log. Identity remains Pending for new applicants because NIC storage is blocked.
-8. Log out and confirm both protected access and refresh fail. Test Chrome only after approved CORS configuration and certificate trust are in place.
+8. Log out and confirm both protected access and refresh fail. Test Chrome with the configured port and certificate trust after isolated migrations and SMTP are ready.
 
 Do not create Admin accounts through these steps. Existing Admin setup is an owner-controlled process documented in `AdminSetup.md`. Database backup/restore verification and PostgreSQL transaction/privilege checks remain prerequisites for any shared deployment.

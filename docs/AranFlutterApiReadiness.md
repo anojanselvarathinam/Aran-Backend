@@ -15,7 +15,10 @@
 | PostgreSQL execution | Live database testing pending; APIs blocked by migrations | No migrations applied; shared Supabase was not accessed |
 | SMTP delivery | Live SMTP testing pending | Existing sender reused; tests use fake mail delivery |
 | Swagger | Isolated OpenAPI tests passed; live browser testing pending | New routes included in generated OpenAPI |
-| Flutter Chrome | Blocked by CORS approval and transport setup | Existing CORS is only a TODO; owner approval requested for exact Development origin `http://localhost:54321` |
+| Flutter Chrome | Source configuration implemented; live browser check pending | Exact Development origins `http://localhost:54321` and Angular `http://localhost:4200`; HTTPS certificate trust and isolated backend startup still required |
+| Password policy and login abuse controls | Implemented; focused tests passed | Registration/reset accept 8–128 characters; login uses configurable 5-per-IP-per-60-second sliding window and generic 429 |
+| OTP failed delivery retry | Implemented; focused tests passed | 30-second reservation after unsent delivery, 60-second cooldown after successful send; failed send preserves verification attempts |
+| Unexpected exceptions | Generic fallback implemented; focused HTTP test passed | Sanitized 500 ProblemDetails; controller-specific and validation responses retained |
 | Flutter emulator/device | Integration testing pending | Use host address and appropriate TLS/listener configuration in the integration guide |
 | Guest | Pending | No Guest development performed |
 
@@ -41,6 +44,8 @@ Extended:
 - GET `/api/role-applications/me`, GET `/api/role-applications/{id}`, GET `/api/admin/role-applications`: professional fields; list filtering adds roleCode.
 - PATCH `/api/admin/role-applications/{id}/approve` and `/reject`: professional detail eligibility and provider decision audit; identity state is preserved.
 - JWT bearer validation now checks sessions on every authenticated request. Existing non-Admin tokens without a mobile session require fresh login after deployment.
+- Registration/reset password minimum is now 8 characters; maximum remains 128. Login has no new password-length validation. Password-only accounts using short passwords face more guessing risk; unique strong passwords and the login limiter remain important.
+- POST `/api/auth/login` now returns HTTP 429 after the configured per-IP threshold. Defaults are 5 attempts per 60 seconds; configure `Authentication__LoginRateLimit__PermitLimit` and `Authentication__LoginRateLimit__WindowSeconds`. Reverse proxies must be explicitly trusted before forwarded client addresses can be used.
 
 Exact request/response JSON, errors, roles and permissions are in `AranFlutterIntegrationGuide.md`. No duplicate login/logout or provider approval workflow was created.
 
@@ -51,6 +56,7 @@ New migration: **`20261201225249_CompleteRecoveryMobileSessionsAndProviderApplic
 - Previous source migration count: 25; new total: **26**.
 - Known shared state supplied by owner: 11 applied, ending at `20261128200713_AddNearFixBookings`.
 - Expected unapplied count after this change: **15**, assuming that supplied database state is unchanged. No connection was made to verify it.
+- This integration readiness task adds no schema change or EF migration. An updated SQL handoff through the latest source migration is still required; take a database backup and test the script on isolated PostgreSQL 17 before any shared deployment.
 - The migration adds four tables and four nullable application columns. Existing users/records are preserved. It hardens the existing registration OTP table in a new migration and adds an immutability trigger for submitted professional information.
 - The new Up migration does not delete rows, tables or columns. Down removes the new structures and their data; registration OTP hardening deliberately remains. Do not use rollback as a data-preserving production recovery plan.
 - Both `pending-migrations.sql` and `pending-migrations-v2.sql` remain unchanged. They do not contain this new migration. Existing migrations were not rewritten.
@@ -65,7 +71,8 @@ Offline EF verification completed: `dotnet ef migrations has-pending-model-chang
 - Initial recovery/mobile focused run: **22 passed, 0 failed**.
 - Expanded focused run: **126 passed, 0 failed, 0 skipped**, covering recovery/mobile sessions, simultaneous refresh/reset attempts, role application HTTP tests, Admin sessions, corrective migration SQL and isolated OpenAPI.
 - Two initial broader failures were outdated expectations for newly required provider data/model columns; those expectations were updated while retaining security assertions, then the expanded focused run passed.
-- Full suite: running; final result will be recorded before handoff.
+- Integration readiness focused run: **50 passed, 0 failed, 0 skipped**; the subsequent in-flight resend test passed individually (**1 passed**).
+- Final full suite: **637 passed, 0 failed, 0 skipped**. The previous baseline was 621 passing tests.
 - Postman: **38 requests** checked for valid JSON bodies/URL variables; test scripts compiled and token extraction exercised with synthetic responses. No live API requests were made.
 
 Concurrency tests use separate SQLite connections and the existing isolated test infrastructure. They exercise one-use behavior and session revocation but do not prove PostgreSQL locking, RLS or grants at runtime. PostgreSQL-specific row locking and privilege statements were reviewed/generated offline only. No tests were disabled or removed.
@@ -125,4 +132,4 @@ API origins: `https://localhost:7193`, `http://localhost:5226`; Swagger: `https:
 
 Use `AranFlutterIntegrationGuide.md` for source-derived contracts, secure account creation instructions, Chrome/emulator/device setup and the ordered manual Swagger sequence. Import `AranFlutter.postman_collection.json` and select a private environment for credentials and extracted tokens. Test accounts are not claimed to exist.
 
-Remaining blockers are the owner-approved isolated migration run/backup verification, live SMTP verification, approved private NIC storage and the consequent identity approval/provisioning implementation, and source-level CORS approval for Flutter Chrome. Guest stays pending.
+Remaining blockers are an updated SQL handoff and owner-approved isolated migration run/backup verification, live SMTP verification, browser certificate trust and Flutter integration testing, and approved private NIC storage with the consequent identity approval/provisioning implementation. Guest stays pending.

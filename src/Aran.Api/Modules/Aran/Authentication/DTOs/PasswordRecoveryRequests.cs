@@ -6,7 +6,7 @@ public sealed class ResetPasswordRequest
 {
     [Required, StringLength(100)]
     public string ResetToken { get; init; } = "";
-    [Required, StringLength(128, MinimumLength = 12)]
+    [Required, StringLength(128, MinimumLength = 8)]
     public string NewPassword { get; init; } = "";
 }
 

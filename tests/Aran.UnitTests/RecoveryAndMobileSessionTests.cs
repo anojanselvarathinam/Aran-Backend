@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Xunit;
+using System.ComponentModel.DataAnnotations;
 
 namespace Aran.UnitTests;
 
@@ -63,6 +64,33 @@ public sealed class RecoveryAndMobileSessionTests : IDisposable
         Assert.Equal(32, challenge.OtpHash.Length);
         Assert.False(_otp.Verify(_user, _sender.Code, challenge.OtpHash));
         Assert.False(_otp.VerifyRegistration(_user, _sender.Code, challenge.OtpHash));
+    }
+
+    [Theory]
+    [InlineData(7, false)]
+    [InlineData(8, true)]
+    [InlineData(12, true)]
+    [InlineData(128, true)]
+    [InlineData(129, false)]
+    public void ResetPasswordLengthIsEightThrough128(int length, bool valid)
+    {
+        var request = new ResetPasswordRequest { ResetToken = "token", NewPassword = new string('A', length) };
+        Assert.Equal(valid, Validator.TryValidateObject(request, new ValidationContext(request), [], true));
+    }
+
+    [Fact]
+    public async Task FailedRecoveryDeliveryAllowsBoundedRetryAndPreservesAttempts()
+    {
+        _sender.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Request());
+        Assert.Null((await _db.PasswordRecoveryChallenges.AsNoTracking().SingleAsync()).SentAtUtc);
+        await Request();
+        Assert.Equal(1, _sender.Count);
+        _clock.Utc = _clock.Utc.AddSeconds(31);
+        _sender.Fail = false;
+        await Request();
+        Assert.Equal(2, _sender.Count);
+        Assert.NotNull(await _recovery.VerifyAsync(Email, _sender.Code, default));
     }
 
     [Theory]
@@ -299,8 +327,10 @@ public sealed class RecoveryAndMobileSessionTests : IDisposable
     private sealed class Sender : IEmailSender
     {
         public string Code = ""; public int Count;
+        public bool Fail;
         public Task SendEmailAsync(string recipientEmail, string subject, string messageBody, CancellationToken cancellationToken)
-        { Count++; Code = System.Text.RegularExpressions.Regex.Match(messageBody, "[0-9]{6}").Value; return Task.CompletedTask; }
+        { Count++; if (Fail) throw new InvalidOperationException("Simulated delivery failure");
+          Code = System.Text.RegularExpressions.Regex.Match(messageBody, "[0-9]{6}").Value; return Task.CompletedTask; }
     }
     public void Dispose() { _db.Dispose(); _connection.Dispose(); }
 }

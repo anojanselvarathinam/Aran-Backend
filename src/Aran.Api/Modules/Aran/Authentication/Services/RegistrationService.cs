@@ -9,6 +9,7 @@ using Npgsql;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
+using Aran.Api.Configuration;
 
 namespace Aran.Api.Services;
 
@@ -167,7 +168,8 @@ public sealed class RegistrationService : IRegistrationService
             var challenge = await _dbContext.RegistrationOtpChallenges.SingleOrDefaultAsync(x => x.UserId == user.UserId, cancellationToken);
             var now = DateTimeOffset.UtcNow;
             if (challenge?.ConsumedAt is not null ||
-                challenge is not null && now < challenge.CreatedAt.Add(_otpService.ResendCooldown)) return;
+                challenge is not null && !OtpRetryPolicy.CanResend(now, challenge.CreatedAt,
+                    challenge.SentAt, _otpService.ResendCooldown)) return;
             generated = _otpService.GenerateRegistration(user.UserId);
             if (challenge is null)
             {
@@ -181,7 +183,6 @@ public sealed class RegistrationService : IRegistrationService
                 challenge.CreatedAt = now;
                 challenge.ExpiresAt = generated.ExpiresAtUtc;
                 challenge.SentAt = null;
-                challenge.FailedAttempts = 0;
             }
             await _dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -193,7 +194,8 @@ public sealed class RegistrationService : IRegistrationService
             await _emailSender.SendEmailAsync(recipient, "Your Aran registration code",
                 $"Your Aran registration code is {generated!.OtpCode}. It expires in five minutes.", cancellationToken);
             await _dbContext.RegistrationOtpChallenges.Where(x => x.UserId == userId && x.OtpHash == generated.OtpHash && x.SentAt == null)
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAt, DateTimeOffset.UtcNow), cancellationToken);
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAt, DateTimeOffset.UtcNow)
+                    .SetProperty(x => x.FailedAttempts, 0), cancellationToken);
         }
         finally { CryptographicOperations.ZeroMemory(generated!.OtpHash); }
     }

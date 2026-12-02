@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ARAN Flutter APIs",
-    "description": "Source-derived contracts. Select a PRIVATE Postman environment for secrets and extracted tokens. Requires approved isolated migrations and SMTP. Execute individual requests in the documented order; approval/rejection/withdrawal and logout are alternatives, not an unattended runner sequence. NIC storage and Guest are unavailable. No actual credentials are included.",
+    "description": "Source-derived contracts. Registration/reset passwords are 8-128 characters. Login is limited to 5 attempts per connection IP per 60 seconds by default and may return 429. OTP resend waits 60 seconds after successful sending or 30 seconds after failed delivery; a 201/202 response does not prove email delivery. Development CORS allows exact browser origins http://localhost:54321 and http://localhost:4200; use the HTTPS base URL. Select a PRIVATE Postman environment for secrets and extracted tokens. Requires approved isolated migrations and SMTP. Execute individual requests in the documented order; approval/rejection/withdrawal and logout are alternatives, not an unattended runner sequence. NIC storage and Guest are unavailable. No actual credentials are included.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -18,11 +18,13 @@
     {
       "key": "password",
       "value": "",
+      "description": "Registration password: 8-128 characters; keep this private.",
       "type": "string"
     },
     {
       "key": "newPassword",
       "value": "",
+      "description": "Reset password: 8-128 characters; keep this private.",
       "type": "string"
     },
     {

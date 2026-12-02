@@ -10,6 +10,7 @@ using Microsoft.OpenApi;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Controllers;
 using Aran.Api.Services;
+using Aran.Api.Middleware;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
@@ -29,6 +30,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddApiServices();
+builder.Services.AddConfiguredCors(builder.Configuration);
 
 // This explicit one-time terminal command exits before app construction, hosted services,
 // OpenAPI, or web-server startup. Ordinary startup never bootstraps an Admin.
@@ -142,8 +144,11 @@ builder.Services.AddAuthorization(options =>
             .AddRequirements(new RoleScopeRequirement("volunteer", "rescuelink")));
 });
 
+var loginPermitLimit = builder.Configuration.GetValue("Authentication:LoginRateLimit:PermitLimit", 5);
+var loginWindowSeconds = builder.Configuration.GetValue("Authentication:LoginRateLimit:WindowSeconds", 60);
 builder.Services.AddRateLimiter(options =>
 {
+    LoginRateLimitConfiguration.AddLoginPolicy(options, loginPermitLimit, loginWindowSeconds);
     options.AddPolicy("registration", httpContext =>
     {
         var remoteIp = httpContext.Connection.RemoteIpAddress;
@@ -227,6 +232,7 @@ builder.Services.AddRateLimiter(options =>
             .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
         var message = policyName switch
         {
+            "login" => "Too many login attempts. Try again later.",
             "otp-request" => "Too many OTP requests. Try again later.",
             "otp-verify" => "Too many OTP verification attempts. Try again later.",
             "admin-refresh" => "Too many Admin token refresh attempts. Try again later.",
@@ -295,6 +301,7 @@ builder.Services.AddOpenApi(options =>
 });
 
 var app = builder.Build();
+app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // Test Supabase connection (Development only)
 if (app.Environment.IsDevelopment())
@@ -414,11 +421,11 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-// HTTPS Redirection
-app.UseHttpsRedirection();
-
 // Endpoint-specific rate limiting requires routing to select the policy first.
 app.UseRouting();
+app.UseCors(CorsConfiguration.PolicyName);
+// CORS preflight is answered before redirection; actual HTTP requests still redirect.
+app.UseHttpsRedirection();
 app.UseRateLimiter();
 
 app.UseAuthentication();

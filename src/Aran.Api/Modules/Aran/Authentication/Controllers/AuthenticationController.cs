@@ -104,9 +104,11 @@ public sealed class AuthenticationController : ControllerBase
 
     [AllowAnonymous]
     [HttpPost("login")]
+    [EnableRateLimiting("login")]
     [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<LoginResponse>> Login(
         [FromBody] LoginRequest request,
@@ -205,7 +207,7 @@ public sealed class AuthenticationController : ControllerBase
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception)
         {
-            _logger.LogError("Admin logout failed due to an unexpected error.");
+            _logger.LogError("Logout failed due to an unexpected error.");
             return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Logout could not be completed." });
         }
     }

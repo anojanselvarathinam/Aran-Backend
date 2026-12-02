@@ -5,6 +5,7 @@ using Aran.Api.DTOs.Authentication;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
+using Aran.Api.Configuration;
 using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Services;
@@ -27,7 +28,11 @@ public sealed class PasswordRecoveryService(AranDbContext db, IEmailOtpService o
             if (user.AccountStatus != "active" || !await db.UserCredentials.AnyAsync(x => x.UserId == id, ct)) return;
             var now = clock.GetUtcNow().UtcDateTime;
             var challenge = await db.PasswordRecoveryChallenges.SingleOrDefaultAsync(x => x.UserId == id, ct);
-            if (challenge is not null && now < challenge.CreatedAtUtc.Add(otp.ResendCooldown)) return;
+            if (challenge is not null && !OtpRetryPolicy.CanResend(
+                new DateTimeOffset(now, TimeSpan.Zero),
+                new DateTimeOffset(challenge.CreatedAtUtc, TimeSpan.Zero),
+                challenge.SentAtUtc is { } sent ? new DateTimeOffset(sent, TimeSpan.Zero) : null,
+                otp.ResendCooldown)) return;
             generated = otp.GenerateRecovery(id);
             if (challenge is null) { challenge = new() { UserId = id }; db.PasswordRecoveryChallenges.Add(challenge); }
             challenge.OtpHash = generated.OtpHash.ToArray();
@@ -35,7 +40,6 @@ public sealed class PasswordRecoveryService(AranDbContext db, IEmailOtpService o
             challenge.ExpiresAtUtc = now.Add(otp.ValidityPeriod);
             challenge.SentAtUtc = null;
             challenge.ConsumedAtUtc = null;
-            challenge.FailedAttempts = 0;
             // A new recovery attempt also supersedes any earlier reset authorization.
             await db.PasswordResetTokens.Where(x => x.UserId == id && x.ConsumedAtUtc == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConsumedAtUtc, now), ct);
@@ -48,7 +52,8 @@ public sealed class PasswordRecoveryService(AranDbContext db, IEmailOtpService o
             await sender.SendEmailAsync(recipient, "Your Aran password recovery code",
                 $"Your password recovery code is {generated.OtpCode}. It expires in five minutes.", ct);
             await db.PasswordRecoveryChallenges.Where(x => x.UserId == id && x.OtpHash == generated.OtpHash && x.SentAtUtc == null)
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAtUtc, clock.GetUtcNow().UtcDateTime), ct);
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAtUtc, clock.GetUtcNow().UtcDateTime)
+                    .SetProperty(x => x.FailedAttempts, 0), ct);
         }
         finally { CryptographicOperations.ZeroMemory(generated.OtpHash); }
     }
