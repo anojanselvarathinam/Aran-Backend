@@ -1,3 +1,5 @@
+using Aran.Api.Modules.RescueLink.Common;
+
 namespace Aran.Api.Modules.RescueLink.Relief;
 
 public interface IReliefRequestService
@@ -30,7 +32,7 @@ public sealed class ReliefRequestService : IReliefRequestService
         if (dto.Items.Count > 50)
             return "A request may include at most 50 items.";
 
-        if ((dto.Latitude.HasValue && !dto.Longitude.HasValue) || (!dto.Latitude.HasValue && dto.Longitude.HasValue))
+        if (RescueLinkQueryRules.HasPartialCoordinates(dto.Latitude, dto.Longitude))
             return "Latitude and longitude must both be provided as a coordinate pair.";
 
         foreach (var item in dto.Items)

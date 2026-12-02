@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.RescueLink.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -89,14 +90,20 @@ public class ReliefController(
         [FromQuery] ReliefUrgency? urgency,
         [FromQuery] DateTimeOffset? from,
         [FromQuery] DateTimeOffset? to,
+        [FromQuery] int? take,
         CancellationToken ct)
     {
+        if (RescueLinkQueryRules.ValidateDateRange(from, to) is { } rangeError)
+            return BadRequest(rangeError);
+        if (!RescueLinkQueryRules.TryNormalizePaging(take, out var pageSize, out var pageError))
+            return BadRequest(pageError);
+
         var q = db.ReliefRequests.AsNoTracking().Include(x => x.Items).Include(x => x.StatusHistory).AsQueryable();
         if (status.HasValue) q = q.Where(x => x.Status == status);
         if (urgency.HasValue) q = q.Where(x => x.Urgency == urgency);
         if (from.HasValue) q = q.Where(x => x.CreatedAt >= from);
         if (to.HasValue) q = q.Where(x => x.CreatedAt < to);
-        var list = await q.OrderByDescending(x => x.CreatedAt).ToListAsync(ct);
+        var list = await q.OrderByDescending(x => x.CreatedAt).Take(pageSize).ToListAsync(ct);
         return Ok(list.Select(ReliefResponseMapper.ToAdminDto).ToList());
     }
 
