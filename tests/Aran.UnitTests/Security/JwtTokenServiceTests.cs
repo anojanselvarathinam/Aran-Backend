@@ -1,6 +1,5 @@
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
+﻿using System.IdentityModel.Tokens.Jwt;
+using System.Security.Cryptography;
 using Aran.Api.Infrastructure.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
@@ -9,55 +8,53 @@ namespace Aran.UnitTests.Security;
 
 public class JwtTokenServiceTests
 {
-    private const string SigningKey = "local-dev-only-signing-key-32b-min!!";
+    private static readonly string SigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
-    private static JwtTokenService CreateService(bool withIssuerAudience = true)
+    private static RescueLinkTestTokenIssuer CreateIssuer()
     {
-        var values = new Dictionary<string, string?>
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Authentication:JwtSigningKey"] = SigningKey
-        };
-        if (withIssuerAudience)
-        {
-            values["Authentication:Issuer"] = "aran-local";
-            values["Authentication:Audience"] = "aran-api";
-        }
-
-        var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-        return new JwtTokenService(config);
+            ["Jwt:Issuer"] = "aran-local",
+            ["Jwt:Audience"] = "aran-api",
+            ["Jwt:SigningKey"] = SigningKey
+        }).Build();
+        return new RescueLinkTestTokenIssuer(config);
     }
 
     [Fact]
     public void CreateAccessToken_IncludesSubjectAndAdminRole_AndValidates()
     {
-        var service = CreateService();
-        var token = service.CreateAccessToken("admin-1", ["Admin"]);
+        var subject = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var session = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        var token = CreateIssuer().CreateAccessToken(subject, ["admin"], session);
 
+        var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
         var parameters = new TokenValidationParameters
         {
             ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)),
+            IssuerSigningKey = new SymmetricSecurityKey(Convert.FromBase64String(SigningKey)),
             ValidateIssuer = true,
             ValidIssuer = "aran-local",
             ValidateAudience = true,
             ValidAudience = "aran-api",
             ValidateLifetime = true,
-            RoleClaimType = ClaimTypes.Role,
-            NameClaimType = ClaimTypes.NameIdentifier,
+            RoleClaimType = "role",
             ClockSkew = TimeSpan.FromSeconds(30)
         };
 
-        var principal = new JwtSecurityTokenHandler().ValidateToken(token, parameters, out _);
-        Assert.Equal("admin-1", principal.FindFirstValue(ClaimTypes.NameIdentifier));
-        Assert.True(principal.IsInRole("Admin"));
+        var principal = handler.ValidateToken(token, parameters, out _);
+        Assert.Equal(subject.ToString("D"), principal.FindFirst("sub")?.Value);
+        Assert.True(principal.IsInRole("admin"));
+        Assert.Equal(session.ToString("D"), principal.FindFirst("sid")?.Value);
     }
 
     [Fact]
     public void CreateAccessToken_UserToken_HasNoAdminRole()
     {
-        var token = CreateService().CreateAccessToken("user-9");
+        var subject = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        var token = CreateIssuer().CreateAccessToken(subject);
         var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
-        Assert.DoesNotContain(jwt.Claims, c => c.Type == ClaimTypes.Role && c.Value == "Admin");
-        Assert.Contains(jwt.Claims, c => c.Type == JwtRegisteredClaimNames.Sub && c.Value == "user-9");
+        Assert.DoesNotContain(jwt.Claims, c => c.Type == "role" && c.Value == "admin");
+        Assert.Contains(jwt.Claims, c => c.Type == JwtRegisteredClaimNames.Sub && c.Value == subject.ToString("D"));
     }
 }

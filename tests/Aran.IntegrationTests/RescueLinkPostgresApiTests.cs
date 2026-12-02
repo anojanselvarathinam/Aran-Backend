@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -14,13 +14,19 @@ public class RescueLinkPostgresApiTests : IClassFixture<RescueLinkPostgresWebApp
     private readonly List<Guid> _disasterIds = [];
     private readonly List<Guid> _shelterIds = [];
     private readonly List<Guid> _reliefIds = [];
+    private static readonly Guid AdminId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
+    private static readonly Guid AdminSessionId = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2");
 
     public RescueLinkPostgresApiTests(RescueLinkPostgresWebApplicationFactory factory) => _factory = factory;
 
-    private string Token(string subject, params string[] roles)
+    private string Token(Guid subject, params string[] roles)
     {
         using var scope = _factory.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<IJwtTokenService>().CreateAccessToken(subject, roles);
+        var jwt = scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>();
+        Guid? session = roles.Any(r => r.Equals("admin", StringComparison.OrdinalIgnoreCase)) ? AdminSessionId : null;
+        if (session is not null)
+            _factory.EnsureAdminPrincipal(subject, session.Value);
+        return jwt.CreateAccessToken(subject, roles, session);
     }
 
     private HttpClient Client(string? token = null)
@@ -34,9 +40,9 @@ public class RescueLinkPostgresApiTests : IClassFixture<RescueLinkPostgresWebApp
     [Fact]
     public async Task Postgres_DisasterShelterRelief_PersistAndEnforceRules()
     {
-        var admin = Client(Token("pg-admin", "Admin"));
-        var user = Client(Token("pg-user-1"));
-        var other = Client(Token("pg-user-2"));
+        var admin = Client(Token(AdminId, "admin"));
+        var user = Client(Token(Guid.Parse("cccccccc-cccc-cccc-cccc-ccccccccccc3")));
+        var other = Client(Token(Guid.Parse("cccccccc-cccc-cccc-cccc-ccccccccccc4")));
 
         var createDisaster = await admin.PostAsJsonAsync("/api/rescuelink/admin/disasters", new
         {
@@ -147,7 +153,6 @@ public class RescueLinkPostgresApiTests : IClassFixture<RescueLinkPostgresWebApp
     {
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
-        // Delete only synthetic rows created by these tests.
         db.ReliefRequests.RemoveRange(db.ReliefRequests.Where(x => _reliefIds.Contains(x.Id)));
         db.EvacuationGuidance.RemoveRange(db.EvacuationGuidance.Where(x => _shelterIds.Contains(x.ShelterId)));
         db.Shelters.RemoveRange(db.Shelters.Where(x => _shelterIds.Contains(x.Id)));

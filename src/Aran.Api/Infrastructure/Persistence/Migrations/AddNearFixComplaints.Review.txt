@@ -1,0 +1,20 @@
+NearFix general complaints migration: 20261130125321_AddNearFixComplaints
+
+PREPARED ONLY. AddNearFixComplaints.Up.sql was generated from the preceding
+rating participant migration. No Supabase or shared database was contacted.
+
+Creates nearfix.complaints and nearfix.complaint_history with foreign keys to
+users, jobs, job issues and rating reports. Category, role, status, text and
+reference checks are present. A unique complainant/idempotency-key index
+prevents retry duplicates. Owner and Admin filter indexes support pagination.
+The migration extends the existing notification and audit entity checks.
+
+Both tables enable RLS and revoke PUBLIC privileges. Database triggers block
+deletion and changes to original complaint content or status history, and
+restrict status transitions. The application checks account roles, participant
+ownership, record references, and writes status history in serializable
+transactions. Rollback is blocked to protect complaint history.
+
+Before deployment, review application database role privileges and test RLS,
+triggers, notification uniqueness and concurrent decisions in an isolated
+PostgreSQL environment. No migration has been applied.

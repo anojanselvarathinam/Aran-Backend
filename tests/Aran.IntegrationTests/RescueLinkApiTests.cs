@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -11,14 +11,21 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
 {
     private readonly RescueLinkWebApplicationFactory _factory;
     private readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
+    private static readonly Guid AdminId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
+    private static readonly Guid AdminSessionId = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1");
 
     public RescueLinkApiTests(RescueLinkWebApplicationFactory factory) => _factory = factory;
 
-    private string Token(string subject, params string[] roles)
+    private string Token(Guid subject, params string[] roles)
     {
         using var scope = _factory.Services.CreateScope();
-        var jwt = scope.ServiceProvider.GetRequiredService<IJwtTokenService>();
-        return jwt.CreateAccessToken(subject, roles);
+        var jwt = scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>();
+        Guid? session = roles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase) || r.Equals("admin", StringComparison.OrdinalIgnoreCase))
+            ? AdminSessionId
+            : null;
+        if (session is not null)
+            _factory.EnsureAdminPrincipal(subject, session.Value);
+        return jwt.CreateAccessToken(subject, roles, session);
     }
 
     private HttpClient Client(string? token = null)
@@ -39,15 +46,15 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     [Fact]
     public async Task AdminDisaster_CreatePublishAndPublicRead()
     {
-        var admin = Client(Token("admin-1", "Admin"));
+        var admin = Client(Token(AdminId, "admin"));
         var create = await admin.PostAsJsonAsync("/api/rescuelink/admin/disasters", new
         {
             titleEnglish = "Flood alert",
-            titleSinhala = "ගංවතුර",
-            titleTamil = "வெள்ளம்",
+            titleSinhala = "s",
+            titleTamil = "t",
             contentEnglish = "Move higher.",
-            contentSinhala = "ඉහළට",
-            contentTamil = "மேலே",
+            contentSinhala = "c",
+            contentTamil = "c",
             category = "Flood",
             sourceAttribution = "DMC"
         });
@@ -72,9 +79,11 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     [Fact]
     public async Task Relief_OwnershipPrivacyAndAdminForbidden()
     {
-        var userClient = Client(Token("user-1"));
-        var otherClient = Client(Token("user-2"));
-        var adminClient = Client(Token("admin-1", "Admin"));
+        var userId = Guid.Parse("cccccccc-cccc-cccc-cccc-ccccccccccc1");
+        var otherId = Guid.Parse("cccccccc-cccc-cccc-cccc-ccccccccccc2");
+        var userClient = Client(Token(userId));
+        var otherClient = Client(Token(otherId));
+        var adminClient = Client(Token(AdminId, "admin"));
 
         var create = await userClient.PostAsJsonAsync("/api/rescuelink/relief-requests", new
         {
@@ -106,13 +115,13 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     public async Task AdminRoutes_RejectMissingAndNonAdminTokens()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync("/api/rescuelink/admin/dashboard/summary")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(Token("user-9")).GetAsync("/api/rescuelink/admin/dashboard/summary")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Client(Token(Guid.Parse("dddddddd-dddd-dddd-dddd-ddddddddddd9"))).GetAsync("/api/rescuelink/admin/dashboard/summary")).StatusCode);
     }
 
     [Fact]
     public async Task Reports_SosAndDonations_Return501()
     {
-        var admin = Client(Token("admin-1", "Admin"));
+        var admin = Client(Token(AdminId, "admin"));
         Assert.Equal(HttpStatusCode.NotImplemented, (await admin.GetAsync("/api/rescuelink/admin/reports/sos")).StatusCode);
         Assert.Equal(HttpStatusCode.NotImplemented, (await admin.GetAsync("/api/rescuelink/admin/reports/donations-deliveries")).StatusCode);
     }
@@ -120,7 +129,7 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     [Fact]
     public async Task ShelterAndGuidance_VerifiedOnly()
     {
-        var admin = Client(Token("admin-1", "Admin"));
+        var admin = Client(Token(AdminId, "admin"));
         var create = await admin.PostAsJsonAsync("/api/rescuelink/admin/shelters", new
         {
             name = "Hall",
@@ -142,8 +151,8 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
         var guidance = await admin.PutAsJsonAsync($"/api/rescuelink/admin/shelters/{id}/evacuation-guidance", new
         {
             contentEnglish = "Assemble",
-            contentSinhala = "රැස්",
-            contentTamil = "கூடு",
+            contentSinhala = "s",
+            contentTamil = "t",
             sourceAttribution = "Local authority",
             isVerified = true
         });
@@ -159,8 +168,8 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     [Fact]
     public async Task ReliefStatus_RejectsInvalidTransition()
     {
-        var user = Client(Token("user-status"));
-        var admin = Client(Token("admin-1", "Admin"));
+        var user = Client(Token(Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1")));
+        var admin = Client(Token(AdminId, "admin"));
         var create = await user.PostAsJsonAsync("/api/rescuelink/relief-requests", new
         {
             affectedPersonCount = 1,
@@ -178,8 +187,8 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     [Fact]
     public async Task RemainingRoutes_UpdateCorrectionMineAdminListDashboardPreparedness()
     {
-        var admin = Client(Token("admin-coverage", "Admin"));
-        var user = Client(Token("user-coverage"));
+        var admin = Client(Token(AdminId, "admin"));
+        var user = Client(Token(Guid.Parse("ffffffff-ffff-ffff-ffff-fffffffffff1")));
 
         var createDisaster = await admin.PostAsJsonAsync("/api/rescuelink/admin/disasters", new
         {

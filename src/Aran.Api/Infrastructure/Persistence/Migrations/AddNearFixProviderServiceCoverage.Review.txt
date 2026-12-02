@@ -1,0 +1,125 @@
+NEARFIX PROVIDER SERVICE COVERAGE - PREPARED, NOT DEPLOYED
+
+Branch: feature/nearfix-providers
+Migration: 20261128175124_AddNearFixProviderServiceCoverage
+Predecessor: 20261128155037_AddNearFixProviderServices
+
+API and business rules
+Exactly two new endpoints: GET and PUT /api/providers/me/service-coverage.
+Responses contain only providerId and serviceRadiusKm; unconfigured radius is
+explicitly null. PUT requires a JSON integer from 1 through 100 inclusive.
+Missing/null/fractional/string/boolean/out-of-range values return 400.
+GET can return unconfigured coverage without coordinates. PUT requires finite,
+valid registered latitude and longitude; missing coordinates return 409.
+Coverage is for travel to customers from the provider's registered location.
+No live GPS, district, All Island, workplace or minimum-job-value preference exists.
+The request cannot select another provider or change the registered coordinates.
+Only service_radius_km and updated_at are updated, within a serializable transaction.
+No accepted job, service registration, category membership or availability is changed.
+
+Identity and security review
+Both endpoints require the unchanged NearFixServiceProvider authentication policy.
+NearFixServiceAccess rechecks exactly one authenticated UUID subject, active persisted
+account and persisted service_provider role with nearfix scope. Ownership is resolved
+from the unique providers.user_id and requires an active provider. Valid providers
+can configure coverage while awaiting verification; existing public discovery still
+requires Verified. Responses are no-store and omit user IDs and private coordinates.
+Unauthenticated requests return 401; ineligible accounts, roles or providers return 403.
+Existing module-local exception handling prevents database-detail disclosure.
+
+Repository migration review found that the original providers migration defines
+table constraints but does not establish provider RLS or grants. Common Backend
+security targets its public tables; Provider Services security targets only services
+and provider_services. Neither proves the live providers table's access configuration.
+This additive migration does not change owners, ACLs, policies, roles or RLS flags.
+Existing table-level privileges also apply to the new column. Before deployment,
+verify that direct client writes cannot bypass the API's ownership/account checks,
+and that existing RLS protects providers as intended. Do not infer live protection
+from model tests. Any necessary broader security remediation requires separate review.
+No credentials or shared database connection were accessed during this task.
+
+Discovery integration
+Affected: GET /api/service-discovery/search when latitude/longitude are supplied,
+and GET /api/providers/nearby. Both use ProviderService.SearchProvidersAsync.
+The existing Haversine calculation uses stored provider coordinates and the customer's
+requested location. Raw distance must be <= service_radius_km * 1000 AND within any
+requested search radius. The inclusive comparison admits the coverage boundary;
+public rounding to 100 metres happens only after eligibility and pagination.
+Missing/invalid coordinates and null/out-of-range coverage are excluded before paging.
+Active/Verified provider visibility, category eligibility, keyword filtering and
+explicit isAvailable filtering remain intact. No service eligibility rule is removed;
+existing discovery has no service-ID search and none is introduced in this change.
+Non-location browsing, provider details and category counts retain their contracts.
+
+Availability limitation
+The current model has only IsAvailable. It has no authoritative Busy/offline or
+active-job state. Nearby search retains its available-only contract; general location
+search retains distance/name/ID ordering and its explicit availability filter.
+False IsAvailable is not labelled Busy. Available/Busy group ordering must wait for
+authoritative Availability integration; unverified providers remain excluded.
+Booking must later revalidate current coverage using unrounded distance, and enforce
+active-job restrictions atomically. Booking and Availability were not modified.
+
+Migration and SQL review
+Up: exactly one nullable integer column nearfix.providers.service_radius_km plus
+ck_providers_service_radius_km CHECK
+(service_radius_km IS NULL OR service_radius_km BETWEEN 1 AND 100).
+No default, backfill, row deletion or other table change; existing rows remain null.
+The PostgreSQL integer type and range check provide the database type/range boundary.
+Up SQL encloses DDL and EF history insertion in one transaction.
+Down drops only this check and column plus its history record, in one transaction.
+Down discards saved coverage and is a destructive rollback; it was not executed.
+Both scripts were generated with the offline AranDbContextFactory, which has no
+connection string and does not start Program.cs or the Development database probe.
+The existing EF tool 10.0.5 emitted a version warning against runtime 10.0.15;
+scaffolding and SQL generation succeeded without a tool/dependency update.
+Existing Authentication baseline/history reconciliation and predecessor deployment
+remain prerequisites. Do not run the unreconciled full chain against the shared DB.
+
+Verification boundary
+HTTP tests run in-process TestServer with real JWT validation, existing authorization
+handler and synthetic ephemeral SQLite data. Swagger/OpenAPI is generated in this
+safe host. Tests cover null/configured GET, create/update/min/max, malformed bodies,
+coordinates, account/role/ownership checks, private-response fields and both routes.
+Discovery tests cover inside/boundary/outside by one millimetre, exclusion of missing
+coverage/coordinates and ineligible providers, both search routes, and paging after
+filtering. Existing regression fixtures explicitly configure synthetic coverage.
+Migration tests compare the exact model delta, snapshot and generated PostgreSQL SQL.
+A SQLite ADD COLUMN analogue using the same check verifies legacy rows stay unchanged
+and null and validates range constraints; it is not execution of the PostgreSQL migration.
+No PostgreSQL syntax/RLS/serialization enforcement, deployed API, restore or shared
+database integration test was performed. No shared migrations or Git writes occurred.
+
+Created files (9)
+src/Aran.Api/Infrastructure/Persistence/Migrations/20261128175124_AddNearFixProviderServiceCoverage.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/20261128175124_AddNearFixProviderServiceCoverage.Designer.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderServiceCoverage.Down.sql
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderServiceCoverage.Review.txt
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderServiceCoverage.Up.sql
+src/Aran.Api/Modules/NearFix/Providers/ProviderServiceCoverage.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderServiceCoverageController.cs
+tests/Aran.UnitTests/ProviderServiceCoverageMigrationTests.cs
+tests/Aran.UnitTests/ProviderServiceCoverageTests.cs
+
+Modified files (9)
+src/Aran.Api/Configuration/DependencyInjection.cs
+src/Aran.Api/Infrastructure/Persistence/Configurations/ProviderConfiguration.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/AranDbContextModelSnapshot.cs
+src/Aran.Api/Modules/NearFix/Providers/Provider.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderService.cs
+tests/Aran.UnitTests/ProviderServicesMigrationTests.cs
+tests/Aran.UnitTests/ProviderTests.cs
+tests/Aran.UnitTests/ServiceCategoryTests.cs
+tests/Aran.UnitTests/ServiceDiscoveryTests.cs
+
+Final verification (2026-11-28)
+Solution build: passed, zero errors; one NU1900 warning because NuGet vulnerability
+metadata was unreachable. No dependency updates were made.
+Full solution tests: 430 passed, 0 failed, 0 skipped; exit code 0 (3m39s).
+Includes 22 new cases for coverage HTTP/security/Swagger, discovery and migration.
+Both new Swagger endpoints verified in the isolated local test host.
+EF pending-model check: no pending changes; exit code 0.
+Git diff --check and git diff --cached --check: passed. New-file trailing whitespace
+and final-newline checks also passed. All 18 files use existing parent folders.
+TRX: C:\Users\HP\AppData\Local\Temp\aran-provider-coverage-results\provider-service-coverage.trx
+No PostgreSQL integration or deployed API testing was performed.

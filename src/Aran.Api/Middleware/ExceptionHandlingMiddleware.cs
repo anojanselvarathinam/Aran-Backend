@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Aran.Api.Middleware;
 
-public sealed class ExceptionHandlingMiddleware(RequestDelegate next, ILogger<ExceptionHandlingMiddleware> logger)
+public sealed class ExceptionHandlingMiddleware(RequestDelegate next, ILogger<ExceptionHandlingMiddleware> logger, IHostEnvironment environment)
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -24,12 +24,15 @@ public sealed class ExceptionHandlingMiddleware(RequestDelegate next, ILogger<Ex
         }
     }
 
-    private static async Task WriteProblemAsync(HttpContext context, Exception ex)
+    private async Task WriteProblemAsync(HttpContext context, Exception ex)
     {
         if (context.Response.HasStarted)
             throw ex;
 
         var (status, title, detail) = Map(ex);
+        if (environment.IsDevelopment() && status >= 500)
+            detail = $"{ex.GetType().Name}: {ex.Message}";
+
         context.Response.Clear();
         context.Response.ContentType = "application/problem+json";
         context.Response.StatusCode = status;

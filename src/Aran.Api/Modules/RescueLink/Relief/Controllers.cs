@@ -14,7 +14,7 @@ public class ReliefController(
     IReliefRequestService requests) : ControllerBase
 {
     private string? Actor => User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-    private bool IsAdmin => User.IsInRole("Admin");
+    private bool IsAdmin => User.IsInRole("admin") || User.IsInRole("Admin");
 
     [Authorize, HttpPost("relief-requests")]
     public async Task<IActionResult> Create(ReliefRequestCreateDto dto, CancellationToken ct)

@@ -1,0 +1,16 @@
+NearFix two-way ratings migrations (20261130122300 and 20261130122424)
+
+PREPARED ONLY. AddNearFixRatings.Up.sql contains both migrations. No shared
+database was contacted or changed.
+
+The first migration creates nearfix.job_ratings and nearfix.job_rating_moderation,
+adds rating, direction, text, and moderation checks, and enforces one rating per
+job and direction. It enables RLS, revokes PUBLIC privileges, and guards against
+deleting ratings, editing submitted content, or changing moderation history.
+The second migration adds foreign keys to the provider and both participant
+users. Both migrations preserve existing job, payment, and commission tables.
+
+The application owner and direct database roles need an isolated PostgreSQL
+privilege review before deployment. The triggers, RLS, notification uniqueness,
+and simultaneous submissions also require isolated PostgreSQL integration tests.
+Rollback of rating history is intentionally blocked for manual review.

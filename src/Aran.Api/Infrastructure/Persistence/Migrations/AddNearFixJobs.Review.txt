@@ -1,0 +1,93 @@
+NEARFIX JOBS - PREPARED ONLY; NOT DEPLOYABLE UNTIL CANCELLATION IS RESOLVED
+
+Base: Develop 1a5e890; working branch feature/nearfix-jobs.
+Migration: 20261129231339_AddNearFixJobs
+Predecessor: 20261128200713_AddNearFixBookings
+No migration or SQL script was executed against shared Supabase.
+
+STRUCTURE AND SCOPE
+No folders are added, deleted, renamed or moved. Job models, DTOs, services and
+controllers reside in the existing NearFix/Bookings subfolders alongside the
+booking integration. EF configurations and migrations use their existing folders.
+No quotation, payment, commission or tracking features are included.
+
+SCHEMA
+nearfix.jobs: UUID primary key, booking/provider composite restrictive FK,
+unique booking_id, partial unique provider_id for Pending/InProgress/
+AwaitingConfirmation, provider/history lookup index, status and timestamp
+constraints, and optimistic concurrency on status.
+nearfix.job_status_history: UUID primary key, restrictive job/actor FKs,
+transition constraint, unique (job_id, new_status), chronological lookup index.
+EF tracked history changes are rejected. PostgreSQL rejects history UPDATE,
+DELETE and TRUNCATE, and rejects job DELETE/TRUNCATE or invalid transitions.
+Deferred triggers require a matching history entry for each job change and a
+job for each Accepted booking. Lifecycle timestamps/identity are immutable once set.
+
+BOOKING AND AVAILABILITY
+Acceptance uses the existing serializable transaction and provider-row lock.
+Booking status, rejection/expiration of other pending requests, Pending job,
+booking history and job history commit atomically. No nested commit is added.
+Provider Busy is derived from Pending/InProgress/AwaitingConfirmation jobs.
+Customer confirmation changes the job to Completed; it does not overwrite
+provider IsAvailable, IsActive, verification or inactivity restrictions.
+The public availability response also checks persisted account/role eligibility
+before reporting Available. Missing job storage or orphan accepted bookings
+fail closed instead of reporting no active work.
+Accepted bookings remain Accepted after job completion. Therefore the previous
+ux_bookings_one_active_provider index must be replaced by the Jobs partial index.
+Existing booking rows/history are not rewritten by Up.
+
+ADOPTION AND DEPLOYMENT
+Up requires the existing postgres BYPASSRLS backend owner and predecessor history.
+It locks providers/bookings before replacing the reservation invariant.
+Each existing Accepted booking is adopted as one Pending job using its actual
+accepted_at_utc. Initial history has a null actor to identify system adoption;
+no started/completed work or migration history is invented.
+Run only this migration after reviewing the actual deployment history; do not
+use the old one-time Authentication reconciler with this expanded assembly.
+Deploy the new application and migration together in a controlled maintenance
+window: old application writers cannot satisfy the new deferred job requirement.
+
+SECURITY
+Both new tables enable RLS without direct-client policies. Table privileges are
+revoked from PUBLIC and every non-postgres grantee. The migration verifies table
+ownership/RLS/policy state and effective table/column access for anon,
+authenticated, service_role and authenticator, including inherited/settable roles.
+Trigger functions use a fixed pg_catalog search_path and qualified application
+objects; PUBLIC execution is revoked. The trusted backend retains the existing
+database owner connection. No credentials or infrastructure are introduced.
+
+APIS
+GET   /api/nearfix/jobs                 page=1, pageSize=20, optional status
+GET   /api/nearfix/jobs/{id}
+PATCH /api/nearfix/jobs/{id}/start      assigned provider: Pending -> InProgress
+PATCH /api/nearfix/jobs/{id}/complete   assigned provider: InProgress -> AwaitingConfirmation
+PATCH /api/nearfix/jobs/{id}/confirm    booking customer: AwaitingConfirmation -> Completed
+GET   /api/nearfix/jobs/{id}/history    page=1, pageSize=20
+All routes require JWT authentication and active persisted accounts/roles.
+Reads/list/history are participant-scoped; unrelated IDs return 404. Mutation
+routes also enforce the existing role/scope policies. Invalid/out-of-order or
+duplicate transitions return 409 without new history. Invalid filters/pagination
+return 400; role/account failures return 403; responses use no-store.
+
+DOWN
+Down is reviewed rollback SQL, not authorization to run it. It locks affected
+tables and refuses to proceed if ANY jobs/history exist, preserving durable work
+and audit data. It also checks whether the old Accepted-booking uniqueness can
+be restored. Only an empty Jobs module can be removed; no CASCADE is used.
+
+VALIDATION LIMITS / OPEN DECISION
+Automated tests use SQLite for API/JWT, persisted role/participant checks, jobs,
+uniqueness, optimistic concurrency, injected rollback and availability. Offline
+EF tests verify the migration delta, generated SQL and snapshot consistency.
+Swagger verification uses TestServer and never starts a shared-database host.
+These checks do not prove PostgreSQL SSI, row locks, triggers, grants or RLS at
+runtime. Isolated PostgreSQL integration validation remains a pre-deployment task.
+
+Existing booking rules allow either participant to cancel an Accepted booking.
+The requested four job states have no cancellation state. No new cancellation
+behavior has been chosen. The current draft consequently leaves an active job
+after booking cancellation, failing CancellationReleasesJobAndPreservesHistory.
+The requested decision is whether to add an atomic terminal Cancelled job state
+or explicitly retain the job until confirmation. Resolve this before deployment
+and rerun the full suite; retaining the job would change existing release behavior.

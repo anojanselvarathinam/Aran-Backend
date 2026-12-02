@@ -1,0 +1,24 @@
+NearFix lifecycle integration migration review (20261130032354_IntegrateNearFixJobs)
+
+PREPARED ONLY. No shared database was contacted and no migration was applied.
+
+Prerequisite: reconcile whether 20261129231339_AddNearFixJobs has been applied. Keep that existing migration unchanged. Apply it before this additive migration only after its own review conditions are satisfied.
+
+Data preservation:
+- Existing bookings receive booking_type = Legacy. The default is dropped after backfill. Pending Legacy bookings require an explicit customer edit before provider acceptance. Historical Instant and SameDay intent cannot be reconstructed reliably.
+- Existing accepted jobs remain in their recorded state. No transport rate or distance is invented. New rate settings start unconfigured.
+- Existing notification and audit records are retained. The new unique notification index covers only NearFix event types with a reference ID.
+
+Security and concurrency:
+- Jobs keep the original provider reservation and history guards. The follow-on migration extends job transition checks for Pending -> Cancelled and requires a cancelled booking or approved Start Work request at commit.
+- Start Work requests have a partial unique active index, status and transition checks, and append-only history protection.
+- New tables enable RLS and revoke direct client privileges. Review the exact production role grants and ownership before deployment.
+- Down is deliberately blocked because it would erase approval history, settings, and booking agreement metadata.
+
+Activation:
+- Set NearFix:Lifecycle:Enabled=true only after this migration is applied and reviewed. The worker handles 24-hour pending expiry, cancellation reminders, and configured Start Work reminder/expiry.
+- NearFix:StartWork:ReminderAfterMinutes and ExpiryAfterMinutes are unset. The proposed 5/10 minute values require product approval before configuration.
+- NearFix:Lifecycle:ServiceReminderBeforeMinutes is unset. The proposed 30-minute service reminder requires product approval before configuration.
+- Arrival verification and billing distance policies remain open. No automatic payable transport amount is produced.
+
+Verification: EF reports no pending model changes. Generated offline SQL is in IntegrateNearFixJobs.Up.sql. PostgreSQL migration execution, RLS, and trigger behavior still require an isolated PostgreSQL test before deployment.
