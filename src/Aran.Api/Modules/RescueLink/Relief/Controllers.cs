@@ -106,7 +106,7 @@ public class ReliefController(
         var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
             .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
-        if (e.Status is not (ReliefRequestStatus.Submitted or ReliefRequestStatus.UnderReview))
+        if (!workflow.CanReview(e.Status))
             return Conflict("Request is no longer reviewable.");
         e.AdminNotes = dto.AdminNotes;
         e.UpdatedAt = DateTimeOffset.UtcNow;
@@ -122,15 +122,13 @@ public class ReliefController(
         var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
             .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
+        if (e.Status == dto.Status)
+            return Conflict("Request is already in the requested status.");
         if (!workflow.CanTransition(e.Status, dto.Status))
             return Conflict("Invalid status transition.");
 
-        // Fulfillment statuses record workflow intent only. Inventory reservation and delivery
-        // confirmation require Developer 02 logistics integration and are not implied here.
-        if (dto.Status is ReliefRequestStatus.PartiallyFulfilled or ReliefRequestStatus.Fulfilled)
-        {
-            // Explicitly do not assert stock allocation or delivery evidence in this module.
-        }
+        // Fulfillment markers record administrative workflow only — not inventory/delivery proof.
+        _ = workflow.IsFulfillmentMarker(dto.Status);
 
         Transition(e, dto.Status, dto.Note);
         await db.SaveChangesAsync(ct);
