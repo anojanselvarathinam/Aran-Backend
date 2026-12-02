@@ -60,7 +60,8 @@ public class ReliefController(
     public async Task<IActionResult> Correct(Guid id, ReliefRequestCorrectionDto dto, CancellationToken ct)
     {
         if (Actor is not { Length: > 0 } actor) return Unauthorized();
-        var e = await db.ReliefRequests.Include(x => x.Items).Include(x => x.StatusHistory)
+        var e = await db.ReliefRequests
+            .Include(x => x.StatusHistory)
             .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return NotFound();
 
@@ -69,16 +70,19 @@ public class ReliefController(
         if (result == "conflict") return Conflict("Corrections are allowed only before a final decision.");
         if (result is not null) return BadRequest(result);
 
-        db.ReliefRequestItems.RemoveRange(e.Items);
-        e.Items.Clear();
-        foreach (var i in dto.Items)
-            e.Items.Add(new ReliefRequestItem
-            {
-                Category = i.Category,
-                ItemName = i.ItemName,
-                Unit = i.Unit,
-                Quantity = i.Quantity
-            });
+        // Replace items via DbSet (not navigation Clear/RemoveRange) for provider-safe deletes.
+        var existingItems = await db.ReliefRequestItems.Where(x => x.ReliefRequestId == e.Id).ToListAsync(ct);
+        db.ReliefRequestItems.RemoveRange(existingItems);
+        var replacement = dto.Items.Select(i => new ReliefRequestItem
+        {
+            ReliefRequestId = e.Id,
+            Category = i.Category,
+            ItemName = i.ItemName,
+            Unit = i.Unit,
+            Quantity = i.Quantity
+        }).ToList();
+        db.ReliefRequestItems.AddRange(replacement);
+        e.Items = replacement;
 
         await db.SaveChangesAsync(ct);
         return Ok(ReliefResponseMapper.ToUserDto(e));

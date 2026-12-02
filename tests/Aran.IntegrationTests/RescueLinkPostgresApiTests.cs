@@ -109,6 +109,16 @@ public class RescueLinkPostgresApiTests : IClassFixture<RescueLinkPostgresWebApp
         Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/rescuelink/relief-requests/{reliefId}")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await user.GetAsync($"/api/rescuelink/relief-requests/{reliefId}")).StatusCode);
 
+        Assert.Equal(HttpStatusCode.OK, (await user.PatchAsJsonAsync($"/api/rescuelink/relief-requests/{reliefId}", new
+        {
+            affectedPersonCount = 3,
+            urgency = 2,
+            locationDescription = "Colombo PG corrected",
+            latitude = 6.9,
+            longitude = 79.8,
+            items = new[] { new { category = "Food", itemName = "Rice", unit = "kg", quantity = 4 } }
+        })).StatusCode);
+
         Assert.Equal(HttpStatusCode.Conflict, (await admin.PatchAsJsonAsync(
             $"/api/rescuelink/admin/relief-requests/{reliefId}/status",
             new { status = 2, note = "skip" })).StatusCode);

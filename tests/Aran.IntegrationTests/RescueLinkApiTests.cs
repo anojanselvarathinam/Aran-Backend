@@ -174,4 +174,106 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
         var bad = await admin.PatchAsJsonAsync($"/api/rescuelink/admin/relief-requests/{id}/status", new { status = 2, note = "skip" });
         Assert.Equal(HttpStatusCode.Conflict, bad.StatusCode);
     }
+
+    [Fact]
+    public async Task RemainingRoutes_UpdateCorrectionMineAdminListDashboardPreparedness()
+    {
+        var admin = Client(Token("admin-coverage", "Admin"));
+        var user = Client(Token("user-coverage"));
+
+        var createDisaster = await admin.PostAsJsonAsync("/api/rescuelink/admin/disasters", new
+        {
+            titleEnglish = "Coverage",
+            titleSinhala = "s",
+            titleTamil = "t",
+            contentEnglish = "Body",
+            contentSinhala = "c",
+            contentTamil = "c",
+            category = "Flood",
+            sourceAttribution = "DMC"
+        });
+        Assert.Equal(HttpStatusCode.Created, createDisaster.StatusCode);
+        var disasterId = (await createDisaster.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var updateDisaster = await admin.PutAsJsonAsync($"/api/rescuelink/admin/disasters/{disasterId}", new
+        {
+            titleEnglish = "Coverage updated",
+            titleSinhala = "s",
+            titleTamil = "t",
+            contentEnglish = "Body 2",
+            contentSinhala = "c",
+            contentTamil = "c",
+            category = "Flood",
+            sourceAttribution = "DMC"
+        });
+        Assert.Equal(HttpStatusCode.OK, updateDisaster.StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await Client().GetAsync("/api/rescuelink/preparedness")).StatusCode);
+
+        var createShelter = await admin.PostAsJsonAsync("/api/rescuelink/admin/shelters", new
+        {
+            name = "Coverage Hall",
+            address = "Town",
+            latitude = 6.9,
+            longitude = 79.8,
+            contactName = "Duty",
+            contactPhone = "+94110000000",
+            capacity = 80,
+            availablePlaces = 30,
+            facilities = new[] { "Water" },
+            sourceAttribution = "Local",
+            isVerified = true
+        });
+        Assert.Equal(HttpStatusCode.Created, createShelter.StatusCode);
+        var shelterId = (await createShelter.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var updateShelter = await admin.PutAsJsonAsync($"/api/rescuelink/admin/shelters/{shelterId}", new
+        {
+            name = "Coverage Hall 2",
+            address = "Town",
+            latitude = 6.9,
+            longitude = 79.8,
+            contactName = "Duty",
+            contactPhone = "+94110000000",
+            capacity = 80,
+            availablePlaces = 25,
+            facilities = new[] { "Water", "Food" },
+            sourceAttribution = "Local",
+            isVerified = true
+        });
+        Assert.Equal(HttpStatusCode.OK, updateShelter.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Client().GetAsync("/api/rescuelink/shelters")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Client().GetAsync($"/api/rescuelink/shelters/{shelterId}")).StatusCode);
+
+        var createRelief = await user.PostAsJsonAsync("/api/rescuelink/relief-requests", new
+        {
+            affectedPersonCount = 3,
+            urgency = 1,
+            locationDescription = "Coverage town",
+            items = new[] { new { category = "Food", itemName = "Rice", unit = "kg", quantity = 4 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, createRelief.StatusCode);
+        var reliefId = (await createRelief.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var correct = await user.PatchAsJsonAsync($"/api/rescuelink/relief-requests/{reliefId}", new
+        {
+            affectedPersonCount = 4,
+            urgency = 2,
+            locationDescription = "Coverage town corrected",
+            items = new[] { new { category = "Water", itemName = "Bottles", unit = "litre", quantity = 12 } }
+        });
+        Assert.Equal(HttpStatusCode.OK, correct.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/rescuelink/relief-requests/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/rescuelink/admin/relief-requests")).StatusCode);
+
+        var dashboard = await admin.GetAsync("/api/rescuelink/admin/dashboard/summary");
+        Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
+        var dashBody = await dashboard.Content.ReadAsStringAsync();
+        using var dashDoc = JsonDocument.Parse(dashBody);
+        Assert.True(dashDoc.RootElement.TryGetProperty("sos", out var sos));
+        Assert.Equal(JsonValueKind.Null, sos.ValueKind);
+        Assert.Contains("unavailableDatasets", dashBody);
+
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/rescuelink/admin/reports/relief")).StatusCode);
+    }
 }
