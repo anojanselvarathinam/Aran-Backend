@@ -12,7 +12,7 @@ Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development 
 
 ## Workflow notes
 
-Preparedness content can be read at `GET /preparedness` when its parent disaster and guidance are both verified, published and not expired. The requested API set has no preparedness create, update, verification or publication management endpoint. Management must be added in a later workflow before admins can author or revise guidance through the API.
+Preparedness content can be read at `GET /preparedness` when its parent disaster and guidance are both verified, published and not expired. Filtering is centralized in `IDisasterInformationService.ActivePublishedPreparednessQuery`. The requested API set has no preparedness create, update, verification or publication management endpoint. Create DTOs exist for future use but are unused. **Blocked pending scope approval:** do not add preparedness write routes without explicit authorization; seed guidance via approved database tooling until then.
 
 Shelter evacuation guidance is informational and cannot guarantee route or evacuation safety. Users should follow local authority instructions.
 

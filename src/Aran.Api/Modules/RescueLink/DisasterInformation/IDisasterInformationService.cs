@@ -7,6 +7,7 @@ namespace Aran.Api.Modules.RescueLink.DisasterInformation;
 public interface IDisasterInformationService
 {
     IQueryable<DisasterInfoEntity> ActivePublishedQuery(IQueryable<DisasterInfoEntity> source);
+    IQueryable<DisasterPreparednessGuidance> ActivePublishedPreparednessQuery(IQueryable<DisasterPreparednessGuidance> source);
     string? ValidateExpiry(DateTimeOffset? expiresAt, DateTimeOffset now);
     string? ValidatePublish(VerificationStatus verification, PublicationStatus publication);
     DisasterInfoEntity CreateEntity(DisasterInformationCreateDto dto, DateTimeOffset now);
@@ -21,6 +22,16 @@ public sealed class DisasterInformationService : IDisasterInformationService
             x.PublicationStatus == PublicationStatus.Published &&
             x.VerificationStatus == VerificationStatus.Verified &&
             (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow));
+
+    public IQueryable<DisasterPreparednessGuidance> ActivePublishedPreparednessQuery(IQueryable<DisasterPreparednessGuidance> source) =>
+        source.Where(x =>
+            x.PublicationStatus == PublicationStatus.Published &&
+            x.VerificationStatus == VerificationStatus.Verified &&
+            (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow) &&
+            x.DisasterInformation != null &&
+            x.DisasterInformation.PublicationStatus == PublicationStatus.Published &&
+            x.DisasterInformation.VerificationStatus == VerificationStatus.Verified &&
+            (x.DisasterInformation.ExpiresAt == null || x.DisasterInformation.ExpiresAt > DateTimeOffset.UtcNow));
 
     public string? ValidateExpiry(DateTimeOffset? expiresAt, DateTimeOffset now)
     {

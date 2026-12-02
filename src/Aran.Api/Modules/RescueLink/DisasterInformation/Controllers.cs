@@ -29,15 +29,10 @@ public class DisasterInformationController(AranDbContext db, IDisasterInformatio
     [HttpGet("preparedness")]
     public async Task<IActionResult> Preparedness(CancellationToken ct)
     {
-        var list = await db.PreparednessGuidance.AsNoTracking()
-            .Include(x => x.DisasterInformation)
-            .Where(x =>
-                x.PublicationStatus == Models.PublicationStatus.Published &&
-                x.VerificationStatus == Models.VerificationStatus.Verified &&
-                (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow) &&
-                x.DisasterInformation!.PublicationStatus == Models.PublicationStatus.Published &&
-                x.DisasterInformation.VerificationStatus == Models.VerificationStatus.Verified &&
-                (x.DisasterInformation.ExpiresAt == null || x.DisasterInformation.ExpiresAt > DateTimeOffset.UtcNow))
+        // Read-only in the assigned 23-route set. Create/update/status management endpoints
+        // require explicit scope approval before addition.
+        var list = await disasters.ActivePublishedPreparednessQuery(
+                db.PreparednessGuidance.AsNoTracking().Include(x => x.DisasterInformation))
             .ToListAsync(ct);
         return Ok(list.Select(DisasterResponseMapper.ToDto).ToList());
     }
