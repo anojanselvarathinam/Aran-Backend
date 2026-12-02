@@ -7,7 +7,7 @@ Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development 
 - Configure `ConnectionStrings:Default` or `SUPABASE_DB_CONNECTION` with the PostgreSQL connection string.
 - Configure `Authentication:JwtSigningKey` with at least 32 bytes and set issuer/audience when they are used by the issuer. JWTs must carry the authenticated user ID as `sub`/name identifier and the `Admin` role for administrator routes.
 - Apply an EF Core migration for `AranDbContext` before serving requests. It creates disaster information, preparedness guidance, shelters, evacuation guidance, relief requests, relief items and relief status history with their relationships and indexes. No shared Supabase migration was applied.
-- SOS, donations and delivery schemas/integrations are absent. `/admin/reports/sos` and `/admin/reports/donations-deliveries` return 501 until those data sources are integrated; dashboard identifies SOS as unavailable.
+- SOS, donations and delivery schemas/integrations are absent. `/admin/reports/sos` and `/admin/reports/donations-deliveries` return 501 until those data sources are integrated; dashboard identifies SOS as unavailable. See `docs/integration-blockers.md` for exact dependency owners and privacy rules.
 - Relief approvals currently record requested supply lines and status history. Inventory reservation and delivery fulfillment require an inventory and delivery integration; no inventory or payment behavior is implied. `Approved` is a review decision; `PartiallyFulfilled` / `Fulfilled` are administrative workflow markers only and do not confirm stock allocation or delivery without Developer 02 logistics evidence. Duplicate status transitions return 409.
 
 ## Workflow notes
