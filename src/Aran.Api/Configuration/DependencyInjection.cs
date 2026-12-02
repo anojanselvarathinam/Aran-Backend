@@ -68,6 +68,7 @@ public static class DependencyInjection
 
     public static IServiceCollection AddProviderServices(this IServiceCollection services)
     {
+        services.AddScoped<ProviderProvisioningService>();
         services.AddOptions<RoutingOptions>().BindConfiguration(RoutingOptions.SectionName);
         services.AddHttpClient<IRoutingService, OpenRouteServiceClient>();
         services.AddScoped<IProviderService, ProviderService>();

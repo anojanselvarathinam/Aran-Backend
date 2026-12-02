@@ -83,6 +83,9 @@ public sealed class RoleApplicationTests : IDisposable
                 .AddInterceptors(SqliteTestCompatibility.SchemaCommands));
             services.AddSingleton<TimeProvider>(_clock);
             services.AddRoleApplicationServices();
+            services.AddScoped<ProviderProvisioningService>();
+            services.AddScoped<IProviderService, ProviderService>();
+            services.AddSingleton<IProviderJobState, UnavailableProviderJobState>();
             services.AddSingleton<IPrivateNicStorage>(_storage);
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {
@@ -972,6 +975,99 @@ public sealed class RoleApplicationTests : IDisposable
         using var db = new AranDbContext(_options);
         Assert.Equal(ProviderIdentityStatus.Approved, (await db.ProviderIdentityCases.SingleAsync()).Status);
     }
+
+    [Fact]
+    public async Task ReviewedApplicantCanProvisionOnceWithoutGrantingAvailabilityOrChangingApprovals()
+    {
+        var item = await Create(role: "service_provider");
+        Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "front", SyntheticPng(3))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "back", SyntheticPng(4))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "approve")).StatusCode);
+        var category = await ProvisioningCategory();
+        Authorize(_owner);
+        var response = await _client.PostAsJsonAsync("/api/providers", ProvisioningRequest(category));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var result = (await response.Content.ReadFromJsonAsync<ProviderResponse>())!;
+        Assert.Equal("Offline", result.Availability);
+        Assert.False(result.IsAvailable);
+        Assert.True(response.Headers.CacheControl!.NoStore);
+        Assert.True((await _client.GetFromJsonAsync<ProviderOnboardingStatus>(Route + "/provider-status"))!.ProviderAccessEnabled);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/providers", ProvisioningRequest(category))).StatusCode);
+        using var db = new AranDbContext(_options);
+        var stored = await db.Providers.SingleAsync();
+        Assert.Equal(_owner, stored.UserId);
+        Assert.Equal(ProviderVerificationStatus.Verified, stored.VerificationStatus);
+        Assert.Null(stored.ServiceRadiusKm);
+        Assert.Single(await db.ProviderCategories.ToArrayAsync());
+        Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.EntityId == stored.ProviderId);
+    }
+
+    [Theory]
+    [InlineData("pending", 403)]
+    [InlineData("inactive", 403)]
+    [InlineData("unverified", 403)]
+    [InlineData("role-revoked", 403)]
+    [InlineData("identity-rejected", 409)]
+    [InlineData("identity-incomplete", 409)]
+    [InlineData("self-reviewed", 409)]
+    [InlineData("application-rejected", 409)]
+    [InlineData("missing-details", 409)]
+    [InlineData("changed-experience", 400)]
+    [InlineData("inactive-category", 400)]
+    public async Task ProvisioningFailsClosedWithoutEveryPrerequisite(string mode, int status)
+    {
+        var item = await Create(role: "service_provider");
+        await SeedApprovedIdentity(item.ApplicationId);
+        if (mode != "pending") {
+            Authorize(_admin, "admin");
+            Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "approve")).StatusCode);
+        }
+        var category = await ProvisioningCategory();
+        using (var db = new AranDbContext(_options)) {
+            var identity = await db.ProviderIdentityCases.SingleAsync();
+            var application = await db.RoleApplications.SingleAsync();
+            if (mode == "inactive") (await db.Users.FindAsync(_owner))!.AccountStatus = "inactive";
+            if (mode == "unverified") (await db.RegistrationOtpChallenges.FindAsync(_owner))!.ConsumedAt = null;
+            if (mode == "role-revoked") db.UserRoles.Remove(await db.UserRoles.SingleAsync(x => x.UserId == _owner));
+            if (mode == "identity-rejected") identity.Status = ProviderIdentityStatus.Rejected;
+            if (mode == "identity-incomplete") { identity.Status = ProviderIdentityStatus.Draft; identity.BackStorageKey = null; }
+            if (mode == "self-reviewed") identity.ReviewedBy = _owner;
+            if (mode == "application-rejected") { application.Status = RoleApplicationStatus.Rejected; application.ReviewNotes = "Rejected"; }
+            if (mode == "missing-details") application.ServiceArea = null;
+            if (mode == "inactive-category") (await db.ServiceCategories.FindAsync(category))!.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        Authorize(_owner);
+        var request = ProvisioningRequest(category, mode == "changed-experience" ? 4 : 3);
+        Assert.Equal(status, (int)(await _client.PostAsJsonAsync("/api/providers", request)).StatusCode);
+        using var check = new AranDbContext(_options);
+        Assert.Empty(await check.Providers.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProvisioningRejectsAnonymousAndGuestCredentials(bool guest)
+    {
+        _client.DefaultRequestHeaders.Authorization = guest ? new AuthenticationHeaderValue("Guest", "guest." + new string('A', 64)) : null;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync("/api/providers", ProvisioningRequest(Guid.NewGuid()))).StatusCode);
+    }
+
+    private async Task<Guid> ProvisioningCategory()
+    {
+        using var db = new AranDbContext(_options);
+        var category = new Aran.Api.Modules.NearFix.ServiceCategories.ServiceCategory { CategoryId = Guid.NewGuid(), Name = "Plumbing", IsActive = true };
+        db.ServiceCategories.Add(category);
+        await db.SaveChangesAsync();
+        return category.CategoryId;
+    }
+
+    private static ProviderCreateRequest ProvisioningRequest(Guid category, int experience = 3) => new() {
+        DisplayName = "Synthetic provider", Description = "Repairs", ExperienceYears = experience, CategoryIds = [category]
+    };
 
     private sealed class FakePrivateNicStorage : IPrivateNicStorage
     {
