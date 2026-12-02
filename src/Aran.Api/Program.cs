@@ -33,8 +33,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorization(options => options.AddPolicy("Admin", policy => policy.RequireAuthenticatedUser().RequireRole("Admin")));
 builder.Services.AddSingleton<IModuleAudit, LoggerModuleAudit>();
 
-// Enable OpenAPI documentation
-builder.Services.AddOpenApi();
+// Enable OpenAPI documentation with JWT bearer metadata
+builder.Services.AddAranOpenApi();
 
 var app = builder.Build();
 
