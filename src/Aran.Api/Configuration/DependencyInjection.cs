@@ -3,6 +3,7 @@ namespace Aran.Api.Configuration;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.RescueLink.DisasterInformation;
 using Aran.Api.Modules.RescueLink.Relief;
+using Aran.Api.Modules.RescueLink.Shelters;
 using Microsoft.EntityFrameworkCore;
 
 // TODO: Register completed shared and module services here when implementations are ready.
@@ -16,6 +17,7 @@ public static class DependencyInjection
         services.AddDbContext<AranDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
         services.AddScoped<IDisasterInformationService, DisasterInformationService>();
+        services.AddScoped<IShelterService, ShelterService>();
         return services;
     }
 }
