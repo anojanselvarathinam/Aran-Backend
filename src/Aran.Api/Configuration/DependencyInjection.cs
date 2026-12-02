@@ -1,8 +1,9 @@
 namespace Aran.Api.Configuration;
 
 using Aran.Api.Infrastructure.Persistence;
-using Microsoft.EntityFrameworkCore;
+using Aran.Api.Modules.RescueLink.DisasterInformation;
 using Aran.Api.Modules.RescueLink.Relief;
+using Microsoft.EntityFrameworkCore;
 
 // TODO: Register completed shared and module services here when implementations are ready.
 public static class DependencyInjection
@@ -14,6 +15,7 @@ public static class DependencyInjection
             throw new InvalidOperationException("Configure ConnectionStrings:Default or SUPABASE_DB_CONNECTION.");
         services.AddDbContext<AranDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
+        services.AddScoped<IDisasterInformationService, DisasterInformationService>();
         return services;
     }
 }

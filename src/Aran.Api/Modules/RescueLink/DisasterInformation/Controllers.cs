@@ -1,7 +1,5 @@
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.RescueLink.DisasterInformation.DTOs;
-using Aran.Api.Modules.RescueLink.DisasterInformation.Models;
-using DisasterInfoEntity = Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,18 +7,12 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.RescueLink.DisasterInformation;
 
 [ApiController, Route("api/rescuelink")]
-public class DisasterInformationController(AranDbContext db) : ControllerBase
+public class DisasterInformationController(AranDbContext db, IDisasterInformationService disasters) : ControllerBase
 {
-    private static IQueryable<DisasterInfoEntity> ActivePublished(IQueryable<DisasterInfoEntity> q) =>
-        q.Where(x =>
-            x.PublicationStatus == PublicationStatus.Published &&
-            x.VerificationStatus == VerificationStatus.Verified &&
-            (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow));
-
     [HttpGet("disasters")]
     public async Task<IActionResult> List([FromQuery] string? category, CancellationToken ct)
     {
-        var q = ActivePublished(db.Disasters.AsNoTracking());
+        var q = disasters.ActivePublishedQuery(db.Disasters.AsNoTracking());
         if (category is not null) q = q.Where(x => x.Category == category);
         var list = await q.OrderByDescending(x => x.PublishedAt).ToListAsync(ct);
         return Ok(list.Select(DisasterResponseMapper.ToDto).ToList());
@@ -29,7 +21,8 @@ public class DisasterInformationController(AranDbContext db) : ControllerBase
     [HttpGet("disasters/{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
     {
-        var x = await ActivePublished(db.Disasters.AsNoTracking()).FirstOrDefaultAsync(x => x.Id == id, ct);
+        var x = await disasters.ActivePublishedQuery(db.Disasters.AsNoTracking())
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
         return x is null ? NotFound() : Ok(DisasterResponseMapper.ToDto(x));
     }
 
@@ -39,11 +32,11 @@ public class DisasterInformationController(AranDbContext db) : ControllerBase
         var list = await db.PreparednessGuidance.AsNoTracking()
             .Include(x => x.DisasterInformation)
             .Where(x =>
-                x.PublicationStatus == PublicationStatus.Published &&
-                x.VerificationStatus == VerificationStatus.Verified &&
+                x.PublicationStatus == Models.PublicationStatus.Published &&
+                x.VerificationStatus == Models.VerificationStatus.Verified &&
                 (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow) &&
-                x.DisasterInformation!.PublicationStatus == PublicationStatus.Published &&
-                x.DisasterInformation.VerificationStatus == VerificationStatus.Verified &&
+                x.DisasterInformation!.PublicationStatus == Models.PublicationStatus.Published &&
+                x.DisasterInformation.VerificationStatus == Models.VerificationStatus.Verified &&
                 (x.DisasterInformation.ExpiresAt == null || x.DisasterInformation.ExpiresAt > DateTimeOffset.UtcNow))
             .ToListAsync(ct);
         return Ok(list.Select(DisasterResponseMapper.ToDto).ToList());
@@ -53,40 +46,27 @@ public class DisasterInformationController(AranDbContext db) : ControllerBase
     public async Task<IActionResult> Create(DisasterInformationCreateDto dto, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
-        var e = new DisasterInfoEntity
-        {
-            TitleEnglish = dto.TitleEnglish,
-            TitleSinhala = dto.TitleSinhala,
-            TitleTamil = dto.TitleTamil,
-            ContentEnglish = dto.ContentEnglish,
-            ContentSinhala = dto.ContentSinhala,
-            ContentTamil = dto.ContentTamil,
-            Category = dto.Category,
-            SourceAttribution = dto.SourceAttribution,
-            ExpiresAt = dto.ExpiresAt,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
+        if (disasters.ValidateExpiry(dto.ExpiresAt, now) is { } expiryError)
+            return BadRequest(expiryError);
+
+        var e = disasters.CreateEntity(dto, now);
         db.Disasters.Add(e);
         await db.SaveChangesAsync(ct);
-        return CreatedAtAction(nameof(Get), new { id = e.Id }, DisasterResponseMapper.ToDto(e));
+
+        // Draft records are not publicly readable; Location points at the admin resource id, not GET /disasters/{id}.
+        return Created($"/api/rescuelink/admin/disasters/{e.Id}", DisasterResponseMapper.ToDto(e));
     }
 
     [Authorize(Policy = "Admin"), HttpPut("admin/disasters/{id:guid}")]
     public async Task<IActionResult> Update(Guid id, DisasterInformationUpdateDto dto, CancellationToken ct)
     {
+        var now = DateTimeOffset.UtcNow;
+        if (disasters.ValidateExpiry(dto.ExpiresAt, now) is { } expiryError)
+            return BadRequest(expiryError);
+
         var e = await db.Disasters.FindAsync([id], ct);
         if (e is null) return NotFound();
-        e.TitleEnglish = dto.TitleEnglish;
-        e.TitleSinhala = dto.TitleSinhala;
-        e.TitleTamil = dto.TitleTamil;
-        e.ContentEnglish = dto.ContentEnglish;
-        e.ContentSinhala = dto.ContentSinhala;
-        e.ContentTamil = dto.ContentTamil;
-        e.Category = dto.Category;
-        e.SourceAttribution = dto.SourceAttribution;
-        e.ExpiresAt = dto.ExpiresAt;
-        e.UpdatedAt = DateTimeOffset.UtcNow;
+        disasters.ApplyUpdate(e, dto, now);
         await db.SaveChangesAsync(ct);
         return Ok(DisasterResponseMapper.ToDto(e));
     }
@@ -96,14 +76,8 @@ public class DisasterInformationController(AranDbContext db) : ControllerBase
     {
         var e = await db.Disasters.FindAsync([id], ct);
         if (e is null) return NotFound();
-        if (dto.PublicationStatus == PublicationStatus.Published && dto.VerificationStatus != VerificationStatus.Verified)
-            return BadRequest("Only verified content can be published.");
-        e.VerificationStatus = dto.VerificationStatus;
-        e.PublicationStatus = dto.PublicationStatus;
-        e.PublishedAt = dto.PublicationStatus == PublicationStatus.Published
-            ? e.PublishedAt ?? DateTimeOffset.UtcNow
-            : e.PublishedAt;
-        e.UpdatedAt = DateTimeOffset.UtcNow;
+        if (disasters.ApplyStatus(e, dto, DateTimeOffset.UtcNow) is { } error)
+            return BadRequest(error);
         await db.SaveChangesAsync(ct);
         return Ok(DisasterResponseMapper.ToDto(e));
     }
