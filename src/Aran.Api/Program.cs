@@ -1,8 +1,35 @@
 
+using System.Security.Claims;
+using System.Text;
+using Aran.Api.Configuration;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Add Controllers
 builder.Services.AddControllers();
+builder.Services.AddAranPersistence(builder.Configuration);
+var jwtSigningKey = builder.Configuration["Authentication:JwtSigningKey"];
+if (string.IsNullOrWhiteSpace(jwtSigningKey) || Encoding.UTF8.GetByteCount(jwtSigningKey) < 32)
+    throw new InvalidOperationException("Configure Authentication:JwtSigningKey with at least 32 bytes.");
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
+{
+    options.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSigningKey)),
+        ValidateIssuer = !string.IsNullOrWhiteSpace(builder.Configuration["Authentication:Issuer"]),
+        ValidIssuer = builder.Configuration["Authentication:Issuer"],
+        ValidateAudience = !string.IsNullOrWhiteSpace(builder.Configuration["Authentication:Audience"]),
+        ValidAudience = builder.Configuration["Authentication:Audience"],
+        ValidateLifetime = true,
+        RoleClaimType = ClaimTypes.Role,
+        NameClaimType = ClaimTypes.NameIdentifier,
+        ClockSkew = TimeSpan.FromSeconds(30)
+    };
+});
+builder.Services.AddAuthorization(options => options.AddPolicy("Admin", policy => policy.RequireAuthenticatedUser().RequireRole("Admin")));
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi();
@@ -29,6 +56,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 // Authorization
+app.UseAuthentication();
 app.UseAuthorization();
 
 // Map API Controllers

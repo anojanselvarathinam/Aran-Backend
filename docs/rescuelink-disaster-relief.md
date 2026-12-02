@@ -1,0 +1,24 @@
+# RescueLink disaster and relief APIs
+
+Base route: `/api/rescuelink`. OpenAPI is served by ASP.NET Core in Development at `/openapi/v1.json`.
+
+## Data and setup
+
+- Configure `ConnectionStrings:Default` or `SUPABASE_DB_CONNECTION` with the PostgreSQL connection string.
+- Configure `Authentication:JwtSigningKey` with at least 32 bytes and set issuer/audience when they are used by the issuer. JWTs must carry the authenticated user ID as `sub`/name identifier and the `Admin` role for administrator routes.
+- Apply an EF Core migration for `AranDbContext` before serving requests. It creates disaster information, preparedness guidance, shelters, evacuation guidance, relief requests, relief items and relief status history with their relationships and indexes. No shared Supabase migration was applied.
+- SOS, donations and delivery schemas/integrations are absent. `/admin/reports/sos` and `/admin/reports/donations-deliveries` return 501 until those data sources are integrated; dashboard identifies SOS as unavailable.
+- Relief approvals currently record requested supply lines and status history. Inventory reservation and delivery fulfillment require an inventory and delivery integration; no inventory or payment behavior is implied.
+
+## Workflow notes
+
+Preparedness content can be read at `GET /preparedness` when its parent disaster and guidance are both verified, published and not expired. The requested API set has no preparedness create, update, verification or publication management endpoint. Management must be added in a later workflow before admins can author or revise guidance through the API.
+
+Shelter evacuation guidance is informational and cannot guarantee route or evacuation safety. Users should follow local authority instructions.
+
+## Available endpoints
+
+- Disaster information: `GET /disasters`, `GET /disasters/{id}`, `GET /preparedness`, `POST /admin/disasters`, `PUT /admin/disasters/{id}`, `PATCH /admin/disasters/{id}/status`.
+- Shelters: `GET /shelters`, `GET /shelters/{id}`, `GET /evacuation-guidance`, `POST /admin/shelters`, `PUT /admin/shelters/{id}`, `PUT /admin/shelters/{id}/evacuation-guidance`.
+- Relief: `POST /relief-requests`, `GET /relief-requests/me`, `GET /relief-requests/{id}`, `PATCH /relief-requests/{id}`, `GET /admin/relief-requests`, `PATCH /admin/relief-requests/{id}/review`, `PATCH /admin/relief-requests/{id}/status`.
+- Admin: `GET /admin/dashboard/summary`, `GET /admin/reports/sos`, `GET /admin/reports/relief`, `GET /admin/reports/donations-deliveries`.
