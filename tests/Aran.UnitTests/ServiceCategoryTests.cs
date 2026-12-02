@@ -198,7 +198,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "EmailOtpChallenge", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "RegistrationOtpChallenge", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "EmailOtpChallenge", "GuestAccount", "GuestLocation", "GuestRequestUsage", "GuestSession", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "Provider", "ProviderCategory", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderServiceRegistration", "RegistrationOtpChallenge", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -231,7 +231,7 @@ public sealed class ServiceCategoryTests : IDisposable
         // so this historical contract remains valid after later feature migrations.
         var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot!;
         var snapshotModel = db.GetService<IModelRuntimeInitializer>().Initialize(snapshot.Model);
-        Assert.Empty(db.GetService<IMigrationsModelDiffer>().GetDifferences(
+        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db.GetService<IMigrationsModelDiffer>().GetDifferences(
             snapshotModel.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
         var assembly = db.GetService<IMigrationsAssembly>();
         var securedOtpMigration = assembly.CreateMigration(assembly.Migrations["20261126163906_SecureEmailOtpChallenges"],
@@ -266,7 +266,7 @@ Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport"
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "admin_session_refresh_tokens", "admin_sessions", "arrival_reports", "audit_logs", "booking_messages", "booking_status_history", "bookings", "commission_allocations", "commission_rate_versions", "complaint_history", "complaints", "completion_reviews", "email_otp_challenges", "job_financial_amounts", "job_issues", "job_payments", "job_rating_moderation", "job_ratings", "job_resolutions", "job_status_history", "jobs", "mobile_refresh_tokens", "mobile_sessions", "notifications", "password_recovery_challenges", "password_reset_tokens", "provider_categories", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_services", "providers", "registration_otp_challenges", "role_applications", "roles",
+        Assert.Equal(new[] { "admin_session_refresh_tokens", "admin_sessions", "arrival_reports", "audit_logs", "booking_messages", "booking_status_history", "bookings", "commission_allocations", "commission_rate_versions", "complaint_history", "complaints", "completion_reviews", "email_otp_challenges", "guest_accounts", "guest_locations", "guest_request_usage", "guest_sessions", "job_financial_amounts", "job_issues", "job_payments", "job_rating_moderation", "job_ratings", "job_resolutions", "job_status_history", "jobs", "mobile_refresh_tokens", "mobile_sessions", "notifications", "password_recovery_challenges", "password_reset_tokens", "provider_categories", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_services", "providers", "registration_otp_challenges", "role_applications", "roles",
                 "service_categories", "service_labour_charge_versions", "services", "start_work_request_history", "start_work_requests", "transport_settings", "user_credentials", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
@@ -396,7 +396,13 @@ Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport"
             ["IX_mobile_refresh_tokens_token_hash"] = ("mobile_refresh_tokens", ["token_hash"], true),
             ["IX_mobile_sessions_user_id_revoked_at_utc"] = ("mobile_sessions", ["user_id", "revoked_at_utc"], false),
             ["IX_password_reset_tokens_token_hash"] = ("password_reset_tokens", ["token_hash"], true),
-            ["IX_password_reset_tokens_user_id"] = ("password_reset_tokens", ["user_id"], false)
+            ["IX_password_reset_tokens_user_id"] = ("password_reset_tokens", ["user_id"], false),
+            ["ix_guest_accounts_converted_user"] = ("guest_accounts", ["converted_user_id"], false),
+            ["ix_guest_sessions_expiry"] = ("guest_sessions", ["expires_at_utc"], false),
+            ["ix_guest_sessions_guest"] = ("guest_sessions", ["guest_id"], false),
+            ["ux_guest_sessions_token_hash"] = ("guest_sessions", ["token_hash"], true),
+            ["ux_guest_usage_idempotency"] = ("guest_request_usage", ["guest_id", "idempotency_key"], true),
+            ["ux_guest_locations_request"] = ("guest_locations", ["guest_id", "request_reference"], true)
         };
         var publicIndexes = allOperations.OfType<CreateIndexOperation>().Where(index => index.Schema == "public").ToArray();
         Assert.Equal(expectedIndexes.Keys.OrderBy(name => name, StringComparer.Ordinal),

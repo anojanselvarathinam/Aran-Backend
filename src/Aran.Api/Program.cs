@@ -90,6 +90,7 @@ var jwtSigningKey = new SymmetricSecurityKey(jwtSigningKeyBytes);
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, GuestAuthenticationHandler>(GuestAuthenticationHandler.SchemeName, _ => { })
     .AddJwtBearer(options =>
     {
         options.MapInboundClaims = false;
@@ -273,6 +274,13 @@ builder.Services.AddOpenApi(options =>
             Scheme = "bearer",
             BearerFormat = "JWT"
         };
+        document.Components.SecuritySchemes["Guest"] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.ApiKey,
+            In = ParameterLocation.Header,
+            Name = "Authorization",
+            Description = "Enter Guest followed by a space and the opaque sessionToken. Conversion uses Bearer mobile authentication and guestToken in the JSON body."
+        };
 
         return Task.CompletedTask;
     });
@@ -292,7 +300,8 @@ builder.Services.AddOpenApi(options =>
             operation.Security ??= new List<OpenApiSecurityRequirement>();
             operation.Security.Add(new OpenApiSecurityRequirement
             {
-                [new OpenApiSecuritySchemeReference("Bearer", context.Document)] = new List<string>()
+                [new OpenApiSecuritySchemeReference(endpointMetadata.OfType<IAuthorizeData>()
+                    .Any(x => x.AuthenticationSchemes == GuestAuthenticationHandler.SchemeName) ? "Guest" : "Bearer", context.Document)] = new List<string>()
             });
         }
 

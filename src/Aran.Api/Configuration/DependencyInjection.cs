@@ -25,6 +25,7 @@ public static class DependencyInjection
         services.AddScoped<IAdminSessionService, AdminSessionService>();
         services.AddScoped<PasswordRecoveryService>();
         services.AddScoped<MobileSessionService>();
+        services.AddScoped<GuestService>();
         services.AddAuditLogServices();
         services.AddNotificationServices();
         services.AddProfileServices();

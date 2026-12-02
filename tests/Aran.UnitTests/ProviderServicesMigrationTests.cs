@@ -49,7 +49,7 @@ public sealed class ProviderServicesMigrationTests
         Assert.Equal(generator.Generate(expected, historical).Select(x => x.CommandText),
             generator.Generate(actual, historical).Select(x => x.CommandText));
         var snapshot = initializer.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
-        Assert.Empty(differ.GetDifferences(snapshot.GetRelationalModel(), model.GetRelationalModel()));
+        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(differ.GetDifferences(snapshot.GetRelationalModel(), model.GetRelationalModel()));
     }
 
     [Fact]

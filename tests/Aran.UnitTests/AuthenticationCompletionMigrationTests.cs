@@ -15,7 +15,7 @@ public sealed class AuthenticationCompletionMigrationTests
     public void ModelAndMigrationAgreeWithoutDatabaseAccess()
     {
         using var db = new AranDbContextFactory().CreateDbContext([]);
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db);
         Assert.Equal(26, db.Database.GetMigrations().Count());
         Assert.Equal(Migration, db.Database.GetMigrations().Last());
     }

@@ -213,7 +213,59 @@ ProfileResponse: `{"displayName":"Name","profileImageUrl":null,"createdAt":"<UTC
 
 Notification row: `{"notificationId":"<uuid>","module":"Shared","title":"<text>","message":"<text>","notificationType":"AccountUpdated","referenceId":null,"isRead":false,"readAt":null,"createdAt":"<UTC timestamp>"}`. Notification and audit pages use the same items/page/pageSize/totalCount wrapper. Page defaults: 1 and 20; maximum page size 100.
 
-Audit row: `{"auditId":"<uuid>","actorUserId":"<uuid or null>","module":"NearFix","action":"StatusChanged","entityType":"User","entityId":"<uuid or null>","oldValues":null,"newValues":{"applicationId":"<uuid>","applicationStatus":"Approved"},"createdAt":"<UTC timestamp>"}`. Optional audit query filters: actorUserId, module, action, entityType, entityId, from, to, page, pageSize. Existing NearFix business routes are listed in `BackendEndpointInventory.md` and live OpenAPI; that older inventory's authentication counts/status descriptions are superseded by this guide. Guest remains pending; no RescueLink functionality was developed here.
+Audit row: `{"auditId":"<uuid>","actorUserId":"<uuid or null>","module":"NearFix","action":"StatusChanged","entityType":"User","entityId":"<uuid or null>","oldValues":null,"newValues":{"applicationId":"<uuid>","applicationStatus":"Approved"},"createdAt":"<UTC timestamp>"}`. Optional audit query filters: actorUserId, module, action, entityType, entityId, from, to, page, pageSize. Existing NearFix business routes are listed in `BackendEndpointInventory.md` and live OpenAPI; that older inventory's authentication counts/status descriptions are superseded by this guide. Guest contracts are below; no RescueLink feature endpoints were developed here.
+
+## Guest management — ARAN-BE-002
+
+Implemented in source; deployment requires a separately approved Guest migration and database security review. No migration was generated or applied. Flutter currently uses a local `guest=true` navigation flag; it must integrate these contracts before relying on persistent guest identity.
+
+| Method and path | Authentication | Success |
+| --- | --- | --- |
+| POST `/api/guests/session` | Anonymous; existing registration IP rate limit (5/minute) | 201; new identity and token |
+| GET `/api/guests/me` | `Authorization: Guest <sessionToken>` | 200; restore identity, expiry and usage |
+| GET `/api/guests/usage` | Guest | 200; used/remaining allowance |
+| POST `/api/guests/location` | Guest | 200; saved location reference |
+| POST `/api/guests/convert` | `Authorization: Bearer <mobileAccessToken>`; guest token in body | 200; linked identity, guest sessions revoked |
+
+Create has no request body. Example response (token and UUID placeholders):
+
+```json
+{"guestId":"<uuid>","sessionToken":"guest.<64 random hex characters>","tokenType":"Guest","expiresAtUtc":"2027-01-01T00:00:00Z","usage":{"used":0,"remaining":3,"registrationRequired":false}}
+```
+
+`me` returns the same guestId, expiresAtUtc and usage, without the token. `usage` returns `{"used":0,"remaining":3,"registrationRequired":false}`. Persist the token in platform secure storage; never send it to NearFix or use it as a registered JWT. Restoration does not rotate or extend the 30-day absolute expiry. Invalid, expired, revoked or converted guest sessions return 401. Restore the saved session when reopening; do not create a fresh identity on each launch or retry. Creation is not idempotent; avoid concurrent create requests. Without an account/device identity, new anonymous identities cannot be tied reliably to the same person; the allowance is per server guest ID, not per human. The creation limiter is per process/IP; distributed abuse controls remain a deployment decision.
+
+Location request (generate a UUID for each foreground request; timestamps must be current):
+
+```json
+{"requestReference":"<uuid>","latitude":6.9271,"longitude":79.8612,"accuracyMeters":12,"capturedAt":"2026-12-02T00:00:00Z"}
+```
+
+Response: `{"locationId":"<uuid>","requestReference":"<uuid>","receivedAtUtc":"2026-12-02T00:00:01Z"}`. Reusing a requestReference replaces that guest's location for that request. It does not grant access to another guest's record or bind a future feature operation automatically. Feature adapters must verify ownership when consuming a location reference. Latitude/longitude must be finite and within +/-90 and +/-180; accuracy is 0–100000 meters. Capture time must be within 24 hours past or five minutes future. Invalid inputs return 400 ProblemDetails. There is no location retrieval/list endpoint, background tracking or quota charge. Ownership always comes from the session, ignoring any client guestId.
+
+Conversion body: `{"guestToken":"guest.<saved token>"}`. Response: `{"guestId":"<uuid>","userId":"<registered uuid>"}`. Complete registration, OTP verification and a separate login first. Both the current registered mobile session and guest credential are checked, including the active account and consumed registration verification record. Legacy accounts without that verification evidence cannot convert (403); an owner-approved legacy verification path is still required. No automatic login or new role is granted. All sessions for the converted guest are revoked, duplicate conversion fails (401), usage/location history remains attached to its original guest with a registered-user link, and no NearFix or RescueLink domain records are transferred. Do not reuse the guest token after success. Admin sessions cannot convert. Invalid registered sessions return 401.
+
+### Future eligible feature adapters
+
+There are no implemented eligible feature endpoints to attach yet and no public quota-increment endpoint. `GuestService.AcceptAsync` is the integration boundary. Trusted server feature code selects EligibleNonEmergency, Sos or EssentialHumanitarian; never bind that selection from client data. NearFix booking/job/payment routes continue requiring registered permissions. SOS and essential humanitarian operations bypass the allowance, including after three uses; this is tested at service level only and does not create an SOS endpoint.
+
+For eligible requests, supply a bounded idempotency key and server-derived feature name and SHA-256 request fingerprint. The key is unique across the guest's features. A successful replay returns its accepted reference without re-executing the callback, including after quota exhaustion. Reuse with changed feature/payload/classification returns 409; fourth eligible acceptance returns 403 requiring registration/login. Failed callbacks and exceptions roll back writes and leave usage unchanged. Public information, restoration and locations do not consume allowance.
+
+The acceptance callback must write the actual feature operation with the supplied DbContext and transaction, return a durable accepted reference only on success, and never commit its own transaction or perform external side effects. Use a transactional outbox for future external delivery. Do not use the service inside an existing transaction or with unrelated pending tracked changes. The guest row UPDATE serializes mutations across instances; a unique usage index backs up idempotency. Future integration tests must prove feature writes and quota commits are atomic on PostgreSQL and that server feature classification cannot be overridden by clients.
+
+### Schema, privacy and deployment gates
+
+- Four new public tables: `guest_accounts` (UUID PK, created time, used count 0–3, concurrency version, nullable registered-user link/conversion time); `guest_sessions` (UUID PK, guest FK, unique SHA-256 token hash, creation/expiry/revocation times); `guest_request_usage` (UUID PK, guest FK, unique guest/idempotency key, feature, request hash, accepted reference/time, quota flag); `guest_locations` (UUID PK, guest FK, unique guest/request reference, coordinates/accuracy/capture/receipt times).
+- Six indexes, guest-child cascade FKs and restrictive converted-user FK. No existing table changes; existing migration snapshot and pending SQL are preserved. Tests require exactly this additive model delta until migration approval.
+- The future migration must apply existing sensitive-table protections: backend ownership/access, RLS and revoked direct/inherited public/anon/authenticated privileges, with no public location/session/usage policies. EF mappings alone do not establish grants/RLS. Approve/generate/review the migration and test it against isolated PostgreSQL before deployment.
+- No guest location retention/deletion/consent policy was found. Owner approval is required for the retention duration, conversion-history retention, consent wording, cleanup/access process and acceptance of the timestamp/session defaults. No automatic location deletion or cross-domain history transfer was invented. Resolve these before collecting production location data.
+- Tokens and precise locations are never explicitly logged by this implementation and responses disable caching. Keep EF sensitive-data logging and proxy/body/header logging disabled or redacted; store Postman tokens privately. Use HTTPS. This change does not configure infrastructure logging or retention.
+
+### Swagger and Flutter testing
+
+After an approved isolated schema setup, use `/swagger/index.html` and `/openapi/v1.json`. Create a session; authorize the **Guest** scheme with the complete `Guest <token>` value for me/usage/location. For conversion, clear Guest authorization, authorize **Bearer** with a separately authenticated mobile access token and supply guestToken in JSON. Do not authorize both header schemes simultaneously. Postman's Guest group mirrors this flow; use a private environment for guestToken/accessToken and a fresh capturedAt timestamp. Existing CORS headers already allow Authorization and Content-Type.
+
+Flutter must store/restore the guest token, display server usage, handle 401/403/409, request foreground location permission with appropriate consent, and clear guest credentials on conversion. Quota exhaustion must not hide emergency assistance. Feature integration, live PostgreSQL concurrency/RLS tests, migration/backup/restore testing and Flutter device/browser testing remain pending; no shared database was contacted.
 
 ## Errors and permissions
 

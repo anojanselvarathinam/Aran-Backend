@@ -20,7 +20,42 @@
 | OTP failed delivery retry | Implemented; focused tests passed | 30-second reservation after unsent delivery, 60-second cooldown after successful send; failed send preserves verification attempts |
 | Unexpected exceptions | Generic fallback implemented; focused HTTP test passed | Sanitized 500 ProblemDetails; controller-specific and validation responses retained |
 | Flutter emulator/device | Integration testing pending | Use host address and appropriate TLS/listener configuration in the integration guide |
-| Guest | Pending | No Guest development performed |
+| Guest | Implemented in source; deployment blocked | Five endpoints, hashed expiring sessions, transactional quota, request location and verified conversion. Guest migration and privacy/retention approval pending; see integration guide |
+
+### ARAN-BE-002 change manifest
+
+Created:
+
+- `src/Aran.Api/Controllers/GuestsController.cs`
+- `src/Aran.Api/DTOs/GuestContracts.cs`
+- `src/Aran.Api/Infrastructure/Persistence/Configurations/GuestConfiguration.cs`
+- `src/Aran.Api/Infrastructure/Persistence/Entities/GuestAccount.cs`
+- `src/Aran.Api/Infrastructure/Security/GuestAuthenticationHandler.cs`
+- `src/Aran.Api/Services/GuestService.cs`
+- `tests/Aran.UnitTests/GuestManagementTests.cs`
+- `tests/Aran.UnitTests/GuestPendingSchemaAssertions.cs`
+
+Modified:
+
+- `src/Aran.Api/Configuration/DependencyInjection.cs`
+- `src/Aran.Api/Infrastructure/Persistence/AranDbContext.cs`
+- `src/Aran.Api/Program.cs`
+- `tests/Aran.UnitTests/AuthenticationCompletionMigrationTests.cs`
+- `tests/Aran.UnitTests/AuthenticationModelTests.cs`
+- `tests/Aran.UnitTests/CommonBackendMigrationTests.cs`
+- `tests/Aran.UnitTests/NearFixBookingMigrationTests.cs`
+- `tests/Aran.UnitTests/NearFixJobMigrationTests.cs`
+- `tests/Aran.UnitTests/NearFixJobSwaggerTests.cs`
+- `tests/Aran.UnitTests/NearFixLifecycleMigrationTests.cs`
+- `tests/Aran.UnitTests/ProviderAvailabilityMigrationTests.cs`
+- `tests/Aran.UnitTests/ProviderServiceCoverageMigrationTests.cs`
+- `tests/Aran.UnitTests/ProviderServicesMigrationTests.cs`
+- `tests/Aran.UnitTests/ServiceCategoryTests.cs`
+- `docs/AranFlutter.postman_collection.json`
+- `docs/AranFlutterApiReadiness.md`
+- `docs/AranFlutterIntegrationGuide.md`
+
+Existing migration tests now assert exactly the four deferred Guest tables and six indexes as the pending model delta, preserving the existing schema contracts. The snapshot and migration files were not changed. Focused Guest/model/migration/OpenAPI run: **67 passed, 0 failed, 0 skipped**. Complete isolated suite: **663 passed, 0 failed, 0 skipped** (26 added to the 637 baseline), using `dotnet test aran-Backend.slnx --no-restore --logger 'console;verbosity=minimal'`; duration 4m29s. Backend compilation succeeded; `git diff --check` is clean. Guest quota, concurrency and emergency exemptions are tested with isolated SQLite; PostgreSQL locking, grants/RLS and real feature adapter integration remain untested. No database migration, shared database access, frontend edit, dependency change or Git write was performed. The three existing pending migration SQL files were preserved.
 
 Role approval is not identity verification. `identityVerificationStatus` is Pending/Approved/Rejected based on the existing Provider record (Verified maps to Approved). No new applicant is marked verified. An approved professional role alone does not grant mobile provider operations; an active, verified Provider record is also required. Direct registration as service_provider still leaves the account pending; use verified normal_user registration followed by the application workflow. Existing provider reactivation and unavailable category/provider write APIs were not enabled or rewritten.
 
@@ -132,4 +167,4 @@ API origins: `https://localhost:7193`, `http://localhost:5226`; Swagger: `https:
 
 Use `AranFlutterIntegrationGuide.md` for source-derived contracts, secure account creation instructions, Chrome/emulator/device setup and the ordered manual Swagger sequence. Import `AranFlutter.postman_collection.json` and select a private environment for credentials and extracted tokens. Test accounts are not claimed to exist.
 
-Remaining blockers are an updated SQL handoff and owner-approved isolated migration run/backup verification, live SMTP verification, browser certificate trust and Flutter integration testing, and approved private NIC storage with the consequent identity approval/provisioning implementation. Guest stays pending.
+Remaining blockers are an updated SQL handoff and owner-approved isolated migration run/backup verification, live SMTP verification, browser certificate trust and Flutter integration testing, and approved private NIC storage with the consequent identity approval/provisioning implementation. Guest implementation is described in the integration guide; its separate migration, privacy decisions and feature integration remain pending.

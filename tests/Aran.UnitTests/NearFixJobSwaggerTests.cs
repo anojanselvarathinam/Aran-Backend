@@ -30,7 +30,9 @@ public sealed class NearFixJobSwaggerTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
         // Existing routes plus five recovery/mobile and two application detail/status routes.
-        Assert.Equal(165, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        Assert.Equal(170, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        foreach (var (route, method) in new[] { ("session", "post"), ("me", "get"), ("usage", "get"), ("location", "post"), ("convert", "post") })
+            Assert.True(paths.GetProperty("/api/guests/" + route).TryGetProperty(method, out _));
         foreach (var route in new[] { "forgot-password", "forgot-password/verify-otp", "forgot-password/resend-otp", "reset-password", "refresh" })
             Assert.True(paths.GetProperty("/api/auth/" + route).TryGetProperty("post", out _));
         Assert.True(paths.GetProperty("/api/role-applications/provider-status").TryGetProperty("get", out _));

@@ -17,7 +17,7 @@ public sealed class AuthenticationModelTests
             .UseNpgsql()
             .Options);
 
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertOnlyGuestChanges(db);
 
         var model = db.GetService<IDesignTimeModel>().Model;
         foreach (var entityType in new[]

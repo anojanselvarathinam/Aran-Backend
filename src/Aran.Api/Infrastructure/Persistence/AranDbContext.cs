@@ -11,6 +11,10 @@ namespace Aran.Api.Infrastructure.Persistence;
 public class AranDbContext : DbContext
 {
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<GuestAccount> GuestAccounts => Set<GuestAccount>();
+    public DbSet<GuestSession> GuestSessions => Set<GuestSession>();
+    public DbSet<GuestRequestUsage> GuestRequestUsage => Set<GuestRequestUsage>();
+    public DbSet<GuestLocation> GuestLocations => Set<GuestLocation>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<RoleApplication> RoleApplications => Set<RoleApplication>();
     // NearFix Entities
@@ -166,6 +170,7 @@ public class AranDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
         MobileAuthenticationConfiguration.Configure(modelBuilder);
+        GuestConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
         modelBuilder.ApplyConfiguration(new NotificationConfiguration());
         modelBuilder.ApplyConfiguration(new RoleApplicationConfiguration());
