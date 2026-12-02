@@ -1,0 +1,251 @@
+# ARAN Flutter integration guide
+
+Source contracts for the current backend. No public deployment URL has been verified. Live PostgreSQL, SMTP, browser Swagger and Flutter testing remain pending; see `AranFlutterApiReadiness.md` for execution results and blockers. All JSON property names below use ASP.NET's camelCase serialization.
+
+## Addresses and startup
+
+| Purpose | Configured local URL |
+|---|---|
+| HTTPS origin (preferred) | `https://localhost:7193` |
+| HTTP origin | `http://localhost:5226` |
+| API prefix | `/api` |
+| Swagger UI | `https://localhost:7193/swagger/index.html` |
+| OpenAPI JSON | `https://localhost:7193/openapi/v1.json` |
+| HTTP Swagger/OpenAPI | `http://localhost:5226/swagger/index.html`, `http://localhost:5226/openapi/v1.json` |
+
+These ports come from `src/Aran.Api/Properties/launchSettings.json`. Swagger and OpenAPI are Development-only. `UseHttpsRedirection` may redirect HTTP requests to HTTPS; configure Flutter to use a trusted HTTPS endpoint rather than depending on redirects for browser preflights.
+
+Prerequisites: existing .NET 10 SDK/dependencies, an owner-approved isolated PostgreSQL 17 database with the required schema and `postgres` backend role, and configured email delivery. This task did not install dependencies, create accounts or apply migrations. Startup opens a database probe in Development and starts existing background workers: configure the isolated connection before running the API. Do not run against shared Supabase for testing.
+
+Use local secret configuration or environment variables, never Flutter code or tracked files, for:
+
+| Environment key | Required value |
+|---|---|
+| `ConnectionStrings__DefaultConnection` | Owner-approved isolated PostgreSQL connection |
+| `Jwt__Issuer`, `Jwt__Audience` | Matching backend validation values |
+| `Jwt__SigningKey` | Canonical Base64 of at least 32 cryptographically random bytes |
+| `Otp__HashingKey` | Independent canonical Base64 of at least 32 random bytes |
+| `Smtp__Host`, `Smtp__Port` | Existing SMTP service; default port 587, STARTTLS |
+| `Smtp__Username`, `Smtp__Password` | Authorized SMTP credentials supplied privately |
+
+After the owner has approved and prepared the database, run:
+
+```powershell
+dotnet build aran-Backend.slnx --no-restore
+dotnet run --project src/Aran.Api --no-restore --launch-profile https
+```
+
+Do not put real values in this guide or the collection. Trust the local development HTTPS certificate through the normal OS/.NET development certificate workflow; never disable Chrome security or globally disable TLS verification.
+
+## Flutter devices and CORS
+
+Chrome on the development computer uses `https://localhost:7193`. The repository currently has only a CORS placeholder and no `AddCors`/`UseCors` registration. Browser integration is blocked until the owner approves a source-level policy. Proposed narrow development setup: `flutter run -d chrome --web-port 54321`, exact origin `http://localhost:54321`, allowed API methods and Authorization/Content-Type headers, with no production wildcard or credential policy. A source change was requested for approval; this guide must be updated if approved.
+
+Android emulator reaches the host through `10.0.2.2`, not emulator `localhost`. Use `https://10.0.2.2:7193` only with a trusted development certificate valid for that host; the default localhost certificate is insufficient. HTTP `http://10.0.2.2:5226` also depends on HTTPS redirection and Android's development network policy. Configure transport trust deliberately in the frontend's own environment; no Flutter source was changed here.
+
+A physical device needs the computer's LAN address, an API listener bound to that interface, an approved firewall rule, and a trusted certificate matching the address or local DNS name. The existing launch profile binds localhost. The owner can run with an appropriate `--urls` value after configuring TLS; `localhost` on the phone points to the phone. Native mobile clients do not require CORS, but still require transport trust and authentication.
+
+## Authentication contract
+
+Use `Content-Type: application/json`. Anonymous routes need no Authorization header. Protected routes require `Authorization: Bearer <accessToken>`.
+
+| Method and route | Request JSON | Success |
+|---|---|---|
+| POST `/api/auth/register` | Registration below | 201 registration result |
+| POST `/api/auth/register/verify-otp` | `{"email":"{{email}}","otp":"{{registrationOtp}}"}` | 200 message |
+| POST `/api/auth/register/resend-otp` | `{"email":"{{email}}"}` | 202 generic message |
+| POST `/api/auth/login` | `{"email":"{{email}}","password":"{{password}}"}` | 200 login/session result |
+| POST `/api/auth/otp/request` | `{"email":"{{email}}"}` | 202 generic message |
+| POST `/api/auth/otp/verify` | `{"email":"{{email}}","otp":"{{loginOtp}}"}` | 200 login/session result |
+| POST `/api/auth/forgot-password` | `{"email":"{{email}}"}` | 202 generic message |
+| POST `/api/auth/forgot-password/resend-otp` | `{"email":"{{email}}"}` | 202 generic message |
+| POST `/api/auth/forgot-password/verify-otp` | `{"email":"{{email}}","otp":"{{recoveryOtp}}"}` | 200 reset authorization |
+| POST `/api/auth/reset-password` | `{"resetToken":"{{resetToken}}","newPassword":"{{newPassword}}"}` | 204, empty body |
+| POST `/api/auth/refresh` | `{"refreshToken":"{{refreshToken}}"}` | 200 mobile login/session result |
+| POST `/api/auth/logout` | No body; current access token | 204, empty body |
+| POST `/api/auth/admin/refresh` | `{"refreshToken":"{{adminRefreshToken}}"}` | 200 Admin refresh result |
+| POST `/api/auth/admin/activity` | No body; Admin access token | 204, empty body |
+
+Registration:
+
+```json
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "displayName": "Development Customer",
+  "role": "normal_user",
+  "mobileNumber": "{{mobileNumber}}",
+  "acceptTerms": true,
+  "acceptPrivacy": true
+}
+```
+
+Password: 12–128 characters, the existing registration policy. Email: valid address, maximum 254 characters. Display name: maximum 100 characters. Mobile: Sri Lankan mobile format `07XXXXXXXX`, `947XXXXXXXX` or `+947XXXXXXXX`; spaces and hyphens are normalized. Both consent flags must be true. Successful response:
+
+```json
+{"userId":"<uuid>","role":"normal_user","accountStatus":"pending","verificationRequired":true}
+```
+
+Registration verification returns `{"message":"Email verified. You can now log in if your account is approved."}`. It activates normal-user accounts. It does not return a token. Use Login next. Public Admin registration is prohibited. Direct service-provider registration remains pending even after email verification; the usable onboarding flow here is a verified `normal_user` account followed by a role application. Do not tell a direct provider registrant that OTP alone grants access.
+
+Successful password login, login OTP verification, and mobile refresh return:
+
+```json
+{
+  "userId": "<uuid>",
+  "accessToken": "<jwt>",
+  "tokenType": "Bearer",
+  "expiresAtUtc": "<ISO-8601 UTC>",
+  "roles": ["normal_user"],
+  "refreshToken": "<opaque secret>",
+  "absoluteExpiresAtUtc": "<ISO-8601 UTC>"
+}
+```
+
+The existing fields are preserved; non-Admin logins now also return `refreshToken` and `absoluteExpiresAtUtc`. Admin login uses this same response shape but establishes an Admin session. Admin refresh returns the same token/expiry properties without `userId` or `roles`.
+
+Forgot-password and recovery resend always return `202` with `{"message":"If the address is eligible, a recovery code will be sent."}` for well-formed addresses, including unknown, inactive and unverified accounts and delivery failures. This is not proof that mail was sent. Login request uses `{"message":"If the address is eligible, an OTP will be sent."}`; registration resend uses `{"message":"If the address is eligible, a registration code will be sent."}`.
+
+Successful recovery OTP verification returns:
+
+```json
+{"resetToken":"<opaque single-use secret>","expiresAtUtc":"<ISO-8601 UTC>"}
+```
+
+Pass that token to reset-password, then discard it and navigate to Login. Password reset does not activate accounts or alter roles/provider approval. It revokes all current mobile and Admin sessions for the account, outstanding reset authorizations and login OTP. The old password must then fail.
+
+## Expiry, rotation and storage
+
+These are actual code values, not proposed configuration:
+
+| Credential/rule | Implemented value |
+|---|---|
+| JWT access token | 15 minutes, capped by session expiry; validation clock skew 30 seconds |
+| Mobile session/refresh absolute lifetime | 30 days from login; rotation does not extend it |
+| Admin absolute lifetime | 24 hours |
+| Admin inactivity timeout | 30 minutes; explicit `/admin/activity` updates activity |
+| Recovery OTP | 5 minutes; 6 digits; maximum 5 failed attempts |
+| Recovery resend cooldown | 60 seconds |
+| Password reset authorization | 10 minutes; one use |
+| Registration/login OTP | Existing 5 minutes / 5 attempts / 60 seconds |
+| Registration limiter | 5 requests per IP per minute |
+| OTP send/resend limiter | 3 requests per IP per minute, shared policy |
+| OTP verification, recovery reset and mobile refresh limiter | 10 requests per IP per 5 minutes, shared policy |
+| Admin refresh/activity limiter | 12 / 20 requests per IP per minute |
+
+Limits are in `EmailOtpService`, `PasswordRecoveryService`, `MobileSessionService`, `JwtTokenService`, `AdminSessionService`, and `Program.cs`; they are not adjustable through invented environment keys.
+
+Keep refresh tokens in platform secure storage, keep access tokens transient where possible, and never log secrets. On app restart, refresh the stored mobile token to restore the session. Save each replacement refresh token atomically. Serialize refresh calls: simultaneous refresh of the same credential is treated as replay, revoking the whole session. Invalid/replayed/expired refresh returns 401; clear local credentials and require login. Do not send Admin refresh tokens to the mobile route or vice versa.
+
+Every real JWT-authenticated request checks persisted session and current account/role eligibility. Logout, reset, replay revocation, suspension, and role removal therefore take effect on the next request, not only at JWT expiry. An already executing request is not cancelled retroactively. Legacy non-Admin JWTs without a persistent mobile session must log in again after deployment.
+
+## Provider application and review
+
+Use the existing role application endpoints. No parallel account or approval system was added.
+
+```json
+{
+  "roleCode": "service_provider",
+  "reason": "I would like to provide local repair services.",
+  "specialization": "Plumbing",
+  "experienceYears": 3,
+  "serviceArea": "Colombo",
+  "professionalDescription": "Residential plumbing repairs and maintenance."
+}
+```
+
+Send to `POST /api/role-applications` with the applicant token. All four professional fields are required for provider applications: specialization ≤150 characters, experience 0–80 years, service area ≤250, description ≤2000; reason ≤1000. Ownership comes from the token. Other roles must omit professional fields. Submission returns 201 with a Location header and:
+
+```json
+{
+  "applicationId": "<uuid>", "roleCode": "service_provider", "scope": "nearfix",
+  "reason": "I would like to provide local repair services.", "status": "Pending",
+  "reviewNotes": null, "reviewedAt": null,
+  "createdAt": "<UTC timestamp>", "updatedAt": "<UTC timestamp>",
+  "specialization": "Plumbing", "experienceYears": 3, "serviceArea": "Colombo",
+  "professionalDescription": "Residential plumbing repairs and maintenance."
+}
+```
+
+| Method and route | Access and result |
+|---|---|
+| GET `/api/role-applications/me?status=Pending&roleCode=service_provider&page=1&pageSize=20` | Applicant's paged applications, 200 |
+| GET `/api/role-applications/{id}` | Owner only, 200; another owner's ID is 404 |
+| GET `/api/role-applications/provider-status` | Current user's application/identity/operational status, 200 |
+| PATCH `/api/role-applications/{id}/withdraw` | Owner, empty body; pending → Withdrawn, 200 |
+| GET `/api/admin/role-applications?status=Pending&roleCode=service_provider&page=1&pageSize=20` | Current Admin, pending list, 200 |
+| GET `/api/admin/role-applications/{id}` | Current Admin, details, 200 |
+| PATCH `/api/admin/role-applications/{id}/approve` | Admin; `{"reviewNotes":"Professional role approved."}`, 200 |
+| PATCH `/api/admin/role-applications/{id}/reject` | Admin; `{"reviewNotes":"Applicant-visible reason required."}`, 200 |
+
+Admin detail/list/decision results add `userId` and `reviewedBy` to the applicant result. Lists use `{"items":[...],"page":1,"pageSize":20,"totalCount":1}`. Status values: Pending, Approved, Rejected, Withdrawn. Duplicate pending applications or an already assigned role return 409. Administrators cannot review themselves. Provider decisions are audited using application ID/status; professional details and NIC data are not copied into audit values. Legacy applications without professional fields must be rejected with instructions to resubmit before they can be approved.
+
+Provider status response:
+
+```json
+{"applicationId":"<uuid>","applicationStatus":"Approved","identityVerificationStatus":"Pending","providerAccessEnabled":false,"nicSubmissionAvailable":false}
+```
+
+If no application exists, `applicationId` and `applicationStatus` are null. Identity status maps the existing Provider `Verified` state to API `Approved`; the other values are Pending and Rejected. Application approval assigns the role, but does not verify identity, create/activate a Provider record, or reactivate a deactivated provider. Operational access requires an active account, current provider role, and an existing active, identity-verified Provider record. Mobile JWTs omit the provider role until these checks pass.
+
+**Blocked:** no approved private NIC storage/upload infrastructure exists in this repository. NIC front/back upload, private document retrieval and new identity verification cannot be completed safely yet. No public URL workaround or upload endpoint is supplied. The owner must select existing approved private storage and authorize its use; subsequent implementation must validate type/size, authorize owners/reviewers and protect filenames/paths. New provider identity approval/provisioning is consequently incomplete. Existing unavailable provider/category write endpoints remain unavailable. Do not represent role approval as completed provider onboarding.
+
+## Other existing ARAN APIs
+
+| Method and route | Request | Success contract |
+|---|---|---|
+| GET `/api/profiles/me` | None | 200 ProfileResponse below |
+| PUT `/api/profiles/me` | `{"displayName":"Updated Name"}` | 200 ProfileResponse |
+| PATCH `/api/profiles/me/image` | `{"profileImageUrl":"https://example.invalid/avatar.png"}` or explicit null to remove | 200 ProfileResponse; this public profile field must never contain NIC documents |
+| GET `/api/roles` | None | 200 `[{"roleId":"<uuid>","roleCode":"normal_user","scope":"shared"}]` |
+| GET `/api/admin/users/{userId}/roles` | Admin | 200 assigned-role array |
+| POST `/api/admin/users/{userId}/roles` | Admin; `{"roleId":"<uuid>"}` | 201 assigned-role result; only normal_user/donor can be directly assigned |
+| DELETE `/api/admin/users/{userId}/roles/{roleId}` | Admin | Intentionally unavailable: 409; Admin/self operations may return 403 |
+| GET `/api/notifications?page=1&pageSize=20` | Current user | 200 notification page |
+| GET `/api/notifications/unread-count` | Current user | 200 `{"count":0}` |
+| PATCH `/api/notifications/{id}/read` | No body | 204, or 404 if not owned/found |
+| PATCH `/api/notifications/read-all` | No body | 204 |
+| GET `/api/admin/audit-logs` | Admin; optional filters below | 200 audit page |
+| GET `/api/admin/audit-logs/{id}` | Admin | 200 audit row or 404 |
+
+ProfileResponse: `{"displayName":"Name","profileImageUrl":null,"createdAt":"<UTC timestamp>","updatedAt":"<UTC timestamp>"}`. It does not currently return mobile/consent fields. Assigned role: `{"roleId":"<uuid>","roleCode":"normal_user","scope":"shared","assignedAt":"<UTC timestamp>"}`.
+
+Notification row: `{"notificationId":"<uuid>","module":"Shared","title":"<text>","message":"<text>","notificationType":"AccountUpdated","referenceId":null,"isRead":false,"readAt":null,"createdAt":"<UTC timestamp>"}`. Notification and audit pages use the same items/page/pageSize/totalCount wrapper. Page defaults: 1 and 20; maximum page size 100.
+
+Audit row: `{"auditId":"<uuid>","actorUserId":"<uuid or null>","module":"NearFix","action":"StatusChanged","entityType":"User","entityId":"<uuid or null>","oldValues":null,"newValues":{"applicationId":"<uuid>","applicationStatus":"Approved"},"createdAt":"<UTC timestamp>"}`. Optional audit query filters: actorUserId, module, action, entityType, entityId, from, to, page, pageSize. Existing NearFix business routes are listed in `BackendEndpointInventory.md` and live OpenAPI; that older inventory's authentication counts/status descriptions are superseded by this guide. Guest remains pending; no RescueLink functionality was developed here.
+
+## Errors and permissions
+
+ASP.NET input validation returns 400 ValidationProblemDetails, for example `{"title":"One or more validation errors occurred.","status":400,"errors":{"NewPassword":["<validation message>"]}}`; runtime may add `type` and `traceId`. Domain failures use either `{"message":"..."}` or ProblemDetails `{"title":"...","status":409}` according to the endpoint. Do not assume every error body is JSON: authentication middleware 401/403 and several 404 responses may be empty.
+
+| Status | Meaning |
+|---|---|
+| 400 | Malformed/invalid fields; registration OTP invalid/expired |
+| 401 | Invalid login/recovery OTP/reset token/refresh token, or absent/invalid/revoked JWT |
+| 403 | Valid authentication without current permission/ownership/account eligibility |
+| 404 | Record missing or hidden by owner checks |
+| 409 | Duplicate/stale application, concurrent review, disallowed role transition |
+| 429 | Per-IP limiter rejected the request; message identifies OTP/registration/Admin category |
+| 500 | Existing login/registration/Admin refresh/logout unexpected failure |
+| 503 | Recovery verification/reset/mobile refresh or domain persistence temporarily unavailable |
+
+Specific recovery errors are `Invalid or expired recovery code.` and `Invalid or expired reset token.`; mobile refresh uses `The mobile session is invalid or expired.` Existing login uses `Invalid email or password.` and login OTP uses `Invalid email or OTP.`
+
+JWT role/scope pairs: normal_user/shared, admin/shared, service_provider/nearfix, donor/rescuelink, volunteer/rescuelink. Role claims do not replace persisted session and domain checks. Admin login/refresh uses its existing separate session store, inactivity policy and maximum two account restriction. Do not expose Admin credentials to ordinary mobile users.
+
+## Postman and manual validation sequence
+
+Import `AranFlutter.postman_collection.json` (v2.1), then create and select a private Postman environment. Set `baseUrl`, email/password/mobile variables privately; OTP variables must be entered from delivered mail. The collection contains placeholders only. Successful auth requests extract accessToken, refreshToken and expiry properties into the selected environment automatically; recovery verification extracts resetToken. Admin variables are separate from mobile variables. Never export an environment containing real secrets. Run requests individually: logout, withdraw, approve and reject are alternative state-changing steps, so this collection is not an unattended runner sequence. After reset, update the private password variable to the new value before logging in.
+
+No development accounts were created or verified. Once migrations and SMTP are authorized and working in isolation:
+
+1. Open Swagger at the configured URL. Register a unique mailbox you control as normal_user with a compliant password, mobile number and both consents.
+2. Confirm login fails before verification. Read the real registration email, verify once, then log in. Confirm both access and refresh tokens are present.
+3. Use Swagger Authorize with the access token. Read the profile, roles and notifications.
+4. Refresh once, save both replacement tokens, then replay the old refresh token. Confirm the session is revoked and protected access fails. Log in again.
+5. Request recovery, check generic 202 for an unknown address too, test cooldown/incorrect code, then verify the delivered recovery code. Reset with the returned token. Confirm old password fails, new password works, old sessions fail, and reset replay fails.
+6. Submit a provider application, retrieve its details/status, and verify duplicate submission returns 409. Confirm no provider operational access is granted.
+7. An already authorized Admin signs in separately, lists pending provider applications and reviews a different user's details. Approve or reject using the existing endpoints; inspect the audit log. Identity remains Pending for new applicants because NIC storage is blocked.
+8. Log out and confirm both protected access and refresh fail. Test Chrome only after approved CORS configuration and certificate trust are in place.
+
+Do not create Admin accounts through these steps. Existing Admin setup is an owner-controlled process documented in `AdminSetup.md`. Database backup/restore verification and PostgreSQL transaction/privilege checks remain prerequisites for any shared deployment.
