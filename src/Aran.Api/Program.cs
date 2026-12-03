@@ -1,5 +1,6 @@
 
 using Aran.Api.Configuration;
+using Aran.Api.Infrastructure.Auditing;
 using Aran.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -17,19 +18,26 @@ using System.Threading.RateLimiting;
 var setupAdminCommand = args.Length == 1 && string.Equals(args[0], "setup-admin", StringComparison.Ordinal);
 var builder = WebApplication.CreateBuilder(setupAdminCommand ? Array.Empty<string>() : args);
 
-// Supabase PostgreSQL Connection
-var connectionString = builder.Configuration
-    .GetConnectionString("DefaultConnection");
+// Keep runtime and design-time PostgreSQL configuration aliases aligned.
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? builder.Configuration.GetConnectionString("Default")
+    ?? builder.Configuration["SUPABASE_DB_CONNECTION"];
 
 if (string.IsNullOrWhiteSpace(connectionString))
 {
     throw new InvalidOperationException(
-        "DefaultConnection is missing from configuration.");
+        "ConnectionStrings:DefaultConnection (or Default / SUPABASE_DB_CONNECTION) is missing from configuration.");
 }
 
 builder.Services.AddDbContext<AranDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddApiServices();
+builder.Services.AddRescueLinkServices();
+builder.Services.AddSingleton<IModuleAudit, LoggerModuleAudit>();
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddSingleton<IRescueLinkTestTokenIssuer, RescueLinkTestTokenIssuer>();
+}
 builder.Services.AddConfiguredCors(builder.Configuration);
 
 // This explicit one-time terminal command exits before app construction, hosted services,
@@ -125,6 +133,11 @@ builder.Services.AddSingleton<IAuthorizationHandler, RoleScopeAuthorizationHandl
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("SharedAdmin", policy =>
+        policy.RequireAuthenticatedUser()
+            .AddRequirements(new RoleScopeRequirement("admin", "shared")));
+
+    // RescueLink Admin uses the same persisted admin/session checks as SharedAdmin.
+    options.AddPolicy("Admin", policy =>
         policy.RequireAuthenticatedUser()
             .AddRequirements(new RoleScopeRequirement("admin", "shared")));
 
@@ -310,7 +323,7 @@ builder.Services.AddOpenApi(options =>
 });
 
 var app = builder.Build();
-app.UseMiddleware<ExceptionHandlingMiddleware>();
+app.UseAranExceptionHandling();
 
 // Test Supabase connection (Development only)
 if (app.Environment.IsDevelopment())
@@ -447,3 +460,5 @@ app.MapControllers();
 
 // Start Application
 app.Run();
+
+public partial class Program;

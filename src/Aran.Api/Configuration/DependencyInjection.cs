@@ -9,6 +9,9 @@ using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Aran.Api.Modules.RescueLink.DisasterInformation;
+using Aran.Api.Modules.RescueLink.Relief;
+using Aran.Api.Modules.RescueLink.Shelters;
 
 namespace Aran.Api.Configuration;
 
@@ -75,6 +78,7 @@ public static class DependencyInjection
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddHttpContextAccessor();
         services.TryAddScoped<AuditLogService>();
+        services.TryAddScoped<IAuditLogWriter>(provider => provider.GetRequiredService<AuditLogService>());
         services.TryAddScoped<NotificationService>();
         services.AddScoped<NearFixServiceAccess>();
         services.AddScoped<IServiceCatalog, ServiceCatalog>();
@@ -133,6 +137,16 @@ public static class DependencyInjection
     {
         services.AddScoped<IServiceDiscoveryService, ServiceDiscoveryService>();
 
+        return services;
+    }
+    /// <summary>RescueLink (Developer 01) module services. DbContext is registered by Program.cs.</summary>
+    public static IServiceCollection AddRescueLinkServices(this IServiceCollection services)
+    {
+        services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
+        services.AddScoped<IReliefRequestService, ReliefRequestService>();
+        services.AddScoped<IReliefLogisticsGateway, UnavailableReliefLogisticsGateway>();
+        services.AddScoped<IDisasterInformationService, DisasterInformationService>();
+        services.AddScoped<IShelterService, ShelterService>();
         return services;
     }
 }

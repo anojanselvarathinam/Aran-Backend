@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using Aran.Api.DTOs;
 
 namespace Aran.Api.Infrastructure.Security;
 
@@ -7,23 +8,44 @@ namespace Aran.Api.Infrastructure.Security;
 // Extend only with reviewed, non-personal fields and bounded value domains.
 internal static class AuditChangeProtection
 {
-    public static string? Serialize(JsonElement? changes)
+    public static string? Serialize(JsonElement? changes, AuditModule module, AuditAction action, AuditEntityType entityType)
+        => SerializeCore(changes, IsProviderProvisioningEvent(module, action, entityType));
+
+    private static string? SerializeCore(JsonElement? changes, bool allowProviderProvisioning)
     {
         if (!changes.HasValue) return null;
         var root = changes.Value;
         if (root.ValueKind != JsonValueKind.Object || root.GetRawText().Length > 4096)
             throw new ValidationException("Audit changes must be a bounded object of approved operational fields.");
+        allowProviderProvisioning = allowProviderProvisioning && IsProviderProvisioningPayload(root);
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in root.EnumerateObject())
         {
-            if (!names.Add(field.Name) || !Allowed(field))
+            if (!names.Add(field.Name) || !Allowed(field, allowProviderProvisioning))
                 throw new ValidationException("Audit changes contain an unsupported field or value.");
         }
         return JsonSerializer.Serialize(root);
     }
 
-    private static bool Allowed(JsonProperty field) => field.Name switch
+    private static bool IsProviderProvisioningEvent(AuditModule module, AuditAction action, AuditEntityType entityType)
+        => module == AuditModule.NearFix && action == AuditAction.Created && entityType == AuditEntityType.Provider;
+
+    private static bool IsProviderProvisioningPayload(JsonElement root)
     {
+        if (root.EnumerateObject().Count() != 2 ||
+            !root.TryGetProperty("applicationId", out var applicationId) ||
+            applicationId.ValueKind != JsonValueKind.String ||
+            !Guid.TryParse(applicationId.GetString(), out var id) || id == Guid.Empty ||
+            !root.TryGetProperty("provisioned", out var provisioned) ||
+            provisioned.ValueKind != JsonValueKind.True)
+            return false;
+        return true;
+    }
+
+    private static bool Allowed(JsonProperty field, bool allowProviderProvisioning) => field.Name switch
+    {
+        "applicationId" => allowProviderProvisioning,
+        "provisioned" => allowProviderProvisioning,
         "isActive" or "isAvailable" or "isVerified" => field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         "experienceYears" => field.Value.TryGetInt32Safely(out var number) && number is >= 0 and <= 100,
         "rateLkrPerKm" => field.Value.ValueKind == JsonValueKind.Number
@@ -47,13 +69,13 @@ internal static class AuditChangeProtection
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out number);
     }
 
-    public static JsonElement? Read(string? json)
+    public static JsonElement? Read(string? json, AuditModule module, AuditAction action, AuditEntityType entityType)
     {
         if (json is null || json.Length > 4096) return null;
         try
         {
             using var document = JsonDocument.Parse(json);
-            Serialize(document.RootElement);
+            SerializeCore(document.RootElement, IsProviderProvisioningEvent(module, action, entityType));
             return document.RootElement.Clone();
         }
         catch (Exception error) when (error is JsonException or ValidationException)

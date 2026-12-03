@@ -989,6 +989,8 @@ public sealed class RoleApplicationTests : IDisposable
         var category = await ProvisioningCategory();
         Authorize(_owner);
         var response = await _client.PostAsJsonAsync("/api/providers", ProvisioningRequest(category));
+        Assert.True(response.StatusCode == HttpStatusCode.Created,
+            $"Expected provider provisioning to succeed, received {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var result = (await response.Content.ReadFromJsonAsync<ProviderResponse>())!;
         Assert.Equal("Offline", result.Availability);
@@ -1066,7 +1068,7 @@ public sealed class RoleApplicationTests : IDisposable
     }
 
     private static ProviderCreateRequest ProvisioningRequest(Guid category, int experience = 3) => new() {
-        DisplayName = "Synthetic provider", Description = "Repairs", ExperienceYears = experience, CategoryIds = [category]
+        DisplayName = "Synthetic provider", Description = "Repairs and maintenance", ExperienceYears = experience, CategoryIds = [category]
     };
 
     private sealed class FakePrivateNicStorage : IPrivateNicStorage

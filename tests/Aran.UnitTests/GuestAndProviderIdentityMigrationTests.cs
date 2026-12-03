@@ -11,8 +11,52 @@ namespace Aran.UnitTests;
 [Trait("Category", "OfflineMigration")]
 public sealed class GuestAndProviderIdentityMigrationTests
 {
-    private const string Previous = "20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications";
+    private const string Previous = "20261202163506_RescueLinkDisasterRelief";
     private const string Current = "20261202164325_AddGuestAndProviderIdentityPersistence";
+
+    [Fact]
+    public void RescueLinkMigrationDesignerMatchesItsHistoricalBaseAndAdditiveOperations()
+    {
+        using var db = new AranDbContextFactory().CreateDbContext([]);
+        var assembly = db.GetService<IMigrationsAssembly>();
+        const string beforeId = "20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications";
+        const string rescueId = "20261202163506_RescueLinkDisasterRelief";
+        var beforeMigration = assembly.CreateMigration(assembly.Migrations[beforeId], db.Database.ProviderName!);
+        var migration = assembly.CreateMigration(assembly.Migrations[rescueId], db.Database.ProviderName!);
+        var initializer = db.GetService<IModelRuntimeInitializer>();
+        var before = initializer.Initialize(beforeMigration.TargetModel, designTime: true);
+        var after = initializer.Initialize(migration.TargetModel, designTime: true);
+        var differ = db.GetService<IMigrationsModelDiffer>();
+        var expected = differ.GetDifferences(before.GetRelationalModel(), after.GetRelationalModel());
+        var actual = migration.UpOperations.Where(x => x is not SqlOperation).ToArray();
+
+        Assert.Equal(new[] { "Disasters", "EvacuationGuidance", "PreparednessGuidance", "ReliefRequestItems",
+                "ReliefRequestStatusHistory", "ReliefRequests", "Shelters" },
+            expected.OfType<CreateTableOperation>().Select(x => x.Name).OrderBy(x => x, StringComparer.Ordinal));
+        Assert.All(expected, x => Assert.True(x is CreateTableOperation or CreateIndexOperation));
+        Assert.Equal(expected.Select(DescribeOperation).OrderBy(x => x, StringComparer.Ordinal),
+            actual.Select(DescribeOperation).OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    private static string DescribeOperation(MigrationOperation operation) => operation switch
+    {
+        CreateTableOperation table => string.Join("|", new[]
+        {
+            "TABLE", table.Schema ?? "public", table.Name,
+            string.Join(";", table.Columns.Select(column => string.Join(":", column.Name, column.ColumnType,
+                column.IsNullable, column.MaxLength, column.Precision, column.Scale, column.DefaultValueSql,
+                column.ComputedColumnSql)).OrderBy(x => x, StringComparer.Ordinal)),
+            table.PrimaryKey is null ? "" : $"PK:{table.PrimaryKey.Name}:{string.Join(",", table.PrimaryKey.Columns)}",
+            string.Join(";", table.ForeignKeys.Select(fk => $"FK:{fk.Name}:{fk.PrincipalSchema}:{fk.PrincipalTable}:" +
+                $"{string.Join(",", fk.Columns)}:{string.Join(",", fk.PrincipalColumns ?? Array.Empty<string>())}:{fk.OnDelete}")
+                .OrderBy(x => x, StringComparer.Ordinal)),
+            string.Join(";", table.CheckConstraints.Select(check => $"CK:{check.Name}:{check.Sql}")
+                .OrderBy(x => x, StringComparer.Ordinal))
+        }),
+        CreateIndexOperation index => $"INDEX|{index.Schema ?? "public"}|{index.Table}|{index.Name}|" +
+            $"{string.Join(",", index.Columns)}|{index.IsUnique}|{index.Filter}",
+        _ => throw new InvalidOperationException($"Unexpected migration operation type {operation.GetType().Name}.")
+    };
 
     [Fact]
     public void MigrationAndDesignerMatchOnlyTheExpectedAdditiveModelChanges()
@@ -68,20 +112,20 @@ public sealed class GuestAndProviderIdentityMigrationTests
     }
 
     [Fact]
-    public void UpdatedPendingScriptIncludesExactlySixteenMigrationsInSourceOrder()
+    public void UpdatedPendingScriptIncludesExactlySeventeenMigrationsInSourceOrder()
     {
         using var db = new AranDbContextFactory().CreateDbContext([]);
         const string start = "20261128200713_AddNearFixBookings";
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(27, migrations.Length);
+        Assert.Equal(28, migrations.Length);
         Assert.Equal(11, Array.IndexOf(migrations, start) + 1);
         var expected = migrations.Skip(11).ToArray();
-        Assert.Equal(16, expected.Length);
+        Assert.Equal(17, expected.Length);
         var sql = db.GetService<IMigrator>().GenerateScript(start, Current);
         var actual = System.Text.RegularExpressions.Regex.Matches(sql, "VALUES \\('([0-9]{14}_[^']+)'",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant).Select(x => x.Groups[1].Value);
         Assert.Equal(expected, actual);
-        Assert.Equal(16, sql.Split("START TRANSACTION;").Length - 1);
-        Assert.Equal(16, sql.Split("COMMIT;").Length - 1);
+        Assert.Equal(17, sql.Split("START TRANSACTION;").Length - 1);
+        Assert.Equal(17, sql.Split("COMMIT;").Length - 1);
     }
 }

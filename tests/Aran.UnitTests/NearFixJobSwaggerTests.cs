@@ -29,8 +29,21 @@ public sealed class NearFixJobSwaggerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
-        // Existing routes plus five recovery/mobile and two application detail/status routes.
-        Assert.Equal(178, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        // 178 integration actions plus the 23 incoming RescueLink actions.
+        Assert.Equal(201, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        foreach (var (route, method) in new[]
+        {
+            ("disasters", "get"), ("disasters/{id}", "get"), ("preparedness", "get"),
+            ("admin/disasters", "post"), ("admin/disasters/{id}", "put"), ("admin/disasters/{id}/status", "patch"),
+            ("shelters", "get"), ("shelters/{id}", "get"), ("evacuation-guidance", "get"),
+            ("admin/shelters", "post"), ("admin/shelters/{id}", "put"), ("admin/shelters/{id}/evacuation-guidance", "put"),
+            ("relief-requests", "post"), ("relief-requests/me", "get"), ("relief-requests/{id}", "get"),
+            ("relief-requests/{id}", "patch"), ("admin/relief-requests", "get"),
+            ("admin/relief-requests/{id}/review", "patch"), ("admin/relief-requests/{id}/status", "patch"),
+            ("admin/dashboard/summary", "get"), ("admin/reports/sos", "get"),
+            ("admin/reports/relief", "get"), ("admin/reports/donations-deliveries", "get")
+        })
+            Assert.True(paths.GetProperty("/api/rescuelink/" + route).TryGetProperty(method, out _));
         foreach (var (route, method) in new[] { ("/api/role-applications/{id}/identity", "get"),
             ("/api/role-applications/{id}/identity/{side}", "put"), ("/api/role-applications/{id}/identity/submit", "post"),
             ("/api/admin/role-applications/{id}/identity", "get"), ("/api/admin/role-applications/{id}/identity/{side}", "get"),

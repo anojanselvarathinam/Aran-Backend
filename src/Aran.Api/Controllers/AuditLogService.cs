@@ -17,8 +17,8 @@ public sealed class AuditLogService(AranDbContext db, TimeProvider clock,
         if (request.ActorUserId == Guid.Empty || request.EntityId == Guid.Empty ||
             !Enum.IsDefined(request.Module) || !Enum.IsDefined(request.Action) || !Enum.IsDefined(request.EntityType))
             throw new ValidationException("Audit identifiers and event classifications must be valid.");
-        var oldValues = AuditChangeProtection.Serialize(request.OldValues);
-        var newValues = AuditChangeProtection.Serialize(request.NewValues);
+        var oldValues = AuditChangeProtection.Serialize(request.OldValues, request.Module, request.Action, request.EntityType);
+        var newValues = AuditChangeProtection.Serialize(request.NewValues, request.Module, request.Action, request.EntityType);
         var entry = new AuditLog(request, oldValues, newValues, clock.GetUtcNow().UtcDateTime);
         cancellationToken.ThrowIfCancellationRequested();
         db.AuditLogs.Add(entry);
@@ -62,7 +62,8 @@ public sealed class AuditLogService(AranDbContext db, TimeProvider clock,
 
     private static AuditLogResponse ToResponse(AuditLog entry) => new(entry.AuditId, entry.ActorUserId,
         entry.Module, entry.Action, entry.EntityType, entry.EntityId,
-        AuditChangeProtection.Read(entry.OldValues), AuditChangeProtection.Read(entry.NewValues), entry.CreatedAt);
+        AuditChangeProtection.Read(entry.OldValues, entry.Module, entry.Action, entry.EntityType),
+        AuditChangeProtection.Read(entry.NewValues, entry.Module, entry.Action, entry.EntityType), entry.CreatedAt);
 
     private async Task CheckReaderAsync(CancellationToken ct)
     {
