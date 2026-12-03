@@ -82,6 +82,8 @@ public sealed class DeliveryService : IDeliveryService
     {
         Validate(request); var now = Utc(utcNow); var actorId = verification.ActorId; EnsureActor(actorId);
         if (verification.DeliveryId != delivery.Id || !verification.Authorized) throw new UnauthorizedAccessException("Actor is not authorized for this delivery.");
+        if (delivery.Status is DeliveryStatus.Delivered or DeliveryStatus.PartiallyDelivered or DeliveryStatus.Cancelled)
+            throw new InvalidOperationException("Terminal deliveries cannot return to active states.");
         var expected = delivery.Status switch { DeliveryStatus.PickedUp => DeliveryStatus.InTransit, DeliveryStatus.InTransit => DeliveryStatus.AwaitingConfirmation, _ => (DeliveryStatus?)null };
         if (!expected.HasValue || expected.Value != request.Status) throw new InvalidOperationException("Requested status transition is not allowed.");
         ChangeStatus(delivery, expected.Value, actorId, Normalize(request.Reason), now);
@@ -99,9 +101,11 @@ public sealed class DeliveryService : IDeliveryService
         };
         if (!expectedDestination.Id.HasValue || !expectedDestination.Type.HasValue || verification.DeliveryId != delivery.Id || !verification.DestinationVerified || verification.DestinationId != expectedDestination.Id.Value || verification.DestinationType != expectedDestination.Type.Value)
             throw new UnauthorizedAccessException("Receiving actor is not verified for the exact destination ID and type.");
+        if (string.IsNullOrWhiteSpace(request.ConfirmationOperationReference) || request.ConfirmationOperationReference.Length > 128)
+            throw new ValidationException("A nonblank confirmation reference of at most 128 characters is required.");
         var reference = request.ConfirmationOperationReference.Trim();
         var known = knownConfirmations.ToList();
-        if (known.Any(c => c.DeliveryId == delivery.Id && string.Equals(c.ConfirmationOperationReference.Trim(), reference, StringComparison.Ordinal))) throw new InvalidOperationException("Confirmation reference already exists.");
+        if (known.Any(c => c.DeliveryId == delivery.Id && string.Equals(c.ConfirmationOperationReference.Trim(), reference, StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("Confirmation reference already exists.");
         if (delivery.Confirmations.Any(c => c.DeliveryId == delivery.Id) || known.Any(c => c.DeliveryId == delivery.Id)) throw new InvalidOperationException("Ordinary final confirmation has already been recorded; discrepancy resolution is deferred.");
         var entries = request.Items!;
         var byId = entries.ToDictionary(i => i.DeliveryItemId!.Value);
@@ -179,7 +183,12 @@ public sealed class DeliveryService : IDeliveryService
             _ => false
         };
         if (!allowedType) throw new UnauthorizedAccessException("Actor type is not permitted for this route.");
-        if (actorType == DeliveryActorType.Donor && (verification.DonationId != delivery.DonationId || verification.DonationOwnerId != actorId)) throw new UnauthorizedAccessException("Donor reassignment requires verified ownership of this delivery's donation.");
+        if (actorType == DeliveryActorType.Donor &&
+            (delivery.DonationId is not Guid deliveryDonationId || deliveryDonationId == Guid.Empty ||
+             verification.DonationId is not Guid verifiedDonationId || verifiedDonationId == Guid.Empty ||
+             verification.DonationOwnerId is not Guid verifiedOwnerId || verifiedOwnerId == Guid.Empty ||
+             verifiedDonationId != deliveryDonationId || verifiedOwnerId != actorId))
+            throw new UnauthorizedAccessException("Donor reassignment requires verified ownership of this delivery's donation.");
         if (delivery.Assignments.Any(a => a.Status is DeliveryAssignmentStatus.Pending or DeliveryAssignmentStatus.Accepted)) throw new InvalidOperationException("An active assignment already exists.");
         delivery.Assignments.Add(new DeliveryAssignment { Id = Guid.NewGuid(), DeliveryId = delivery.Id, AssignedActorUserId = actorId, ActorType = actorType, AssignedByUserId = assignedBy, Status = DeliveryAssignmentStatus.Pending, AssignedAtUtc = now });
         ChangeStatus(delivery, DeliveryStatus.Assigned, assignedBy, null, now);

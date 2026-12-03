@@ -103,12 +103,12 @@ public sealed class InventoryService : IInventoryService
         EnsureActor(trustedActorUserId);
         var now = ResolveUtc(utcNow);
         EnsureBalances(inventoryItem.AvailableQuantity, inventoryItem.ReservedQuantity, inventoryItem.DistributedQuantity);
-        var operationReference = request.ReceiptOperationReference.Trim();
+        var operationReference = NormalizeOperationReference(request.ReceiptOperationReference);
 
         if (!hub.IsActive) throw new InvalidOperationException("Cannot receive stock at an inactive hub.");
-        if (hub.Id != request.ReliefHubId || inventoryItem.ReliefHubId != hub.Id)
-            throw new ValidationException("Hub and inventory item references do not match the requested hub.");
-        if (donation.Id != request.DonationId || donationItem.DonationId != donation.Id || donationItem.Id != request.DonationItemId)
+        if (request.ReliefHubId != hub.Id || inventoryItem.ReliefHubId != hub.Id)
+            throw new ValidationException("Requested hub and inventory item must match the active receiving hub.");
+        if (request.DonationId != donation.Id || request.DonationItemId != donationItem.Id || donationItem.DonationId != donation.Id)
             throw new ValidationException("Donation item does not belong to the specified donation.");
         if (donation.Status is not DonationStatus.Accepted and not DonationStatus.AwaitingReceipt and not DonationStatus.PartiallyReceived)
             throw new InvalidOperationException("Only accepted, awaiting receipt, or partially received donations may be physically received. This lifecycle rule is provisional.");
@@ -118,16 +118,18 @@ public sealed class InventoryService : IInventoryService
             throw new ValidationException("Donation item category, name, and unit must match the inventory item.");
 
         var receipts = trustedReceipts.ToList();
-        if (receipts.Any(receipt => string.Equals(receipt.ReceiptOperationReference?.Trim(), operationReference, StringComparison.Ordinal)))
+        if (receipts.Any(receipt => string.Equals(NormalizeOperationReference(receipt.ReceiptOperationReference), operationReference, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Receipt operation reference has already been used.");
 
         var relevantReceipts = receipts.Where(receipt => receipt.DonationId == donation.Id && receipt.DonationItemId == donationItem.Id).ToList();
-        if (donationItem.Quantity < 0 || relevantReceipts.Any(receipt => receipt.ReceivedQuantity < 0))
-            throw new InvalidOperationException("Donation quantity and existing cumulative receipt quantities must not be negative.");
+        if (donationItem.Quantity <= 0)
+            throw new InvalidOperationException("The original donated item quantity must be positive.");
+        if (relevantReceipts.Any(receipt => receipt.ReceivedQuantity < 0))
+            throw new InvalidOperationException("Historical received quantities for this donation item cannot be negative.");
         var alreadyReceived = relevantReceipts.Aggregate(0m, (total, receipt) => checked(total + receipt.ReceivedQuantity));
         var cumulative = checked(alreadyReceived + request.ReceivedQuantity);
         if (cumulative > donationItem.Quantity)
-            throw new InvalidOperationException("Receipt quantity exceeds the donated item quantity.");
+            throw new InvalidOperationException("Cumulative receipts cannot exceed the original donated item quantity.");
 
         var availableAfter = checked(inventoryItem.AvailableQuantity + request.ReceivedQuantity);
         EnsureBalances(availableAfter, inventoryItem.ReservedQuantity, inventoryItem.DistributedQuantity);
@@ -171,6 +173,8 @@ public sealed class InventoryService : IInventoryService
         var verification = reliefRequestVerification ?? throw new ArgumentNullException(nameof(reliefRequestVerification));
         if (verification.ReliefRequestId != request.ReliefRequestId)
             throw new ValidationException("Verified relief request does not match the requested relief request ID.");
+        if (verification.ReliefRequestId == Guid.Empty || request.ReliefRequestId != verification.ReliefRequestId || request.InventoryItemId != inventoryItem.Id)
+            throw new ValidationException("Request references must match the trusted request and inventory records.");
         if (!verification.IsApproved)
             throw new InvalidOperationException("Allocation requires server-verified approval of the relief request.");
         if (!hub.IsActive || inventoryItem.ReliefHubId != hub.Id)
@@ -183,6 +187,9 @@ public sealed class InventoryService : IInventoryService
         var availableAfter = checked(inventoryItem.AvailableQuantity - request.Quantity);
         var reservedAfter = checked(inventoryItem.ReservedQuantity + request.Quantity);
         EnsureBalances(availableAfter, reservedAfter, inventoryItem.DistributedQuantity);
+        if (checked(availableAfter + reservedAfter + inventoryItem.DistributedQuantity) !=
+            checked(inventoryItem.AvailableQuantity + inventoryItem.ReservedQuantity + inventoryItem.DistributedQuantity))
+            throw new InvalidOperationException("Allocation plan does not conserve stock.");
         var allocation = new InventoryAllocation
         {
             Id = Guid.NewGuid(),
@@ -197,6 +204,8 @@ public sealed class InventoryService : IInventoryService
         var transaction = CreateTransaction(inventoryItem, InventoryTransactionType.Allocation,
             request.Quantity, availableAfter, reservedAfter, inventoryItem.DistributedQuantity,
             operationReference, trustedActorUserId, now);
+        if (transaction.AvailableQuantityAfter != availableAfter || transaction.ReservedQuantityAfter != reservedAfter || transaction.DistributedQuantityAfter != inventoryItem.DistributedQuantity)
+            throw new InvalidOperationException("Allocation transaction snapshot does not match its planned balances.");
         return new InventoryAllocationPlan(allocation, transaction, availableAfter, reservedAfter, inventoryItem.DistributedQuantity);
     }
 
@@ -227,6 +236,8 @@ public sealed class InventoryService : IInventoryService
             throw new ValidationException("Source inventory item must belong to the source hub.");
         if (sourceItem.AvailableQuantity < request.Quantity)
             throw new InvalidOperationException("Insufficient available stock for transfer.");
+
+        // Initiating a transfer records intent only. Stock changes occur on later dispatch/receipt workflows.
 
         return new InventoryTransfer
         {
@@ -332,6 +343,13 @@ public sealed class InventoryService : IInventoryService
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 128)
             throw new ValidationException("A nonblank operation reference of at most 128 characters is required.");
+    }
+
+    private static string NormalizeOperationReference(string value)
+    {
+        ValidateOperationReference(value);
+        // Persistence must enforce uniqueness using this same trim + ordinal-ignore-case normalization.
+        return value.Trim();
     }
 
     private static DateTime ResolveUtc(DateTime? value)

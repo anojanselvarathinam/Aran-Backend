@@ -51,7 +51,7 @@ public sealed class DonationService : IDonationService
             UpdatedAtUtc = now
         };
 
-        donation.Items = request.Items.Select(item => new DonationItem
+        donation.Items = request.Items!.Select(item => new DonationItem
         {
             Id = Guid.NewGuid(),
             DonationId = donation.Id,
@@ -92,37 +92,27 @@ public sealed class DonationService : IDonationService
             return;
         }
 
-        if (request.DonorName is not null) donation.DonorName = request.DonorName;
-        if (request.DonorPhone is not null) donation.DonorPhone = request.DonorPhone;
-        if (request.DonorEmail is not null) donation.DonorEmail = request.DonorEmail;
-        if (request.CollectionAddress is not null)
+        var donorName = request.DonorName ?? donation.DonorName;
+        var donorPhone = request.DonorPhone ?? donation.DonorPhone;
+        var donorEmail = request.ClearEmail ? null : request.DonorEmail ?? donation.DonorEmail;
+        var collectionAddress = request.CollectionAddress ?? donation.CollectionAddress;
+        var collectionLatitude = request.CollectionAddress is not null && !request.CollectionLatitude.HasValue ? null : request.CollectionLatitude ?? donation.CollectionLatitude;
+        var collectionLongitude = request.CollectionAddress is not null && !request.CollectionLongitude.HasValue ? null : request.CollectionLongitude ?? donation.CollectionLongitude;
+        var deliveryMethod = request.DeliveryMethod ?? donation.DeliveryMethod;
+        var items = request.Items?.Select(item => new DonationItem
         {
-            donation.CollectionAddress = request.CollectionAddress;
-            if (!request.CollectionLatitude.HasValue)
-            {
-                donation.CollectionLatitude = null;
-                donation.CollectionLongitude = null;
-            }
-        }
-        if (request.CollectionLatitude.HasValue)
-        {
-            donation.CollectionLatitude = request.CollectionLatitude;
-            donation.CollectionLongitude = request.CollectionLongitude;
-        }
-        if (request.DeliveryMethod.HasValue) donation.DeliveryMethod = request.DeliveryMethod.Value;
-        if (request.Items is not null)
-        {
-            donation.Items = request.Items.Select(item => new DonationItem
-            {
-                Id = Guid.NewGuid(),
-                DonationId = donation.Id,
-                Category = item.Category!.Value,
-                Name = item.Name,
-                Quantity = item.Quantity,
-                UnitOfMeasurement = item.UnitOfMeasurement,
-                Description = item.Description
-            }).ToList();
-        }
+            Id = Guid.NewGuid(), DonationId = donation.Id, Category = item.Category!.Value,
+            Name = item.Name, Quantity = item.Quantity, UnitOfMeasurement = item.UnitOfMeasurement, Description = item.Description
+        }).ToList();
+
+        donation.DonorName = donorName;
+        donation.DonorPhone = donorPhone;
+        donation.DonorEmail = donorEmail;
+        donation.CollectionAddress = collectionAddress;
+        donation.CollectionLatitude = collectionLatitude;
+        donation.CollectionLongitude = collectionLongitude;
+        donation.DeliveryMethod = deliveryMethod;
+        if (items is not null) donation.Items = items;
 
         donation.UpdatedAtUtc = now;
     }
@@ -201,14 +191,28 @@ public sealed class DonationService : IDonationService
         if (!Validator.TryValidateObject(instance, context, results, validateAllProperties: true))
             throw new ValidationException(string.Join(" ", results.Select(result => result.ErrorMessage)));
 
-        var nestedItems = instance switch
+        IEnumerable<DonationItemRequest>? nestedItems = instance switch
         {
             CreateDonationRequest create => create.Items,
             UpdateDonationRequest update => update.Items ?? [],
             _ => []
         };
 
-        foreach (var item in nestedItems)
+        if (instance is CreateDonationRequest)
+        {
+            if (nestedItems is null)
+                throw new ValidationException("Donation items are required.");
+
+            var creationItems = nestedItems.ToList();
+            if (creationItems.Count == 0)
+                throw new ValidationException("At least one donation item is required.");
+
+            nestedItems = creationItems;
+        }
+
+        var validatedItems = nestedItems ?? Enumerable.Empty<DonationItemRequest>();
+
+        foreach (var item in validatedItems)
         {
             if (item is null)
                 throw new ValidationException("Donation items cannot contain null entries.");

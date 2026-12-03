@@ -8,22 +8,23 @@ public class CreateDeliveryRequest : IValidatableObject
     [Required, EnumDataType(typeof(DeliveryRouteType))]
     public DeliveryRouteType? RouteType { get; set; }
 
-    public Guid? DonationId { get; set; }
-    public Guid? InventoryTransferId { get; set; }
-    public Guid? ReliefRequestId { get; set; }
-    public Guid? SourceReliefHubId { get; set; }
-    public Guid? DestinationReliefHubId { get; set; }
-    public Guid? DestinationShelterId { get; set; }
-    public Guid? IntendedAssigneeUserId { get; set; }
+    [NonEmptyGuid] public Guid? DonationId { get; set; }
+    [NonEmptyGuid] public Guid? InventoryTransferId { get; set; }
+    [NonEmptyGuid] public Guid? ReliefRequestId { get; set; }
+    [NonEmptyGuid] public Guid? SourceReliefHubId { get; set; }
+    [NonEmptyGuid] public Guid? DestinationReliefHubId { get; set; }
+    [NonEmptyGuid] public Guid? DestinationShelterId { get; set; }
+    [NonEmptyGuid] public Guid? IntendedAssigneeUserId { get; set; }
     public DeliveryActorType? IntendedAssigneeType { get; set; }
 
     [Required, MinLength(1)]
-    public List<CreateDeliveryItemRequest> Items { get; set; } = [];
+    public List<CreateDeliveryItemRequest>? Items { get; set; } = [];
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (Items is null) yield return new ValidationResult("Delivery items are required.", [nameof(Items)]);
         var items = Items ?? [];
+        if (items.Count == 0) yield return new ValidationResult("At least one delivery item is required.", [nameof(Items)]);
         foreach (var (name, id) in References())
             if (id == Guid.Empty) yield return new ValidationResult($"{name} cannot be an empty GUID.", [name]);
 
@@ -132,11 +133,13 @@ public class DeliveryAcceptanceRequest : IValidatableObject
 public class DeliveryPickupRequest : IValidatableObject
 {
     [Required, MinLength(1)]
-    public List<DeliveryPickupItemRequest> Items { get; set; } = [];
+    public List<DeliveryPickupItemRequest>? Items { get; set; } = [];
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (Items is null || Items.Any(item => item is null))
+        if (Items is null || Items.Count == 0)
+            yield return new ValidationResult("At least one pickup item is required.", [nameof(Items)]);
+        if (Items?.Any(item => item is null) == true)
             yield return new ValidationResult("Pickup items cannot contain null entries.", [nameof(Items)]);
         var ids = (Items ?? []).Where(item => item is not null).Select(item => item.DeliveryItemId).ToList();
         if (ids.Distinct().Count() != ids.Count)
@@ -174,14 +177,16 @@ public class ConfirmDeliveryRequest : IValidatableObject
     public string ConfirmationOperationReference { get; set; } = string.Empty;
 
     [Required, MinLength(1)]
-    public List<DeliveryConfirmationItemRequest> Items { get; set; } = [];
+    public List<DeliveryConfirmationItemRequest>? Items { get; set; } = [];
 
     [StringLength(1000)]
     public string? DiscrepancyNotes { get; set; }
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (Items is null || Items.Any(item => item is null))
+        if (Items is null || Items.Count == 0)
+            yield return new ValidationResult("At least one confirmation item is required.", [nameof(Items)]);
+        if (Items?.Any(item => item is null) == true)
             yield return new ValidationResult("Confirmation items cannot contain null entries.", [nameof(Items)]);
         var ids = (Items ?? []).Where(item => item is not null).Select(item => item.DeliveryItemId).ToList();
         if (ids.Distinct().Count() != ids.Count)

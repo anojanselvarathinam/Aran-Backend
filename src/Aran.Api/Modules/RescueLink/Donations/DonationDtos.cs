@@ -26,14 +26,17 @@ public class CreateDonationRequest : IValidatableObject
     public DonationDeliveryMethod? DeliveryMethod { get; set; }
 
     [Required, MinLength(1)]
-    public List<DonationItemRequest> Items { get; set; } = [];
+    public List<DonationItemRequest>? Items { get; set; } = [];
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (CollectionLatitude.HasValue != CollectionLongitude.HasValue)
             yield return new ValidationResult("Latitude and longitude must be supplied together.", [nameof(CollectionLatitude), nameof(CollectionLongitude)]);
 
-        if (Items.Any(item => item is null))
+        if (Items is null || Items.Count == 0)
+            yield return new ValidationResult("At least one donation item is required.", [nameof(Items)]);
+
+        if (Items?.Any(item => item is null) == true)
             yield return new ValidationResult("Donation items cannot contain null entries.", [nameof(Items)]);
     }
 }
@@ -69,6 +72,8 @@ public class UpdateDonationRequest : IValidatableObject
     [EmailAddress, StringLength(254)]
     public string? DonorEmail { get; set; }
 
+    public bool ClearEmail { get; set; }
+
     [StringLength(500), NotWhitespace]
     public string? CollectionAddress { get; set; }
 
@@ -90,6 +95,9 @@ public class UpdateDonationRequest : IValidatableObject
         if (Withdraw == true && HasEdits())
             yield return new ValidationResult("Withdrawal cannot be combined with donation edits.", [nameof(Withdraw)]);
 
+        if (ClearEmail && DonorEmail is not null)
+            yield return new ValidationResult("ClearEmail cannot be combined with a supplied email.", [nameof(ClearEmail), nameof(DonorEmail)]);
+
         if (Withdraw != true && !HasEdits())
             yield return new ValidationResult("Supply at least one editable property or set Withdraw to true.");
 
@@ -104,7 +112,7 @@ public class UpdateDonationRequest : IValidatableObject
     }
 
     private bool HasEdits() =>
-        DonorName is not null || DonorPhone is not null || DonorEmail is not null ||
+        DonorName is not null || DonorPhone is not null || DonorEmail is not null || ClearEmail ||
         CollectionAddress is not null || CollectionLatitude.HasValue || CollectionLongitude.HasValue ||
         DeliveryMethod.HasValue || Items is not null;
 }
