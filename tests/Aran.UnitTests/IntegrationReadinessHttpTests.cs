@@ -32,11 +32,13 @@ public sealed class IntegrationReadinessHttpTests
             using var preflight = new HttpRequestMessage(HttpMethod.Options, "/protected");
             preflight.Headers.TryAddWithoutValidation("Origin", origin);
             preflight.Headers.TryAddWithoutValidation("Access-Control-Request-Method", "GET");
-            preflight.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "authorization,content-type");
+            preflight.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "authorization,content-type,cache-control");
             using var preflightResponse = await client.SendAsync(preflight);
             Assert.Equal(HttpStatusCode.NoContent, preflightResponse.StatusCode);
             Assert.Equal(origin, preflightResponse.Headers.GetValues("Access-Control-Allow-Origin").Single());
             Assert.Contains("authorization", preflightResponse.Headers.GetValues("Access-Control-Allow-Headers").Single(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("content-type", preflightResponse.Headers.GetValues("Access-Control-Allow-Headers").Single(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cache-control", preflightResponse.Headers.GetValues("Access-Control-Allow-Headers").Single(), StringComparison.OrdinalIgnoreCase);
 
             using var denied = new HttpRequestMessage(HttpMethod.Get, "/protected");
             denied.Headers.TryAddWithoutValidation("Origin", origin);

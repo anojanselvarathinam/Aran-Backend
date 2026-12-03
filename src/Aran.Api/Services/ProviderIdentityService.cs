@@ -36,7 +36,7 @@ public sealed record ProviderIdentityResponse(Guid ApplicationId, string Status,
 public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock, IHttpContextAccessor http,
     IAuthorizationService authorization, IPrivateNicStorage storage, IConfiguration configuration, IAuditLogWriter audit)
 {
-    private int MaximumBytes => configuration.GetValue("ProviderIdentity:MaxImageBytes", 5 * 1024 * 1024);
+    private int MaximumBytes => configuration.GetValue("ProviderIdentity:MaxImageBytes", 10 * 1024 * 1024);
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private Guid UserId()
     {
@@ -113,6 +113,7 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
             throw new ProviderIdentityConflictException("A submitted identity case requires an Admin correction request before replacement.");
         if (digest == (side == "front" ? item.BackSha256 : item.FrontSha256))
             throw new ValidationException("Front and back images must be different.");
+        var previousKey = side == "front" ? item.FrontStorageKey : item.BackStorageKey;
         await storage.PutAsync(key, bytes, contentType, ct);
         try
         {
@@ -128,6 +129,11 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
         {
             try { await storage.DeleteAsync(key, CancellationToken.None); } catch { /* orphan cleanup requires operations */ }
             throw;
+        }
+        if (previousKey is not null)
+        {
+            try { await storage.DeleteAsync(previousKey, CancellationToken.None); }
+            catch { /* The new document is committed; orphan cleanup requires operations. */ }
         }
         return Response(item) with { ReviewedBy = null };
     }

@@ -117,7 +117,15 @@ public static class DependencyInjection
         services.TryAddScoped<AuditLogService>();
         services.TryAddScoped<IAuditLogWriter>(provider => provider.GetRequiredService<AuditLogService>());
         services.AddScoped<RoleApplicationService>();
-        services.TryAddSingleton<IPrivateNicStorage, UnavailablePrivateNicStorage>();
+        services.AddHttpClient<SupabasePrivateNicStorage>();
+        services.TryAddScoped<IPrivateNicStorage>(provider =>
+        {
+            var configuration = provider.GetRequiredService<IConfiguration>();
+            return string.IsNullOrWhiteSpace(configuration["ProviderIdentity:Storage:Url"]) ||
+                   string.IsNullOrWhiteSpace(configuration["ProviderIdentity:Storage:SecretKey"])
+                ? new UnavailablePrivateNicStorage()
+                : provider.GetRequiredService<SupabasePrivateNicStorage>();
+        });
         services.AddScoped<ProviderIdentityService>();
         services.AddScoped<IRoleApplicationService>(provider => provider.GetRequiredService<RoleApplicationService>());
         services.AddScoped<IRoleApplicationReviewService>(provider => provider.GetRequiredService<RoleApplicationService>());
