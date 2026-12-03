@@ -1,6 +1,305 @@
+using Aran.Api.Infrastructure.Persistence.Configurations;
+using Aran.Api.Infrastructure.Persistence.Entities;
+using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.ServiceCategories;
+using Aran.Api.Modules.RescueLink.DisasterInformation.Models;
+using Aran.Api.Modules.RescueLink.Relief;
+using Aran.Api.Modules.RescueLink.Shelters;
+using Microsoft.EntityFrameworkCore;
+
 namespace Aran.Api.Infrastructure.Persistence;
 
-// TODO: Implement the EF Core database context after EF Core and Npgsql are installed.
-public class AranDbContext
+public class AranDbContext : DbContext
 {
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<RoleApplication> RoleApplications => Set<RoleApplication>();
+    // NearFix Entities
+    public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
+    public DbSet<Provider> Providers => Set<Provider>();
+    public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
+    public DbSet<ServiceCatalogEntry> Services => Set<ServiceCatalogEntry>();
+    public DbSet<ServiceLabourChargeVersion> ServiceLabourChargeVersions => Set<ServiceLabourChargeVersion>();
+    public DbSet<ProviderServiceRegistration> ProviderServices => Set<ProviderServiceRegistration>();
+    public DbSet<ProviderInactivityReminder> ProviderInactivityReminders => Set<ProviderInactivityReminder>();
+    public DbSet<ProviderReminderAttempt> ProviderReminderAttempts => Set<ProviderReminderAttempt>();
+    public DbSet<ProviderReactivationRequest> ProviderReactivationRequests => Set<ProviderReactivationRequest>();
+    public DbSet<Booking> Bookings => Set<Booking>();
+    public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
+    public DbSet<BookingStatusHistory> BookingStatusHistory => Set<BookingStatusHistory>();
+    public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<JobStatusHistory> JobStatusHistory => Set<JobStatusHistory>();
+    public DbSet<ArrivalReport> ArrivalReports => Set<ArrivalReport>();
+    public DbSet<CompletionReview> CompletionReviews => Set<CompletionReview>();
+    public DbSet<JobIssue> JobIssues => Set<JobIssue>();
+    public DbSet<JobResolution> JobResolutions => Set<JobResolution>();
+    public DbSet<StartWorkRequest> StartWorkRequests => Set<StartWorkRequest>();
+    public DbSet<StartWorkRequestHistory> StartWorkRequestHistory => Set<StartWorkRequestHistory>();
+    public DbSet<TransportSetting> TransportSettings => Set<TransportSetting>();
+    public DbSet<JobFinancialAmount> JobFinancialAmounts => Set<JobFinancialAmount>();
+    public DbSet<CommissionRateVersion> CommissionRateVersions => Set<CommissionRateVersion>();
+    public DbSet<JobPayment> JobPayments => Set<JobPayment>();
+    public DbSet<CommissionAllocation> CommissionAllocations => Set<CommissionAllocation>();
+    public DbSet<JobRating> JobRatings => Set<JobRating>();
+    public DbSet<JobRatingModeration> JobRatingModeration => Set<JobRatingModeration>();
+    public DbSet<NearFixComplaint> NearFixComplaints => Set<NearFixComplaint>();
+    public DbSet<NearFixComplaintHistory> NearFixComplaintHistory => Set<NearFixComplaintHistory>();
+
+    // Authentication Entities
+    public DbSet<User> Users => Set<User>();
+    public DbSet<Role> Roles => Set<Role>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
+    public DbSet<UserCredential> UserCredentials => Set<UserCredential>();
+    public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+    public DbSet<EmailOtpChallenge> EmailOtpChallenges => Set<EmailOtpChallenge>();
+    public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
+    public DbSet<AdminSessionRefreshToken> AdminSessionRefreshTokens => Set<AdminSessionRefreshToken>();
+
+    // RescueLink Entities
+    public DbSet<DisasterInformation> Disasters => Set<DisasterInformation>();
+    public DbSet<DisasterPreparednessGuidance> PreparednessGuidance => Set<DisasterPreparednessGuidance>();
+    public DbSet<Shelter> Shelters => Set<Shelter>();
+    public DbSet<EvacuationGuidance> EvacuationGuidance => Set<EvacuationGuidance>();
+    public DbSet<ReliefRequest> ReliefRequests => Set<ReliefRequest>();
+    public DbSet<ReliefRequestItem> ReliefRequestItems => Set<ReliefRequestItem>();
+    public DbSet<ReliefRequestStatusHistory> ReliefRequestStatusHistory => Set<ReliefRequestStatusHistory>();
+
+    public AranDbContext(DbContextOptions<AranDbContext> options)
+        : base(options)
+    {
+    }
+
+    public override int SaveChanges() => SaveChanges(acceptAllChangesOnSuccess: true);
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        ProtectAuditHistory();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        => SaveChangesAsync(acceptAllChangesOnSuccess: true, cancellationToken);
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ProtectAuditHistory();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void ProtectAuditHistory()
+    {
+        foreach (var entry in ChangeTracker.Entries<NearFixComplaintHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Complaint history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<NearFixComplaint>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Deleted || entry.State is EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                    (nameof(NearFixComplaint.Status) or nameof(NearFixComplaint.FinalResponse)
+                    or nameof(NearFixComplaint.UpdatedAtUtc))))
+                throw new InvalidOperationException("Original complaint content cannot be changed or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobRatingModeration>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Rating moderation history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobRating>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Deleted || entry.State is EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                    (nameof(JobRating.PublishedAtUtc) or nameof(JobRating.ModerationStatus)
+                    or nameof(JobRating.ReportedAtUtc) or nameof(JobRating.ReportedByUserId)
+                    or nameof(JobRating.ReportReason))))
+                throw new InvalidOperationException("Submitted ratings cannot be changed or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobStatusHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobResolution>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job resolutions cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<JobIssue>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing job issues cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<StartWorkRequestHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing start request history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<CommissionRateVersion>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Commission rate history cannot be modified or deleted.");
+        }
+        foreach (var entry in ChangeTracker.Entries<CommissionAllocation>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Commission allocations cannot be modified or deleted.");
+        }
+        // Tracked EF operations only. Raw SQL, bulk operations and database privileges
+        // require separate database-level enforcement after migration reconciliation.
+        foreach (var entry in ChangeTracker.Entries<AuditLog>())
+        {
+            // Check audit entries even when the caller disabled automatic change detection.
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("Existing audit records cannot be modified or deleted.");
+        }
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
+        modelBuilder.ApplyConfiguration(new NotificationConfiguration());
+        modelBuilder.ApplyConfiguration(new RoleApplicationConfiguration());
+
+        // NearFix category collation
+        modelBuilder.HasCollation(
+            "nearfix",
+            ServiceCategoryConfiguration.NameCollation,
+            locale: "und-u-ks-level2",
+            provider: "icu",
+            deterministic: false);
+
+        // NearFix configurations
+        modelBuilder.ApplyConfiguration(new ServiceCategoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
+        modelBuilder.ApplyConfiguration(new ServiceLabourChargeVersionConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderServiceRegistrationConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new JobConfiguration());
+        modelBuilder.ApplyConfiguration(new JobStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ArrivalReportConfiguration());
+        modelBuilder.ApplyConfiguration(new CompletionReviewConfiguration());
+        modelBuilder.ApplyConfiguration(new JobIssueConfiguration());
+        modelBuilder.ApplyConfiguration(new JobResolutionConfiguration());
+        modelBuilder.ApplyConfiguration(new StartWorkRequestConfiguration());
+        modelBuilder.ApplyConfiguration(new StartWorkRequestHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new TransportSettingConfiguration());
+        modelBuilder.ApplyConfiguration(new JobFinancialAmountConfiguration());
+        modelBuilder.ApplyConfiguration(new CommissionRateVersionConfiguration());
+        modelBuilder.ApplyConfiguration(new JobPaymentConfiguration());
+        modelBuilder.ApplyConfiguration(new CommissionAllocationConfiguration());
+        modelBuilder.ApplyConfiguration(new JobRatingConfiguration());
+        modelBuilder.ApplyConfiguration(new JobRatingModerationConfiguration());
+        modelBuilder.ApplyConfiguration(new NearFixComplaintConfiguration());
+        modelBuilder.ApplyConfiguration(new NearFixComplaintHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderInactivityReminderConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderReminderAttemptConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderReactivationRequestConfiguration());
+
+        // Authentication configurations
+        modelBuilder.ApplyConfiguration(new UserConfiguration());
+        modelBuilder.ApplyConfiguration(new RoleConfiguration());
+        modelBuilder.ApplyConfiguration(new UserRoleConfiguration());
+        modelBuilder.ApplyConfiguration(new UserCredentialConfiguration());
+        modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
+        modelBuilder.ApplyConfiguration(new EmailOtpChallengeConfiguration());
+        modelBuilder.ApplyConfiguration(new AdminSessionConfiguration());
+        modelBuilder.ApplyConfiguration(new AdminSessionRefreshTokenConfiguration());
+
+        ConfigureRescueLink(modelBuilder);
+    }
+
+    private static void ConfigureRescueLink(ModelBuilder modelBuilder)
+    {
+        var disaster = modelBuilder.Entity<DisasterInformation>();
+        disaster.Property(x => x.TitleEnglish).HasMaxLength(200).IsRequired();
+        disaster.Property(x => x.TitleSinhala).HasMaxLength(200).IsRequired();
+        disaster.Property(x => x.TitleTamil).HasMaxLength(200).IsRequired();
+        disaster.Property(x => x.ContentEnglish).HasMaxLength(10000).IsRequired();
+        disaster.Property(x => x.ContentSinhala).HasMaxLength(10000).IsRequired();
+        disaster.Property(x => x.ContentTamil).HasMaxLength(10000).IsRequired();
+        disaster.Property(x => x.Category).HasMaxLength(100).IsRequired();
+        disaster.Property(x => x.SourceAttribution).HasMaxLength(500).IsRequired();
+        disaster.Property(x => x.VerificationStatus).HasConversion<int>();
+        disaster.Property(x => x.PublicationStatus).HasConversion<int>();
+        disaster.HasIndex(x => new { x.PublicationStatus, x.VerificationStatus, x.ExpiresAt });
+
+        var preparedness = modelBuilder.Entity<DisasterPreparednessGuidance>();
+        preparedness.Property(x => x.TitleEnglish).HasMaxLength(200).IsRequired();
+        preparedness.Property(x => x.TitleSinhala).HasMaxLength(200).IsRequired();
+        preparedness.Property(x => x.TitleTamil).HasMaxLength(200).IsRequired();
+        preparedness.Property(x => x.ContentEnglish).HasMaxLength(10000).IsRequired();
+        preparedness.Property(x => x.ContentSinhala).HasMaxLength(10000).IsRequired();
+        preparedness.Property(x => x.ContentTamil).HasMaxLength(10000).IsRequired();
+        preparedness.Property(x => x.Category).HasMaxLength(100).IsRequired();
+        preparedness.Property(x => x.SourceAttribution).HasMaxLength(500).IsRequired();
+        preparedness.Property(x => x.VerificationStatus).HasConversion<int>();
+        preparedness.Property(x => x.PublicationStatus).HasConversion<int>();
+        preparedness.HasOne(x => x.DisasterInformation)
+            .WithMany(x => x.PreparednessGuidance)
+            .HasForeignKey(x => x.DisasterInformationId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var shelter = modelBuilder.Entity<Shelter>();
+        shelter.Property(x => x.Name).HasMaxLength(200).IsRequired();
+        shelter.Property(x => x.Address).HasMaxLength(1000);
+        shelter.Property(x => x.ContactName).HasMaxLength(100);
+        shelter.Property(x => x.ContactPhone).HasMaxLength(30);
+        shelter.Property(x => x.SourceAttribution).HasMaxLength(500).IsRequired();
+        shelter.Property(x => x.FacilitiesJson).HasColumnType("text");
+        shelter.ToTable(t => t.HasCheckConstraint("CK_Shelter_Capacity", "\"AvailablePlaces\" <= \"Capacity\""));
+        shelter.HasOne(x => x.EvacuationGuidance)
+            .WithOne(x => x.Shelter)
+            .HasForeignKey<EvacuationGuidance>(x => x.ShelterId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        var guidance = modelBuilder.Entity<EvacuationGuidance>();
+        guidance.Property(x => x.ContentEnglish).HasMaxLength(5000).IsRequired();
+        guidance.Property(x => x.ContentSinhala).HasMaxLength(5000).IsRequired();
+        guidance.Property(x => x.ContentTamil).HasMaxLength(5000).IsRequired();
+        guidance.Property(x => x.SourceAttribution).HasMaxLength(500).IsRequired();
+        guidance.HasIndex(x => x.ShelterId).IsUnique();
+
+        var relief = modelBuilder.Entity<ReliefRequest>();
+        relief.Property(x => x.OwnerId).HasMaxLength(200).IsRequired();
+        relief.Property(x => x.LocationDescription).HasMaxLength(1000).IsRequired();
+        relief.Property(x => x.AdminNotes).HasMaxLength(2000);
+        relief.Property(x => x.Urgency).HasConversion<int>();
+        relief.Property(x => x.Status).HasConversion<int>();
+        relief.HasIndex(x => new { x.OwnerId, x.CreatedAt });
+        relief.HasIndex(x => new { x.Status, x.Urgency, x.CreatedAt });
+        relief.HasMany(x => x.Items).WithOne(x => x.ReliefRequest).HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Cascade);
+        relief.HasMany(x => x.StatusHistory).WithOne(x => x.ReliefRequest).HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Cascade);
+
+        var item = modelBuilder.Entity<ReliefRequestItem>();
+        item.Property(x => x.Category).HasMaxLength(100).IsRequired();
+        item.Property(x => x.ItemName).HasMaxLength(200).IsRequired();
+        item.Property(x => x.Unit).HasMaxLength(30).IsRequired();
+        item.Property(x => x.Quantity).HasPrecision(12, 2);
+
+        var history = modelBuilder.Entity<ReliefRequestStatusHistory>();
+        history.Property(x => x.ChangedBy).HasMaxLength(200).IsRequired();
+        history.Property(x => x.Note).HasMaxLength(1000);
+        history.Property(x => x.PreviousStatus).HasConversion<int?>();
+        history.Property(x => x.NewStatus).HasConversion<int>();
+        history.HasIndex(x => new { x.ReliefRequestId, x.ChangedAt });
+    }
 }

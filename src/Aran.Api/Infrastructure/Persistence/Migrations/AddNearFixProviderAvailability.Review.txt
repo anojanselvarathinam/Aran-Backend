@@ -1,0 +1,139 @@
+NEARFIX PROVIDER AVAILABILITY - PREPARED, NOT DEPLOYED
+
+Branch: feature/nearfix-providers
+Migration: 20261128190230_AddNearFixProviderAvailability
+Predecessor: 20261128175124_AddNearFixProviderServiceCoverage
+
+API contracts
+GET /api/providers/me/availability: authenticated NearFix provider; returns
+{ providerId, status: Available|Busy|Offline } when job state is authoritative.
+PUT /api/providers/me/availability: { status: "Available"|"Offline" }; only
+verified, active owners with active persisted accounts and roles can change it.
+Busy input or other values return 400. Active work returns 409; unavailable job
+state returns 503. Offline starts or retains a UTC inactivity cycle. Available
+clears the cycle. No Booking/Jobs records are written.
+GET /api/providers/{id}/availability: public for active Verified providers;
+404 for nonpublic providers and 503 if job state is unavailable.
+GET /api/providers/me/active-job: returns providerId and authoritative activeJobId,
+including null for confirmed no active job. Unavailable job state returns 503.
+POST /api/providers/me/inactivity-confirmation: confirms a submitted reminder,
+keeps Offline and starts a new cycle. A repeat after confirmation is a no-op.
+POST /api/providers/me/reactivation-request: inactive providers deactivated for
+Inactivity alone may request review; duplicate pending requests return the same
+request. Submission does not reactivate the provider.
+GET /api/admin/providers/reactivation-requests: persisted SharedAdmin, paged.
+PATCH /api/admin/providers/reactivation-requests/{id}/approve and /reject:
+persisted SharedAdmin reviews once. Rejection requires notes. Approval rechecks
+verification, account/role, inactivity reason/cycle and authoritative absence of
+active work, then reactivates Offline. Other deactivation reasons are excluded.
+Public availability responses expose only providerId/status, not coordinates,
+user identity or job details. Responses are no-store.
+
+Job-state and discovery boundary
+IProviderJobState has explicit known/unavailable results. The production adapter
+returns unavailable until Booking/Jobs supplies an authoritative implementation.
+It must enforce one accepted active job across all services and use the provider
+row lock in the same transaction for acceptance, completion and availability
+transitions. That invariant cannot be proven by this module alone. Unknown state
+never becomes Available or Busy and blocks mutations, reminders and deactivation.
+Discovery excludes Offline/Unknown/inactive/unverified providers. Known Available
+precedes known Busy, then raw Haversine distance and stable name/ID ordering within
+each group before pagination. Category counts also exclude Offline and Unknown.
+Coverage and category filters remain. Nearby responses
+now include availability and IsAvailable; general search has availability.
+The existing boolean is_available remains the manual preference, while Busy is
+derived only from active job state. It is not a second mutable Busy flag.
+Without a production job adapter, discovery returns no eligible providers. This
+is intentional fail-closed behavior, not a claim that no jobs exist.
+
+Reminder and worker boundary
+ProviderInactivityWorker uses existing ASP.NET Core hosting, registered but disabled
+by default (NearFix:Inactivity:Enabled=false). It also refuses to run outside
+Production, including tests and Development. Poll interval is clamped to 30..86400
+seconds, processing batch size to 1..1000. It rechecks state in serializable
+transactions and locks the provider row before processing. Tests call the processor
+directly with synthetic job state, clock and reminder sender; no real mail is sent.
+After 14 continuous UTC days Offline, the processor persists a cycle-unique reminder
+and attempt claim before calling the existing SMTP service. A successful submission
+persists SubmittedAtUtc and starts a seven-day response deadline; submission does
+not prove recipient receipt. Confirmed cycles do not deactivate. Failed known
+non-submissions retry at one/two-hour backoff, at most three attempts. SMTP failures
+can be ambiguous, so the existing sender maps them to Uncertain and never retries
+that cycle automatically. A crash after claim also leaves Sending/Started; this
+requires manual reconciliation, never an automatic resend or deactivation. These
+choices favor no duplicate reminder/deactivation over guaranteed delivery.
+After seven days without confirmation, only the NearFix provider profile is set
+inactive, and only after a fresh authoritative no-active-work check. Customer
+accounts and history are untouched. No SMTP call was made outside synthetic tests.
+
+Database/security review
+Up adds nullable offline_since_utc, inactivity_cycle_id and deactivation_reason
+to nearfix.providers, without defaults/backfill. Legacy providers remain untimed
+and are not automatically enrolled in inactivity processing. Two provider checks
+require a paired cycle/timestamp and constrain deactivation reason. Three new
+tables preserve reminder, attempt and reactivation review history. Unique
+(provider_id, cycle_id), (reminder_id, number), and pending request indexes block
+duplicate cycles/attempts/requests. FKs use RESTRICT and status/check constraints
+guard state transitions. Up includes PostgreSQL owner/BYPASSRLS and predecessor
+preflight, enables RLS without policies on new tables, revokes direct client ACLs,
+and verifies no client table/column privilege is reachable via known Supabase roles.
+Existing provider-table grants/RLS are not altered; new columns inherit its ACL.
+Live provider-table permissions must be verified before deployment. The previous
+Authentication/Common Backend migration reconciliation also remains prerequisite.
+Down drops lifecycle tables, checks and columns; it destroys history and was not run.
+The generated Up/Down SQL and EF history changes are transactional. No shared DB
+connection, migration application or actual PostgreSQL enforcement test occurred.
+
+Verification
+Automated tests use synthetic SQLite, in-process TestServer/JWT and a fake sender.
+The concurrent-claim test pauses one sender after the durable claim and confirms
+that a second processor cannot submit a duplicate reminder in the same cycle.
+SQLite and generated-SQL inspection do not establish PostgreSQL RLS, row-lock or
+serialization behavior. Production Booking/Jobs and SMTP submission are untested.
+
+Created files (16)
+src/Aran.Api/Infrastructure/Persistence/Configurations/ProviderInactivityConfiguration.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/20261128190230_AddNearFixProviderAvailability.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/20261128190230_AddNearFixProviderAvailability.Designer.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderAvailability.Down.sql
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderAvailability.Review.txt
+src/Aran.Api/Infrastructure/Persistence/Migrations/AddNearFixProviderAvailability.Up.sql
+src/Aran.Api/Modules/NearFix/Providers/ProviderAvailabilityController.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderAvailabilityService.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderAvailabilityStore.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderInactivity.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderInactivityProcessor.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderInactivityWorker.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderJobState.cs
+tests/Aran.UnitTests/ProviderAvailabilityMigrationTests.cs
+tests/Aran.UnitTests/ProviderAvailabilityTests.cs
+tests/Aran.UnitTests/SyntheticProviderJobState.cs
+
+Modified files (15)
+src/Aran.Api/Configuration/DependencyInjection.cs
+src/Aran.Api/Infrastructure/Persistence/AranDbContext.cs
+src/Aran.Api/Infrastructure/Persistence/Configurations/ProviderConfiguration.cs
+src/Aran.Api/Infrastructure/Persistence/Migrations/AranDbContextModelSnapshot.cs
+src/Aran.Api/Modules/NearFix/Providers/Provider.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderDtos.cs
+src/Aran.Api/Modules/NearFix/Providers/ProviderService.cs
+src/Aran.Api/Modules/NearFix/ServiceDiscovery/ServiceDiscoveryDtos.cs
+src/Aran.Api/Modules/NearFix/ServiceDiscovery/ServiceDiscoveryService.cs
+tests/Aran.UnitTests/ProviderServiceCatalogTests.cs
+tests/Aran.UnitTests/ProviderServiceCoverageMigrationTests.cs
+tests/Aran.UnitTests/ProviderServiceCoverageTests.cs
+tests/Aran.UnitTests/ProviderTests.cs
+tests/Aran.UnitTests/ServiceCategoryTests.cs
+tests/Aran.UnitTests/ServiceDiscoveryTests.cs
+
+Final verification (2026-11-29)
+Solution build: passed, 0 errors, 1 NU1900 warning because NuGet vulnerability
+metadata was unreachable. No package or tool version changed.
+Full automated suite: 446 passed, 0 failed, 0 skipped, exit code 0.
+Focused availability/discovery suite: 29 passed, 0 failed, 0 skipped.
+Isolated OpenAPI test verifies all six provider and three admin routes.
+EF pending-model check: no changes since last migration, exit code 0.
+Up/Down SQL generated offline, reviewed, and not executed.
+Git diff whitespace checks and untracked-file final-newline checks passed.
+No folders, Git index/refs, credentials, shared database, or real email changed.
+TRX: C:\Users\HP\AppData\Local\Temp\aran-provider-availability-results\provider-availability-delivery.trx
