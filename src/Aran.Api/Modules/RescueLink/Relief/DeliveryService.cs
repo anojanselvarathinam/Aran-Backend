@@ -1,18 +1,340 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
+using Aran.Api.Common;
+using Aran.Api.Infrastructure.Auditing;
+using Aran.Api.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Aran.Api.Modules.RescueLink.Donations;
 
 namespace Aran.Api.Modules.RescueLink.Relief;
 
-/// <summary>Persistence-independent delivery rules. Public operations are deferred until authorization and persistence exist.</summary>
-public sealed class DeliveryService : IDeliveryService
+/// <summary>Delivery application service. Unsupported role and receipt paths fail closed.</summary>
+public sealed class DeliveryService(
+    IDeliveryRepository repository,
+    IDonationRepository donations,
+    AranDbContext db,
+    IHttpContextAccessor httpContextAccessor,
+    IAuthorizationService authorization,
+    IModuleAudit audit,
+    TimeProvider clock) : IDeliveryService
 {
-    public Task<DeliveryResponse> AdminCreateDeliveryAsync(CreateDeliveryRequest request, Guid trustedAdminUserId, CancellationToken cancellationToken = default) => throw Deferred("Creation requires trusted admin authorization and durable persistence.");
-    public Task<IReadOnlyList<DeliveryResponse>> GetMyDeliveriesAsync(Guid trustedActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Listing requires trusted identity resolution and durable persistence.");
-    public Task<DeliveryResponse> GetDeliveryByIdAsync(Guid deliveryId, Guid trustedActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Retrieval requires trusted authorization and durable persistence.");
-    public Task<DeliveryResponse> RespondToAssignmentAsync(Guid deliveryId, DeliveryAcceptanceRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Assignment response requires trusted actor verification and durable persistence.");
-    public Task<DeliveryResponse> ConfirmPickupAsync(Guid deliveryId, DeliveryPickupRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Pickup requires trusted actor verification and durable persistence.");
-    public Task<DeliveryResponse> UpdateDeliveryStatusAsync(Guid deliveryId, UpdateDeliveryStatusRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Status update requires trusted authorization and durable persistence.");
-    public Task<DeliveryResponse> ConfirmDeliveryReceiptAsync(Guid deliveryId, ConfirmDeliveryRequest request, Guid trustedReceivingActorUserId, CancellationToken cancellationToken = default) => throw Deferred("Confirmation requires destination authorization and atomic durable persistence.");
+    private const string AdminPolicy = "SharedAdmin";
+    private const string DonorPolicy = "RescueLinkDonor";
+    private const string VolunteerPolicy = "RescueLinkVolunteer";
+
+    public async Task<DeliveryResponse> AdminCreateDeliveryAsync(CreateDeliveryRequest request, Guid trustedAdminUserId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await RequireActorAsync(trustedAdminUserId, AdminPolicy, cancellationToken);
+        ValidateWholeRequest(request);
+        if (request.IntendedAssigneeType == DeliveryActorType.Volunteer)
+            throw new NotSupportedException("Volunteer assignment is blocked until trusted volunteer eligibility verification is integrated.");
+        if (request.IntendedAssigneeType == DeliveryActorType.AuthorizedHubStaff)
+            throw new NotSupportedException("Hub staff assignment is blocked until trusted hub-management authorization is integrated.");
+        var sources = await BuildSourceSnapshotAsync(request, cancellationToken);
+        var delivery = BuildDelivery(request, sources, trustedAdminUserId, CurrentUtcTimestamp());
+        await repository.CreateAsync(delivery, cancellationToken);
+        audit.Record("RescueLink.Delivery", "delivery_created", trustedAdminUserId.ToString("D"), delivery.Id.ToString("D"));
+        return ToResponse(await RequiredDeliveryAsync(delivery.Id, cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<DeliveryResponse>> GetMyDeliveriesAsync(Guid trustedActorUserId, CancellationToken cancellationToken = default)
+    {
+        await RequireAuthenticatedActorAsync(trustedActorUserId, cancellationToken);
+        var isDonor = await IsAuthorizedAsync(DonorPolicy);
+        var isVolunteer = await IsAuthorizedAsync(VolunteerPolicy);
+        if (!isDonor && isVolunteer)
+            throw new NotSupportedException("Volunteer delivery listing is unavailable until trusted volunteer eligibility verification is integrated.");
+        if (!isDonor)
+            throw new UnauthorizedAccessException("Only an authorized donor can list donor-owned deliveries.");
+
+        var rows = await repository.GetByAssignedActorAsync(trustedActorUserId, cancellationToken);
+        var authorized = new List<DeliveryResponse>();
+        foreach (var delivery in rows)
+        {
+            // A donor policy (including a dual-role account) only exposes donor assignments
+            // backed by the persisted owner relationship; it never grants volunteer access.
+            if (delivery.DonationId is not Guid donationId || donationId == Guid.Empty
+                || !delivery.Assignments.Any(x => x.AssignedActorUserId == trustedActorUserId
+                    && x.ActorType == DeliveryActorType.Donor
+                    && x.Status is DeliveryAssignmentStatus.Pending or DeliveryAssignmentStatus.Accepted))
+                continue;
+
+            var donation = await donations.GetByIdAsync(donationId, cancellationToken);
+            if (donation?.Id == donationId && donation.DonorUserId == trustedActorUserId)
+                authorized.Add(ToResponse(delivery));
+        }
+        return authorized;
+    }
+
+    public async Task<DeliveryResponse> GetDeliveryByIdAsync(Guid deliveryId, Guid trustedActorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId));
+        await RequireAuthenticatedActorAsync(trustedActorUserId, cancellationToken);
+        var delivery = await RequiredDeliveryAsync(deliveryId, cancellationToken);
+        if (await IsAuthorizedAsync(AdminPolicy)) return ToResponse(delivery);
+
+        var actorAssignments = delivery.Assignments.Where(x => x.AssignedActorUserId == trustedActorUserId
+            && x.Status is DeliveryAssignmentStatus.Pending or DeliveryAssignmentStatus.Accepted).ToArray();
+        if (actorAssignments.Any(x => x.ActorType == DeliveryActorType.Volunteer))
+            throw new NotSupportedException("Volunteer delivery access is unavailable until trusted volunteer eligibility verification is integrated.");
+        if (actorAssignments.Any(x => x.ActorType == DeliveryActorType.AuthorizedHubStaff))
+            throw new NotSupportedException("Hub delivery access is unavailable until trusted hub-management authorization is integrated.");
+
+        var ownsDonation = false;
+        if (delivery.DonationId is Guid donationId)
+        {
+            var donation = await donations.GetByIdAsync(donationId, cancellationToken);
+            ownsDonation = donation is not null && donation.Id == donationId && donation.DonorUserId == trustedActorUserId;
+        }
+        if (!ownsDonation || !await IsAuthorizedAsync(DonorPolicy))
+            throw new UnauthorizedAccessException("A persisted donation ownership relationship and donor authorization are required for delivery access.");
+
+        if (actorAssignments.Any(x => x.ActorType != DeliveryActorType.Donor))
+            throw new UnauthorizedAccessException("The authenticated actor does not have a supported assignment for this delivery.");
+        return ToResponse(delivery);
+    }
+
+    public async Task<DeliveryResponse> RespondToAssignmentAsync(Guid deliveryId, DeliveryAcceptanceRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId)); ArgumentNullException.ThrowIfNull(request);
+        await RequireAnyActorPolicyAsync(trustedActorUserId, [DonorPolicy, VolunteerPolicy], cancellationToken);
+        Validate(request);
+        var delivery = await RequiredDeliveryAsync(deliveryId, cancellationToken);
+        var assignment = await repository.GetActiveAssignmentAsync(deliveryId, cancellationToken)
+            ?? throw new KeyNotFoundException("An active delivery assignment was not found.");
+        await RequireSupportedDonorAssignmentAsync(delivery, assignment, trustedActorUserId, cancellationToken);
+        var expectedStatus = delivery.Status;
+        var expectedUpdatedAt = ValidateExpectedTimestamp(delivery.UpdatedAtUtc);
+        var expectedAssignmentStatus = assignment.Status;
+        var expectedAssignedAt = ValidateExpectedTimestamp(assignment.AssignedAtUtc);
+        var timestamp = NextUtcTimestamp(expectedUpdatedAt);
+        RespondAssignment(delivery, assignment.Id, request,
+            new TrustedAssignmentActor(trustedActorUserId, delivery.Id, assignment.Id, RouteEligible: true), timestamp);
+        var updatedAssignment = delivery.Assignments.Single(x => x.Id == assignment.Id);
+        var history = delivery.StatusHistory.Last();
+        await repository.SaveAssignmentResponseAtomicallyAsync(updatedAssignment, expectedAssignmentStatus,
+            expectedAssignedAt, history, expectedStatus, expectedUpdatedAt, cancellationToken);
+        audit.Record("RescueLink.Delivery", request.Accept == true ? "assignment_accepted" : "assignment_rejected",
+            trustedActorUserId.ToString("D"), delivery.Id.ToString("D"));
+        return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+    }
+
+    public async Task<DeliveryResponse> ConfirmPickupAsync(Guid deliveryId, DeliveryPickupRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId)); ArgumentNullException.ThrowIfNull(request);
+        await RequireAnyActorPolicyAsync(trustedActorUserId, [DonorPolicy, VolunteerPolicy], cancellationToken);
+        ValidateWholeRequest(request);
+        var delivery = await RequiredDeliveryAsync(deliveryId, cancellationToken);
+        var assignment = await repository.GetActiveAssignmentAsync(deliveryId, cancellationToken)
+            ?? throw new InvalidOperationException("Pickup requires an accepted assignment.");
+        await RequireSupportedDonorAssignmentAsync(delivery, assignment, trustedActorUserId, cancellationToken);
+        var expectedStatus = delivery.Status;
+        var expectedUpdatedAt = ValidateExpectedTimestamp(delivery.UpdatedAtUtc);
+        var timestamp = NextUtcTimestamp(expectedUpdatedAt);
+        ConfirmPickup(delivery, request,
+            new TrustedAssignmentActor(trustedActorUserId, delivery.Id, assignment.Id, RouteEligible: true), timestamp);
+        var changedIds = request.Items!.Select(x => x.DeliveryItemId!.Value).ToHashSet();
+        var changedItems = delivery.Items.Where(x => changedIds.Contains(x.Id)).ToArray();
+        await repository.SavePickupAtomicallyAsync(delivery.Id, changedItems, timestamp, delivery.StatusHistory.Last(),
+            expectedStatus, expectedUpdatedAt, cancellationToken);
+        audit.Record("RescueLink.Delivery", "pickup_recorded", trustedActorUserId.ToString("D"), delivery.Id.ToString("D"));
+        return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+    }
+
+    public async Task<DeliveryResponse> UpdateDeliveryStatusAsync(Guid deliveryId, UpdateDeliveryStatusRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId)); ArgumentNullException.ThrowIfNull(request);
+        await RequireAnyActorPolicyAsync(trustedActorUserId, [DonorPolicy, VolunteerPolicy], cancellationToken);
+        Validate(request);
+        var delivery = await RequiredDeliveryAsync(deliveryId, cancellationToken);
+        var assignment = await repository.GetActiveAssignmentAsync(deliveryId, cancellationToken)
+            ?? throw new InvalidOperationException("Status updates require an accepted assignment.");
+        await RequireSupportedDonorAssignmentAsync(delivery, assignment, trustedActorUserId, cancellationToken);
+        var expectedStatus = delivery.Status;
+        var expectedUpdatedAt = ValidateExpectedTimestamp(delivery.UpdatedAtUtc);
+        var timestamp = NextUtcTimestamp(expectedUpdatedAt);
+        AdvanceStatus(delivery, request,
+            new TrustedDeliveryActor(trustedActorUserId, delivery.Id, Authorized: true), timestamp);
+        var history = delivery.StatusHistory.Last();
+        await repository.SaveStatusTransitionAtomicallyAsync(delivery.Id, delivery.Status, history.Reason, history,
+            expectedStatus, expectedUpdatedAt, cancellationToken);
+        audit.Record("RescueLink.Delivery", "delivery_status_advanced", trustedActorUserId.ToString("D"), delivery.Id.ToString("D"));
+        return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+    }
+
+    public async Task<DeliveryResponse> ConfirmDeliveryReceiptAsync(Guid deliveryId, ConfirmDeliveryRequest request, Guid trustedReceivingActorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId)); ArgumentNullException.ThrowIfNull(request);
+        await RequireAuthenticatedActorAsync(trustedReceivingActorUserId, cancellationToken);
+        ValidateWholeRequest(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        // No shared record currently proves authority to receive for a hub or shelter, and
+        // delivery confirmation is not atomically coupled to stock/transfer settlement.
+        throw new NotSupportedException("Receipt confirmation is blocked until trusted destination-receiver authorization and atomic inventory/transfer settlement are integrated.");
+    }
+
+    private async Task<DeliverySourceSnapshot> BuildSourceSnapshotAsync(CreateDeliveryRequest request, CancellationToken ct)
+    {
+        var route = request.RouteType!.Value;
+        var snapshot = new DeliverySourceSnapshot();
+        if (route is DeliveryRouteType.DonorToHub or DeliveryRouteType.DonorToShelter)
+        {
+            var donation = await donations.GetByIdAsync(request.DonationId!.Value, ct)
+                ?? throw new KeyNotFoundException("Donation was not found.");
+            snapshot = new DeliverySourceSnapshot
+            {
+                Donation = donation,
+                DonationItems = donation.Items.ToDictionary(x => x.Id, x => new TrustedDeliveryItemSource(
+                    x.Name, x.Category, x.UnitOfMeasurement, x.Quantity, donation.Id)),
+                VerifiedAssignees = request.IntendedAssigneeType == DeliveryActorType.Donor
+                    && request.IntendedAssigneeUserId == donation.DonorUserId
+                    ? new HashSet<(Guid, DeliveryActorType, DeliveryRouteType)> { (donation.DonorUserId, DeliveryActorType.Donor, route) }
+                    : new HashSet<(Guid, DeliveryActorType, DeliveryRouteType)>()
+            };
+        }
+        else if (route == DeliveryRouteType.HubToHub)
+        {
+            var transfer = await db.InventoryTransfers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.InventoryTransferId, ct)
+                ?? throw new KeyNotFoundException("Inventory transfer was not found.");
+            var item = await db.InventoryItems.AsNoTracking().SingleOrDefaultAsync(x => x.Id == transfer.SourceInventoryItemId, ct)
+                ?? throw new KeyNotFoundException("Transfer source inventory item was not found.");
+            var delivered = await db.ReliefDeliveries.AsNoTracking().Where(x => x.InventoryTransferId == transfer.Id)
+                .SelectMany(x => x.Items).SumAsync(x => (decimal?)x.PlannedQuantity, ct) ?? 0m;
+            snapshot.Transfer = transfer;
+            snapshot.TransferQuantityAlreadyDelivered = delivered;
+            snapshot.InventoryItems = new Dictionary<Guid, TrustedDeliveryItemSource>
+            {
+                [item.Id] = new(item.Name, item.Category, item.UnitOfMeasurement, item.AvailableQuantity, null)
+            };
+        }
+        else
+        {
+            var reliefRequest = await db.ReliefRequests.AsNoTracking().Include(x => x.Items)
+                .SingleOrDefaultAsync(x => x.Id == request.ReliefRequestId, ct)
+                ?? throw new KeyNotFoundException("Relief request was not found.");
+            if (reliefRequest.Status is not ReliefRequestStatus.Approved and not ReliefRequestStatus.PartiallyFulfilled)
+                throw new UnauthorizedAccessException("Delivery requires a persisted approved relief request.");
+            var allocations = new Dictionary<Guid, TrustedAllocation>();
+            var allocationItems = new Dictionary<Guid, TrustedDeliveryItemSource>();
+            foreach (var allocationId in request.Items!.Select(x => x.InventoryAllocationId!.Value).Distinct())
+            {
+                var allocation = await db.InventoryAllocations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == allocationId, ct)
+                    ?? throw new KeyNotFoundException("Inventory allocation was not found.");
+                var item = await db.InventoryItems.AsNoTracking().SingleOrDefaultAsync(x => x.Id == allocation.InventoryItemId, ct)
+                    ?? throw new KeyNotFoundException("Allocated inventory item was not found.");
+                var alreadyPlanned = await db.DeliveryItems.Where(x => x.InventoryAllocationId == allocationId)
+                    .SumAsync(x => (decimal?)x.PlannedQuantity, ct) ?? 0m;
+                allocations.Add(allocationId, new(allocation.InventoryItemId, item.ReliefHubId,
+                    allocation.ReliefRequestId, allocation.Status, allocation.AllocatedQuantity - alreadyPlanned));
+                allocationItems.Add(allocationId, new(item.Name, item.Category, item.UnitOfMeasurement,
+                    allocation.AllocatedQuantity - alreadyPlanned));
+            }
+            snapshot.Allocations = allocations;
+            snapshot.AllocationItems = allocationItems;
+            snapshot.ApprovedAllocationIds = allocations.Where(x => x.Value.ReliefRequestId == reliefRequest.Id
+                    && x.Value.Status == InventoryAllocationStatus.Allocated).Select(x => x.Key).ToHashSet();
+        }
+
+        var hubIds = new[] { request.SourceReliefHubId, request.DestinationReliefHubId }.Where(x => x.HasValue)
+            .Select(x => x!.Value).Distinct().ToArray();
+        var hubs = await db.ReliefHubs.AsNoTracking().Where(x => hubIds.Contains(x.Id)).ToListAsync(ct);
+        snapshot.VerifiedHubs = hubs.Select(x => new TrustedHubVerification(x.Id, x.IsActive)).ToArray();
+        if (request.DestinationShelterId is Guid shelterId)
+        {
+            var shelter = await db.Shelters.AsNoTracking().SingleOrDefaultAsync(x => x.Id == shelterId, ct)
+                ?? throw new KeyNotFoundException("Destination shelter was not found.");
+            snapshot.VerifiedShelters = [new TrustedShelterVerification(shelter.Id, shelter.IsVerified)];
+        }
+        return snapshot;
+    }
+
+    private async Task RequireSupportedDonorAssignmentAsync(ReliefDelivery delivery, DeliveryAssignment assignment,
+        Guid actorId, CancellationToken ct)
+    {
+        if (assignment.AssignedActorUserId != actorId)
+            throw new UnauthorizedAccessException("Only the assigned actor may perform this delivery action.");
+        if (assignment.ActorType != DeliveryActorType.Donor
+            || delivery.RouteType is not (DeliveryRouteType.DonorToHub or DeliveryRouteType.DonorToShelter))
+            throw new NotSupportedException("Volunteer and hub-staff delivery actions are blocked until trusted eligibility and hub-management providers are available.");
+        if (delivery.DonationId is not Guid donationId || donationId == Guid.Empty)
+            throw new UnauthorizedAccessException("Donor delivery actions require a valid source donation.");
+        var donation = await donations.GetByIdAsync(donationId, ct)
+            ?? throw new KeyNotFoundException("Source donation was not found.");
+        if (donation.Id != delivery.DonationId || donation.DonorUserId != actorId)
+            throw new UnauthorizedAccessException("Only the verified donor who owns the source donation may act on this assignment.");
+    }
+
+    private async Task<ReliefDelivery> RequiredDeliveryAsync(Guid id, CancellationToken ct) =>
+        await repository.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Delivery was not found.");
+
+    private async Task RequireActorAsync(Guid trustedActorId, string policy, CancellationToken ct)
+    {
+        await RequireAuthenticatedActorAsync(trustedActorId, ct);
+        if (!await IsAuthorizedAsync(policy)) throw new UnauthorizedAccessException("Authenticated actor is not authorized for this delivery operation.");
+    }
+
+    private async Task RequireAnyActorPolicyAsync(Guid actorId, IReadOnlyList<string> policies, CancellationToken ct)
+    {
+        await RequireAuthenticatedActorAsync(actorId, ct);
+        foreach (var policy in policies) if (await IsAuthorizedAsync(policy)) return;
+        throw new UnauthorizedAccessException("Authenticated actor is not authorized to list RescueLink deliveries.");
+    }
+
+    private async Task RequireAuthenticatedActorAsync(Guid actorId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (actorId == Guid.Empty) throw new UnauthorizedAccessException("A trusted actor identity is required.");
+        var principal = httpContextAccessor.HttpContext?.User;
+        var subjects = principal?.Identities.Where(x => x.IsAuthenticated).SelectMany(x => x.FindAll("sub")).ToArray();
+        if (subjects is not { Length: 1 } || !Guid.TryParse(subjects[0].Value, out var sub)
+            || sub == Guid.Empty || sub != actorId)
+            throw new UnauthorizedAccessException("A matching authenticated sub claim is required.");
+    }
+
+    private async Task<bool> IsAuthorizedAsync(string policy)
+    {
+        var principal = httpContextAccessor.HttpContext?.User;
+        return principal is not null && (await authorization.AuthorizeAsync(principal, null, policy)).Succeeded;
+    }
+
+    private DateTime CurrentUtcTimestamp() => TruncateToPostgresPrecision(clock.GetUtcNow().UtcDateTime);
+    private DateTime NextUtcTimestamp(DateTime expected)
+    {
+        expected = ValidateExpectedTimestamp(expected);
+        var now = CurrentUtcTimestamp();
+        if (now > expected) return now;
+        if (expected.Ticks > DateTime.MaxValue.Ticks - 10) throw new ValidationException("Delivery timestamp cannot be advanced further.");
+        return new DateTime(expected.Ticks + 10, DateTimeKind.Utc);
+    }
+
+    private static DateTime ValidateExpectedTimestamp(DateTime value)
+    {
+        if (value.Kind != DateTimeKind.Utc) throw new ValidationException("Delivery concurrency timestamp must be UTC.");
+        if (value.Ticks % 10 != 0) throw new DbUpdateConcurrencyException("Delivery timestamp does not match PostgreSQL microsecond precision.");
+        return value;
+    }
+
+    private static DateTime TruncateToPostgresPrecision(DateTime value) =>
+        new(value.Ticks - value.Ticks % 10, DateTimeKind.Utc);
+
+    private static void EnsureId(Guid id, string name) { if (id == Guid.Empty) throw new ArgumentException("A nonempty identifier is required.", name); }
+    private static NotSupportedException Deferred(string message) => new(message);
+
+    private static void ValidateWholeRequest<T>(T request) where T : class
+    {
+        Validate(request);
+        if (request is CreateDeliveryRequest create)
+            ValidateNested(create.Items, nameof(create.Items));
+        if (request is DeliveryPickupRequest pickup)
+            ValidateNested(pickup.Items, nameof(pickup.Items));
+        if (request is ConfirmDeliveryRequest confirm)
+            ValidateNested(confirm.Items, nameof(confirm.Items));
+    }
+
+    private static void ValidateNestedRequest(CreateDeliveryRequest request) => ValidateWholeRequest(request);
 
     internal static ReliefDelivery BuildDelivery(CreateDeliveryRequest request, DeliverySourceSnapshot sources, Guid trustedCreatorId, DateTime? utcNow = null)
     {
@@ -82,6 +404,8 @@ public sealed class DeliveryService : IDeliveryService
     {
         Validate(request); var now = Utc(utcNow); var actorId = verification.ActorId; EnsureActor(actorId);
         if (verification.DeliveryId != delivery.Id || !verification.Authorized) throw new UnauthorizedAccessException("Actor is not authorized for this delivery.");
+        if (delivery.Status is DeliveryStatus.Delivered or DeliveryStatus.PartiallyDelivered or DeliveryStatus.Cancelled)
+            throw new InvalidOperationException("Terminal deliveries cannot return to active states.");
         var expected = delivery.Status switch { DeliveryStatus.PickedUp => DeliveryStatus.InTransit, DeliveryStatus.InTransit => DeliveryStatus.AwaitingConfirmation, _ => (DeliveryStatus?)null };
         if (!expected.HasValue || expected.Value != request.Status) throw new InvalidOperationException("Requested status transition is not allowed.");
         ChangeStatus(delivery, expected.Value, actorId, Normalize(request.Reason), now);
@@ -99,9 +423,23 @@ public sealed class DeliveryService : IDeliveryService
         };
         if (!expectedDestination.Id.HasValue || !expectedDestination.Type.HasValue || verification.DeliveryId != delivery.Id || !verification.DestinationVerified || verification.DestinationId != expectedDestination.Id.Value || verification.DestinationType != expectedDestination.Type.Value)
             throw new UnauthorizedAccessException("Receiving actor is not verified for the exact destination ID and type.");
-        var reference = request.ConfirmationOperationReference.Trim();
+        var normalizedReference = OperationReferenceNormalizer.Normalize(request.ConfirmationOperationReference);
         var known = knownConfirmations.ToList();
-        if (known.Any(c => c.DeliveryId == delivery.Id && string.Equals(c.ConfirmationOperationReference.Trim(), reference, StringComparison.Ordinal))) throw new InvalidOperationException("Confirmation reference already exists.");
+        foreach (var prior in delivery.Confirmations.Concat(known))
+        {
+            NormalizedOperationReference priorReference;
+            try
+            {
+                priorReference = OperationReferenceNormalizer.NormalizeHistorical(prior.ConfirmationOperationReference);
+            }
+            catch (ValidationException exception)
+            {
+                throw new InvalidOperationException("A persisted confirmation has an invalid operation reference.", exception);
+            }
+
+            if (prior.DeliveryId == delivery.Id && OperationReferenceNormalizer.KeysEqual(priorReference.CanonicalKey, normalizedReference.CanonicalKey))
+                throw new InvalidOperationException("Confirmation reference already exists.");
+        }
         if (delivery.Confirmations.Any(c => c.DeliveryId == delivery.Id) || known.Any(c => c.DeliveryId == delivery.Id)) throw new InvalidOperationException("Ordinary final confirmation has already been recorded; discrepancy resolution is deferred.");
         var entries = request.Items!;
         var byId = entries.ToDictionary(i => i.DeliveryItemId!.Value);
@@ -113,7 +451,7 @@ public sealed class DeliveryService : IDeliveryService
         {
             var quantity = byId[item.Id].ConfirmedReceivedQuantity!.Value;
             if (quantity > item.PickedUpQuantity) throw new ValidationException("Received quantity exceeds picked-up quantity.");
-            return new DeliveryConfirmation { Id = Guid.NewGuid(), DeliveryId = delivery.Id, DeliveryItemId = item.Id, ConfirmedReceivedQuantity = quantity, MissingQuantity = item.PickedUpQuantity - quantity, ConfirmingActorUserId = receivingActorId, ConfirmationOperationReference = reference, DiscrepancyNotes = string.IsNullOrWhiteSpace(request.DiscrepancyNotes) ? null : request.DiscrepancyNotes.Trim(), ConfirmedAtUtc = now };
+            return new DeliveryConfirmation { Id = Guid.NewGuid(), DeliveryId = delivery.Id, DeliveryItemId = item.Id, ConfirmedReceivedQuantity = quantity, MissingQuantity = item.PickedUpQuantity - quantity, ConfirmingActorUserId = receivingActorId, ConfirmationOperationReference = normalizedReference.Value, ConfirmationOperationReferenceKey = normalizedReference.CanonicalKey.ToArray(), DiscrepancyNotes = string.IsNullOrWhiteSpace(request.DiscrepancyNotes) ? null : request.DiscrepancyNotes.Trim(), ConfirmedAtUtc = now };
         }).ToList();
         var totals = delivery.Items.ToDictionary(i => i.Id, i => checked(i.ConfirmedReceivedQuantity + plans.Where(p => p.DeliveryItemId == i.Id).Sum(p => p.ConfirmedReceivedQuantity)));
         var anyReceived = plans.Any(p => p.ConfirmedReceivedQuantity > 0);
@@ -179,7 +517,12 @@ public sealed class DeliveryService : IDeliveryService
             _ => false
         };
         if (!allowedType) throw new UnauthorizedAccessException("Actor type is not permitted for this route.");
-        if (actorType == DeliveryActorType.Donor && (verification.DonationId != delivery.DonationId || verification.DonationOwnerId != actorId)) throw new UnauthorizedAccessException("Donor reassignment requires verified ownership of this delivery's donation.");
+        if (actorType == DeliveryActorType.Donor &&
+            (delivery.DonationId is not Guid deliveryDonationId || deliveryDonationId == Guid.Empty ||
+             verification.DonationId is not Guid verifiedDonationId || verifiedDonationId == Guid.Empty ||
+             verification.DonationOwnerId is not Guid verifiedOwnerId || verifiedOwnerId == Guid.Empty ||
+             verifiedDonationId != deliveryDonationId || verifiedOwnerId != actorId))
+            throw new UnauthorizedAccessException("Donor reassignment requires verified ownership of this delivery's donation.");
         if (delivery.Assignments.Any(a => a.Status is DeliveryAssignmentStatus.Pending or DeliveryAssignmentStatus.Accepted)) throw new InvalidOperationException("An active assignment already exists.");
         delivery.Assignments.Add(new DeliveryAssignment { Id = Guid.NewGuid(), DeliveryId = delivery.Id, AssignedActorUserId = actorId, ActorType = actorType, AssignedByUserId = assignedBy, Status = DeliveryAssignmentStatus.Pending, AssignedAtUtc = now });
         ChangeStatus(delivery, DeliveryStatus.Assigned, assignedBy, null, now);
@@ -201,7 +544,6 @@ public sealed class DeliveryService : IDeliveryService
     }
     private static DateTime Utc(DateTime? t) { var value = t ?? DateTime.UtcNow; return value.Kind == DateTimeKind.Utc ? value : throw new ArgumentException("Timestamp must be UTC."); }
     private static void EnsureActor(Guid id) { if (id == Guid.Empty) throw new ArgumentException("Trusted actor ID required."); }
-    private static InvalidOperationException Deferred(string message) => new(message);
 }
 
 internal sealed record TrustedDeliveryItemSource(
@@ -226,16 +568,16 @@ internal sealed record DeliveryConfirmationPlan(
     DateTime? CompletedAtUtc);
     internal sealed class DeliverySourceSnapshot
 {
-    public Donation? Donation { get; init; }
-    public InventoryTransfer? Transfer { get; init; }
-    public decimal TransferQuantityAlreadyDelivered { get; init; }
-    public IReadOnlyList<TrustedHubVerification> VerifiedHubs { get; init; } = [];
-    public IReadOnlyList<TrustedShelterVerification> VerifiedShelters { get; init; } = [];
-    public IReadOnlySet<(Guid, DeliveryActorType, DeliveryRouteType)> VerifiedAssignees { get; init; } = new HashSet<(Guid, DeliveryActorType, DeliveryRouteType)>();
-    public IReadOnlyDictionary<Guid, TrustedAllocation> Allocations { get; init; } = new Dictionary<Guid, TrustedAllocation>();
-    public IReadOnlySet<Guid> ApprovedAllocationIds { get; init; } = new HashSet<Guid>();
-    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> DonationItems { get; init; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
-    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> InventoryItems { get; init; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
-    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> AllocationItems { get; init; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
+    public Donation? Donation { get; set; }
+    public InventoryTransfer? Transfer { get; set; }
+    public decimal TransferQuantityAlreadyDelivered { get; set; }
+    public IReadOnlyList<TrustedHubVerification> VerifiedHubs { get; set; } = [];
+    public IReadOnlyList<TrustedShelterVerification> VerifiedShelters { get; set; } = [];
+    public IReadOnlySet<(Guid, DeliveryActorType, DeliveryRouteType)> VerifiedAssignees { get; set; } = new HashSet<(Guid, DeliveryActorType, DeliveryRouteType)>();
+    public IReadOnlyDictionary<Guid, TrustedAllocation> Allocations { get; set; } = new Dictionary<Guid, TrustedAllocation>();
+    public IReadOnlySet<Guid> ApprovedAllocationIds { get; set; } = new HashSet<Guid>();
+    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> DonationItems { get; set; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
+    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> InventoryItems { get; set; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
+    public IReadOnlyDictionary<Guid, TrustedDeliveryItemSource> AllocationItems { get; set; } = new Dictionary<Guid, TrustedDeliveryItemSource>();
     public TrustedDeliveryItemSource? Resolve(CreateDeliveryItemRequest item) => item.DonationItemId is Guid d ? DonationItems.GetValueOrDefault(d) : item.InventoryAllocationId is Guid a ? AllocationItems.GetValueOrDefault(a) : item.InventoryItemId is Guid i ? InventoryItems.GetValueOrDefault(i) : null;
 }

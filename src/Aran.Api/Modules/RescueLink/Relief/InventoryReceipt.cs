@@ -18,6 +18,9 @@ public class InventoryReceipt
 
     public string ReceiptOperationReference { get; set; } = string.Empty;
 
+    /// <summary>OperationReference-V1 canonical bytes, derived by OperationReferenceNormalizer.</summary>
+    public byte[] ReceiptOperationReferenceKey { get; set; } = [];
+
     public string? Notes { get; set; }
 
     public DateTime ReceivedAtUtc { get; set; }

@@ -16,6 +16,9 @@ public class DeliveryConfirmation
 
     public string ConfirmationOperationReference { get; set; } = string.Empty;
 
+    /// <summary>OperationReference-V1 canonical bytes, derived by OperationReferenceNormalizer.</summary>
+    public byte[] ConfirmationOperationReferenceKey { get; set; } = [];
+
     public string? DiscrepancyNotes { get; set; }
 
     public DateTime ConfirmedAtUtc { get; set; }
