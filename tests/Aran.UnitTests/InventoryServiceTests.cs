@@ -276,6 +276,23 @@ public sealed class InventoryServiceTests
     }
 
     [Fact]
+    public void INV33_PlanPhysicalReceipt_RejectsUnicodeCaseFoldEquivalentReferenceAndPersistsCanonicalKey()
+    {
+        var fixture = ReceiptFixture();
+        fixture.Request.ReceiptOperationReference = "  key-rcpt-01  ";
+        fixture.TrustedReceipts.Add(ExistingReceipt(fixture, "KEY-RCPT-01", 1m));
+
+        Assert.Throws<InvalidOperationException>(() => PlanReceipt(fixture, FixedUtc));
+
+        fixture.TrustedReceipts.Clear();
+        var plan = PlanReceipt(fixture, FixedUtc);
+        var receipt = GetProperty<InventoryReceipt>(plan, "Receipt");
+        var expected = Aran.Api.Common.OperationReferenceNormalizer.Normalize("  key-rcpt-01  ");
+        Assert.Equal(expected.Value, receipt.ReceiptOperationReference);
+        Assert.Equal(expected.CanonicalKey, receipt.ReceiptOperationReferenceKey);
+    }
+
+    [Fact]
     [Trait("TestCase", "INV-14")]
     public void INV14_PlanPhysicalReceipt_RejectsReceiptExceedingDonatedQuantity()
     {
@@ -575,6 +592,46 @@ public sealed class InventoryServiceTests
             2m, 10m, 2m, 4m, 12m, 2m, 4m, "RCPT-01", receipt.ActorId);
         AssertTransaction(allocationTransaction, allocation.InventoryItem, InventoryTransactionType.Allocation,
             3m, 10m, 2m, 4m, 7m, 5m, 4m, allocation.OperationReference, allocation.ActorId);
+    }
+
+    [Fact]
+    [Trait("TestCase", "INV-31")]
+    public void INV31_PlanPhysicalReceipt_ReportsMalformedHistoricalReferencesWithoutBlockingUnrelatedReceipts()
+    {
+        // Arrange
+        var fixture = ReceiptFixture();
+        var blankReference = ExistingReceipt(fixture, " \t ", 1m);
+        var overlengthReference = ExistingReceipt(fixture, new string('X', 129), 1m);
+        var otherDonation = Guid.NewGuid();
+        blankReference.DonationId = otherDonation;
+        blankReference.DonationItemId = Guid.NewGuid();
+        overlengthReference.DonationId = otherDonation;
+        overlengthReference.DonationItemId = Guid.NewGuid();
+        fixture.TrustedReceipts.AddRange([blankReference, overlengthReference]);
+
+        // Act
+        var plan = PlanReceipt(fixture, FixedUtc);
+        var malformedIds = GetProperty<IReadOnlyList<Guid>>(plan, "MalformedHistoricalReceiptIds");
+
+        // Assert
+        Assert.Equal(2, GetProperty<InventoryReceipt>(plan, "Receipt").ReceivedQuantity);
+        Assert.Contains(blankReference.Id, malformedIds);
+        Assert.Contains(overlengthReference.Id, malformedIds);
+    }
+
+    [Fact]
+    [Trait("TestCase", "INV-32")]
+    public void INV32_PlanPhysicalReceipt_StillRejectsAnOverlengthHistoricalReferenceThatMatchesAfterTrim()
+    {
+        // Arrange
+        var fixture = ReceiptFixture();
+        var matchingLegacyReference = ExistingReceipt(fixture,
+            $" RCPT-01{new string(' ', 121)}", 1m);
+        Assert.True(matchingLegacyReference.ReceiptOperationReference.Length > 128);
+        fixture.TrustedReceipts.Add(matchingLegacyReference);
+
+        // Act / Assert
+        Assert.Throws<InvalidOperationException>(() => PlanReceipt(fixture, FixedUtc));
     }
 
     private static CreateReliefHubRequest ValidHubRequest() => new()

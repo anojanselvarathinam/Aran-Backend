@@ -31,8 +31,8 @@ public interface IInventoryRepository
     /// <summary>Returns transaction history for one inventory item.</summary>
     Task<IReadOnlyList<InventoryTransaction>> GetTransactionsByInventoryItemIdAsync(Guid inventoryItemId, CancellationToken cancellationToken = default);
 
-    /// <summary>Checks receipt operation reference uniqueness using trim and case-insensitive equivalence.</summary>
-    Task<bool> ReceiptOperationReferenceExistsAsync(string normalizedOperationReference, CancellationToken cancellationToken = default);
+    /// <summary>Checks exact byte equality for an OperationReference-V1 canonical receipt key.</summary>
+    Task<bool> ReceiptOperationReferenceExistsAsync(ReadOnlyMemory<byte> canonicalOperationReferenceKey, CancellationToken cancellationToken = default);
 
     /// <summary>Returns receipt history for a donation item across every hub.</summary>
     Task<IReadOnlyList<InventoryReceipt>> GetReceiptsByDonationItemAsync(Guid donationId, Guid donationItemId, CancellationToken cancellationToken = default);
@@ -41,8 +41,12 @@ public interface IInventoryRepository
     /// Atomically records a physical receipt, applies the inventory balances, and appends its transaction.
     /// Must revalidate operation-reference uniqueness, current balances, donation quantity and cumulative
     /// receipts under concurrency control; prevent duplicate receipts and cumulative over-receipt. It must
-    /// use the same trim/case-insensitive reference normalization as the service. Acceptance alone must
-    /// never increase stock. The expected balances protect against stale operation plans.
+    /// derive and verify the persisted bytea key through <see cref="Aran.Api.Common.OperationReferenceNormalizer"/>
+    /// (OperationReference-V1); duplicate keys use exact binary equality. Acceptance alone must
+    /// never increase stock. The expected balances protect against stale operation plans. When no matching
+    /// hub inventory item exists, a candidate may be supplied; the implementation must query for a matching
+    /// item inside the serializable transaction before inserting it. The indexed hub/category predicate read
+    /// and insert must remain in that transaction so concurrent first receipts cannot create duplicates.
     /// </summary>
     Task RecordPhysicalReceiptAtomicallyAsync(
         InventoryReceipt receipt,
@@ -52,7 +56,8 @@ public interface IInventoryRepository
         decimal expectedDistributedQuantity,
         decimal originalDonatedQuantity,
         decimal expectedPreviouslyReceivedQuantity,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        InventoryItem? inventoryItemToCreate = null);
 
     /// <summary>Returns an allocation by ID, or null if it does not exist.</summary>
     Task<InventoryAllocation?> GetAllocationByIdAsync(Guid allocationId, CancellationToken cancellationToken = default);

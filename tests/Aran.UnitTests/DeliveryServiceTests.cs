@@ -584,6 +584,18 @@ public sealed class DeliveryServiceTests
     }
 
     [Fact]
+    public void DEL43_PlanConfirmation_RejectsUnicodeCaseFoldEquivalentOperationReference()
+    {
+        var delivery = AwaitingConfirmationDelivery(2m, 2m);
+        var item = Assert.Single(delivery.Items);
+        var request = ConfirmationRequest((item.Id, 2m));
+        request.ConfirmationOperationReference = "konf-01";
+        var existing = ExistingConfirmation(delivery, item, "KONF-01", 1m, 1m);
+
+        Assert.Throws<InvalidOperationException>(() => PlanConfirmation(delivery, request, Receiver(delivery), [existing]));
+    }
+
+    [Fact]
     [Trait("TestCase", "DEL-34")]
     public void DEL34_PlanConfirmation_RejectsUnauthorizedReceivingActor()
     {

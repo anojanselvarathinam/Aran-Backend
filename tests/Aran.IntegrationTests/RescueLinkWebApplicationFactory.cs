@@ -1,13 +1,20 @@
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
+using Aran.Api.Modules.RescueLink.Donations;
+using Aran.Api.Modules.RescueLink.Relief;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Reflection;
 
 namespace Aran.IntegrationTests;
 
@@ -18,9 +25,16 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
     private readonly string _dbName = $"rescuelink-tests-{Guid.NewGuid():N}";
 
+    internal TestInventoryRepository InventoryRepository => Services.GetRequiredService<TestInventoryRepository>();
+    internal TestDonationRepository DonationRepository => Services.GetRequiredService<TestDonationRepository>();
+    internal TestDeliveryRepository DeliveryRepository => Services.GetRequiredService<TestDeliveryRepository>();
+    internal TestScreeningRepository ScreeningRepository => Services.GetRequiredService<TestScreeningRepository>();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment("Development");
+        // Testing avoids Program's Development-only connection probe, which otherwise opens Npgsql.
+        builder.UseEnvironment("Testing");
+        builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.UseSetting("ConnectionStrings:DefaultConnection",
             "Host=127.0.0.1;Database=aran_inmemory_placeholder;Username=inmemory;Password=inmemory");
         builder.UseSetting("Jwt:Issuer", "aran-test");
@@ -29,6 +43,10 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
         builder.ConfigureTestServices(services =>
         {
+            // Test-only opt-in: production MVC continues honoring [NonController].
+            services.AddControllers().ConfigureApplicationPartManager(manager =>
+                manager.FeatureProviders.Add(new RescueLinkControllerTestFeatureProvider()));
+
             var descriptors = services.Where(d =>
                 d.ServiceType == typeof(DbContextOptions<AranDbContext>) ||
                 d.ServiceType == typeof(AranDbContext) ||
@@ -42,7 +60,20 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
             foreach (var d in services.Where(x => x.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)).ToList())
                 services.Remove(d);
 
-            services.AddDbContext<AranDbContext>(options => options.UseInMemoryDatabase(_dbName));
+            services.AddDbContext<AranDbContext>(options => options
+                .UseInMemoryDatabase(_dbName));
+            services.RemoveAll<IInventoryRepository>();
+            services.AddSingleton<TestInventoryRepository>();
+            services.AddSingleton<IInventoryRepository>(provider => provider.GetRequiredService<TestInventoryRepository>());
+            services.RemoveAll<IDonationRepository>();
+            services.AddSingleton<TestDonationRepository>();
+            services.AddSingleton<IDonationRepository>(provider => provider.GetRequiredService<TestDonationRepository>());
+            services.RemoveAll<IDeliveryRepository>();
+            services.AddSingleton<TestDeliveryRepository>();
+            services.AddSingleton<IDeliveryRepository>(provider => provider.GetRequiredService<TestDeliveryRepository>());
+            services.RemoveAll<IScreeningRepository>();
+            services.AddSingleton<TestScreeningRepository>();
+            services.AddSingleton<IScreeningRepository>(provider => provider.GetRequiredService<TestScreeningRepository>());
         });
     }
 
@@ -94,4 +125,12 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
         db.SaveChanges();
     }
+}
+
+internal sealed class RescueLinkControllerTestFeatureProvider : ControllerFeatureProvider
+{
+    protected override bool IsController(TypeInfo typeInfo) =>
+        typeInfo.AsType() is var type && (type == typeof(DonationsController)
+            || type == typeof(InventoryController) || type == typeof(DeliveriesController)
+            || type == typeof(ScreeningController));
 }

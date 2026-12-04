@@ -93,18 +93,25 @@ public interface IDeliveryRepository
     /// <summary>Retrieves all confirmation item records for a delivery.</summary>
     Task<IReadOnlyList<DeliveryConfirmation>> GetConfirmationsAsync(Guid deliveryId, CancellationToken cancellationToken = default);
 
-    /// <summary>Checks whether an operation reference exists for this delivery using normalized equivalence.</summary>
-    Task<bool> ConfirmationOperationReferenceExistsAsync(Guid deliveryId, string normalizedOperationReference, CancellationToken cancellationToken = default);
+    /// <summary>Checks whether an OperationReference-V1 canonical key exists for this delivery using exact byte equality.</summary>
+    Task<bool> ConfirmationOperationReferenceExistsAsync(Guid deliveryId, ReadOnlyMemory<byte> canonicalOperationReferenceKey, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Atomically persists confirmation records, per-item received quantities, delivery outcome,
     /// completion time, and status history. Multiple item confirmation rows for one operation must
-    /// be supported. Enforce trim and ordinal-ignore-case reference equivalence; prevent repeated
+    /// be supported. Preserve the trimmed original reference, derive and verify each persisted bytea
+    /// key through <see cref="Aran.Api.Common.OperationReferenceNormalizer"/> (OperationReference-V1),
+    /// and enforce exact binary-key equality; this intentionally replaces ordinal-ignore-case
+    /// semantics. Prevent repeated
     /// ordinary final confirmation; revalidate planned, picked-up, and received quantities and reject
     /// over-confirmation. Preserve server-calculated missing quantities and provisional full, partial,
     /// and zero-receipt outcomes. Compare expected delivery status and UpdatedAtUtc (status alone is
-    /// insufficient). Future inventory settlement must coordinate atomically with this operation;
-    /// this method must never claim settlement occurred unless it was actually included and committed.
+    /// insufficient). Lock the delivery aggregate row for the transaction, then re-read its current
+    /// status, item quantities, confirmation history, and operation-reference use while holding that
+    /// lock before writing. This serializes same-delivery operations even when the item-level unique
+    /// index would permit disjoint item sets under one reference. Future inventory settlement must
+    /// coordinate atomically with this operation; this method must never claim settlement occurred
+    /// unless it was actually included and committed.
     /// </summary>
     Task ConfirmReceiptAtomicallyAsync(
         Guid deliveryId,

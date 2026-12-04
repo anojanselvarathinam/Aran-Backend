@@ -26,14 +26,17 @@ public interface IDonationRepository
     Task CreateAsync(Donation donation, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Persists validated aggregate edits, optional item replacement and status history atomically.
-    /// Implementations must check the expected status/concurrency state and report conflicts.
+    /// Persists validated aggregate edits, optional item replacement and appended status history atomically.
+    /// Both expected status and expected UpdatedAtUtc are required: status alone cannot prevent two
+    /// concurrent edits that leave the donation Pending from overwriting one another. Implementations
+    /// must atomically compare and advance the timestamp and report stale writes as conflicts.
     /// </summary>
-    Task UpdateAsync(Donation donation, DonationStatus expectedStatus, CancellationToken cancellationToken = default);
+    Task UpdateAsync(Donation donation, DonationStatus expectedStatus, DateTime expectedUpdatedAtUtc, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Persists administrative review fields and status history atomically, checking expected status
-    /// and concurrency state and reporting conflicts without overwriting another update.
+    /// Persists administrative review fields and appended status history atomically, checking both
+    /// expected status and expected UpdatedAtUtc. Timestamp comparison prevents stale competing
+    /// reviews, including updates with identical status, and conflicts must not overwrite changes.
     /// </summary>
-    Task SaveAdministrativeReviewAsync(Donation donation, DonationStatus expectedStatus, CancellationToken cancellationToken = default);
+    Task SaveAdministrativeReviewAsync(Donation donation, DonationStatus expectedStatus, DateTime expectedUpdatedAtUtc, CancellationToken cancellationToken = default);
 }

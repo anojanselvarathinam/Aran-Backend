@@ -1,53 +1,169 @@
-using Aran.Api.Modules.RescueLink.Relief;
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.RescueLink.Relief;
 
 /// <summary>
-/// Inactive delivery route contracts. Activation requires server-verified assigned actor identity,
-/// route authorization, destination verification, quantity validation, and durable atomic operations.
+/// Delivery routes remain undiscoverable in production until the delivery schema and required
+/// trusted volunteer, hub-staff, and receiving integrations are approved. The isolated test host
+/// opts this controller into MVC discovery explicitly.
 /// </summary>
 [NonController]
+[ApiController]
 [Route("api/rescuelink")]
-public sealed class DeliveriesController : ControllerBase
+[DeliveryApiException]
+public sealed class DeliveriesController(IDeliveryService deliveries) : ControllerBase
 {
-    private const string DeferredMessage = "This endpoint is not currently available.";
-
-    /// <summary>Creates an administratively authorized delivery after trusted route verification.</summary>
+    /// <summary>Creates a delivery after SharedAdmin authorization and trusted route validation.</summary>
+    [Authorize(Policy = "SharedAdmin")]
     [HttpPost("admin/deliveries")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult CreateDelivery([FromBody] CreateDeliveryRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> CreateDelivery(
+        [FromBody] CreateDeliveryRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        var response = await deliveries.AdminCreateDeliveryAsync(request, actorId, cancellationToken);
+        return StatusCode(StatusCodes.Status201Created, response);
+    }
 
-    /// <summary>Lists deliveries for the authenticated actor, resolved from trusted server-side identity.</summary>
+    /// <summary>Lists deliveries assigned to the authenticated donor or supported actor.</summary>
+    [Authorize]
     [HttpGet("deliveries/me")]
-    [ProducesResponseType(typeof(IReadOnlyList<DeliveryResponse>), StatusCodes.Status501NotImplemented)]
-    public IActionResult GetMyDeliveries(CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(IReadOnlyList<DeliveryResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<IReadOnlyList<DeliveryResponse>>> GetMyDeliveries(CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.GetMyDeliveriesAsync(actorId, cancellationToken));
+    }
 
-    /// <summary>Retrieves a delivery only after server-side actor and route authorization.</summary>
+    /// <summary>Retrieves a delivery for an authorized administrator, donation owner, or assigned actor.</summary>
+    [Authorize]
     [HttpGet("deliveries/{id:guid}")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult GetDelivery([FromRoute] Guid id, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> GetDelivery([FromRoute] Guid id, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.GetDeliveryByIdAsync(id, actorId, cancellationToken));
+    }
 
-    /// <summary>Accepts or rejects an assignment after verifying the assigned actor.</summary>
+    /// <summary>Accepts or rejects the authenticated actor's pending assignment.</summary>
+    [Authorize]
     [HttpPatch("deliveries/{id:guid}/acceptance")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult RespondToAssignment([FromRoute] Guid id, [FromBody] DeliveryAcceptanceRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> RespondToAssignment(
+        [FromRoute] Guid id, [FromBody] DeliveryAcceptanceRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.RespondToAssignmentAsync(id, request, actorId, cancellationToken));
+    }
 
-    /// <summary>Records pickup after verifying the accepted assignment and planned quantities.</summary>
+    /// <summary>Records pickup quantities after accepted assignment and route verification.</summary>
+    [Authorize]
     [HttpPatch("deliveries/{id:guid}/pickup")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult ConfirmPickup([FromRoute] Guid id, [FromBody] DeliveryPickupRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> ConfirmPickup(
+        [FromRoute] Guid id, [FromBody] DeliveryPickupRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.ConfirmPickupAsync(id, request, actorId, cancellationToken));
+    }
 
-    /// <summary>Updates an allowed delivery status after route and actor authorization.</summary>
+    /// <summary>Advances only the status transitions allowed by delivery workflow rules.</summary>
+    [Authorize]
     [HttpPatch("deliveries/{id:guid}/status")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult UpdateStatus([FromRoute] Guid id, [FromBody] UpdateDeliveryStatusRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> UpdateStatus(
+        [FromRoute] Guid id, [FromBody] UpdateDeliveryStatusRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.UpdateDeliveryStatusAsync(id, request, actorId, cancellationToken));
+    }
 
-    /// <summary>Confirms receipt after exact destination authorization and per-item quantity validation.</summary>
+    /// <summary>
+    /// Receipt is unavailable until a trusted destination receiver and atomic stock settlement are
+    /// integrated. This action always returns a non-success response while those dependencies are absent.
+    /// </summary>
+    [Authorize]
     [HttpPost("deliveries/{id:guid}/confirmation")]
-    [ProducesResponseType(typeof(DeliveryResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult ConfirmReceipt([FromRoute] Guid id, [FromBody] ConfirmDeliveryRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult<DeliveryResponse>> ConfirmReceipt(
+        [FromRoute] Guid id, [FromBody] ConfirmDeliveryRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.ConfirmDeliveryReceiptAsync(id, request, actorId, cancellationToken));
+    }
 
-    private ObjectResult Deferred() => StatusCode(StatusCodes.Status501NotImplemented, new { message = DeferredMessage });
+    private Guid? TryGetActorId()
+    {
+        var subjects = User.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll("sub")).ToArray();
+        return subjects is { Length: 1 } && Guid.TryParse(subjects[0].Value, out var actorId) && actorId != Guid.Empty
+            ? actorId : null;
+    }
+}
+
+/// <summary>Maps expected delivery domain failures to the API's HTTP response conventions.</summary>
+public sealed class DeliveryApiExceptionAttribute : ExceptionFilterAttribute
+{
+    public override void OnException(ExceptionContext context)
+    {
+        context.Result = context.Exception switch
+        {
+            NotSupportedException => Problem(StatusCodes.Status501NotImplemented,
+                "This delivery operation is unavailable until its required authorization and settlement dependencies are integrated."),
+            ValidationException validation => new BadRequestObjectResult(new ValidationProblemDetails(
+                new Dictionary<string, string[]> { ["delivery"] = [validation.Message] })),
+            ArgumentException argument => new BadRequestObjectResult(new ValidationProblemDetails(
+                new Dictionary<string, string[]> { ["delivery"] = [argument.Message] })),
+            KeyNotFoundException => Problem(StatusCodes.Status404NotFound, "The delivery or required source record was not found."),
+            UnauthorizedAccessException => new ForbidResult(),
+            DbUpdateConcurrencyException => Problem(StatusCodes.Status409Conflict, "The delivery changed concurrently. Reload and try again."),
+            InvalidOperationException => Problem(StatusCodes.Status409Conflict, context.Exception.Message),
+            _ => null
+        };
+        context.ExceptionHandled = context.Result is not null;
+    }
+
+    private static ObjectResult Problem(int status, string title) =>
+        new(new ProblemDetails { Status = status, Title = title }) { StatusCode = status };
 }

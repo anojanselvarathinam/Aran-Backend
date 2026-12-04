@@ -1,48 +1,140 @@
-using Aran.Api.Modules.RescueLink.Donations;
+using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.RescueLink.Donations;
 
 /// <summary>
-/// Inactive route contracts for donation operations. Donor ownership and administrative
-/// authorization must be enforced using trusted server-side identity before activation.
+/// Donation endpoints. [NonController] keeps them out of production routing until the
+/// donation schema is approved and deployed; isolated API tests explicitly opt in.
 /// </summary>
 [NonController]
+[ApiController]
 [Route("api/rescuelink")]
-public sealed class DonationsController : ControllerBase
+[DonationApiException]
+public sealed class DonationsController(IDonationService donations) : ControllerBase
 {
-    private const string DeferredMessage = "This endpoint is not currently available.";
-
-    /// <summary>Creates a donation. Future access requires an authenticated donor identity.</summary>
+    /// <summary>Creates a free donation for the authenticated RescueLink donor.</summary>
+    [Authorize(Policy = "RescueLinkDonor")]
     [HttpPost("donations")]
-    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult CreateDonation([FromBody] CreateDonationRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DonationResponse>> CreateDonation(
+        [FromBody] CreateDonationRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        var response = await donations.CreateDonationAsync(request, actorId, cancellationToken);
+        return CreatedAtAction(nameof(GetDonation), new { id = response.Id }, response);
+    }
 
-    /// <summary>Lists the authenticated donor's donations; ownership must come from server-side identity.</summary>
+    /// <summary>Lists the authenticated donor's donations without private contact or location fields.</summary>
+    [Authorize(Policy = "RescueLinkDonor")]
     [HttpGet("donations/me")]
-    [ProducesResponseType(typeof(IReadOnlyList<DonationResponse>), StatusCodes.Status501NotImplemented)]
-    public IActionResult GetMyDonations(CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(IReadOnlyList<DonationResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<IReadOnlyList<DonationResponse>>> GetMyDonations(CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await donations.GetMyDonationsAsync(actorId, cancellationToken));
+    }
 
-    /// <summary>Retrieves a donation subject to donor ownership or authorized administrative access.</summary>
-    [HttpGet("donations/{id:guid}")]
-    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult GetDonation([FromRoute] Guid id, CancellationToken cancellationToken) => Deferred();
+    /// <summary>Retrieves a donation for its donor or an authorized shared administrator.</summary>
+    [Authorize]
+    [HttpGet("donations/{id:guid}", Name = nameof(GetDonation))]
+    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<DonationResponse>> GetDonation([FromRoute] Guid id, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await donations.GetDonationByIdAsync(id, actorId, cancellationToken));
+    }
 
-    /// <summary>Updates or withdraws a pending donation; donor ownership must be verified server-side.</summary>
+    /// <summary>Updates or withdraws an owned pending donation.</summary>
+    [Authorize(Policy = "RescueLinkDonor")]
     [HttpPatch("donations/{id:guid}")]
-    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult UpdateDonation([FromRoute] Guid id, [FromBody] UpdateDonationRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DonationResponse>> UpdateDonation(
+        [FromRoute] Guid id, [FromBody] UpdateDonationRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await donations.UpdateOrWithdrawDonationAsync(id, actorId, request, cancellationToken));
+    }
 
-    /// <summary>Lists donations for authorized administrative review.</summary>
+    /// <summary>Lists donations for a shared administrator's review.</summary>
+    [Authorize(Policy = "SharedAdmin")]
     [HttpGet("admin/donations")]
-    [ProducesResponseType(typeof(IReadOnlyList<DonationResponse>), StatusCodes.Status501NotImplemented)]
-    public IActionResult AdminListDonations([FromQuery] DonationStatus? status, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(IReadOnlyList<DonationResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<IReadOnlyList<DonationResponse>>> AdminListDonations(
+        [FromQuery] DonationStatus? status, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await donations.AdminListDonationsAsync(status, actorId, cancellationToken));
+    }
 
-    /// <summary>Reviews a donation; administrative authorization must be verified server-side.</summary>
+    /// <summary>Accepts or rejects a pending donation. Acceptance does not add inventory.</summary>
+    [Authorize(Policy = "SharedAdmin")]
     [HttpPatch("admin/donations/{id:guid}/review")]
-    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status501NotImplemented)]
-    public IActionResult AdminReviewDonation([FromRoute] Guid id, [FromBody] ReviewDonationRequest request, CancellationToken cancellationToken) => Deferred();
+    [ProducesResponseType(typeof(DonationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DonationResponse>> AdminReviewDonation(
+        [FromRoute] Guid id, [FromBody] ReviewDonationRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await donations.AdminReviewDonationAsync(id, actorId, request, cancellationToken));
+    }
 
-    private ObjectResult Deferred() => StatusCode(StatusCodes.Status501NotImplemented, new { message = DeferredMessage });
+    private Guid? TryGetActorId()
+    {
+        var subjects = User.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll("sub")).ToArray();
+        return subjects is { Length: 1 } && Guid.TryParse(subjects[0].Value, out var actorId) && actorId != Guid.Empty
+            ? actorId
+            : null;
+    }
+}
+
+/// <summary>Maps donation domain failures to the existing HTTP status conventions.</summary>
+public sealed class DonationApiExceptionAttribute : ExceptionFilterAttribute
+{
+    public override void OnException(ExceptionContext context)
+    {
+        context.Result = context.Exception switch
+        {
+            ValidationException validation => new BadRequestObjectResult(new ValidationProblemDetails(
+                new Dictionary<string, string[]> { ["donation"] = [validation.Message] })),
+            ArgumentException argument => new BadRequestObjectResult(new ValidationProblemDetails(
+                new Dictionary<string, string[]> { ["donation"] = [argument.Message] })),
+            KeyNotFoundException => Problem(StatusCodes.Status404NotFound, "The donation was not found."),
+            UnauthorizedAccessException => new ForbidResult(),
+            DbUpdateConcurrencyException => Problem(StatusCodes.Status409Conflict, "The donation changed concurrently. Reload and try again."),
+            InvalidOperationException => Problem(StatusCodes.Status409Conflict, context.Exception.Message),
+            _ => null
+        };
+        context.ExceptionHandled = context.Result is not null;
+    }
+
+    private static ObjectResult Problem(int status, string title) =>
+        new(new ProblemDetails { Status = status, Title = title }) { StatusCode = status };
 }

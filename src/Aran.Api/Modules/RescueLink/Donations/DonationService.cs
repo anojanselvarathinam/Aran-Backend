@@ -1,30 +1,106 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Modules.RescueLink.Donations;
 
-/// <summary>
-/// Contains persistence-independent donation rules and mapping. Operations requiring
-/// authenticated identity resolution or durable storage fail explicitly until integrated.
-/// </summary>
-public sealed class DonationService : IDonationService
+/// <summary>Donation application service. Repository writes are concurrency guarded and history preserving.</summary>
+public sealed class DonationService(
+    IDonationRepository repository,
+    IHttpContextAccessor httpContextAccessor,
+    IAuthorizationService authorization,
+    TimeProvider clock) : IDonationService
 {
-    public Task<DonationResponse> CreateDonationAsync(CreateDonationRequest request, Guid trustedDonorUserId, CancellationToken cancellationToken = default) =>
-        throw Deferred("Creation requires an authenticated trusted donor identity and persistence.");
+    private const string DonorPolicy = "RescueLinkDonor";
+    private const string AdminPolicy = "SharedAdmin";
 
-    public Task<IReadOnlyList<DonationResponse>> GetMyDonationsAsync(Guid trustedDonorUserId, CancellationToken cancellationToken = default) =>
-        throw Deferred("Listing donations requires authenticated identity resolution and persistence.");
+    public async Task<DonationResponse> CreateDonationAsync(
+        CreateDonationRequest request, Guid trustedDonorUserId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await RequireActorAsync(trustedDonorUserId, DonorPolicy, cancellationToken);
+        var donation = BuildNewDonation(request, trustedDonorUserId, CurrentUtcTimestamp());
+        await repository.CreateAsync(donation, cancellationToken);
+        return ToResponse(donation);
+    }
 
-    public Task<DonationResponse> GetDonationByIdAsync(Guid donationId, Guid trustedCallerUserId, CancellationToken cancellationToken = default) =>
-        throw Deferred("Retrieval requires persistence and server-side authorization.");
+    public async Task<IReadOnlyList<DonationResponse>> GetMyDonationsAsync(
+        Guid trustedDonorUserId, CancellationToken cancellationToken = default)
+    {
+        await RequireActorAsync(trustedDonorUserId, DonorPolicy, cancellationToken);
+        var donations = await repository.GetByDonorUserIdAsync(trustedDonorUserId, cancellationToken);
+        return donations.Select(ToResponse).ToArray();
+    }
 
-    public Task<DonationResponse> UpdateOrWithdrawDonationAsync(Guid donationId, Guid trustedDonorUserId, UpdateDonationRequest request, CancellationToken cancellationToken = default) =>
-        throw Deferred("Updates require persistence and authenticated ownership verification.");
+    public async Task<DonationResponse> GetDonationByIdAsync(
+        Guid donationId, Guid trustedCallerUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(donationId, nameof(donationId));
+        await RequireAuthenticatedActorAsync(trustedCallerUserId, cancellationToken);
+        var donation = await repository.GetByIdAsync(donationId, cancellationToken)
+            ?? throw new KeyNotFoundException("The donation was not found.");
 
-    public Task<IReadOnlyList<DonationResponse>> AdminListDonationsAsync(DonationStatus? status, Guid trustedAdminUserId, CancellationToken cancellationToken = default) =>
-        throw Deferred("Admin listing requires persistence and server-side role authorization.");
+        if (donation.DonorUserId == trustedCallerUserId)
+        {
+            if (!await IsAuthorizedAsync(DonorPolicy))
+                await RequireActorAsync(trustedCallerUserId, AdminPolicy, cancellationToken);
+        }
+        else
+        {
+            await RequireActorAsync(trustedCallerUserId, AdminPolicy, cancellationToken);
+        }
 
-    public Task<DonationResponse> AdminReviewDonationAsync(Guid donationId, Guid trustedAdminUserId, ReviewDonationRequest request, CancellationToken cancellationToken = default) =>
-        throw Deferred("Review requires persistence and server-side role authorization.");
+        return ToResponse(donation);
+    }
+
+    public async Task<DonationResponse> UpdateOrWithdrawDonationAsync(
+        Guid donationId, Guid trustedDonorUserId, UpdateDonationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureId(donationId, nameof(donationId));
+        ArgumentNullException.ThrowIfNull(request);
+        await RequireActorAsync(trustedDonorUserId, DonorPolicy, cancellationToken);
+        var donation = await repository.GetByIdAsync(donationId, cancellationToken)
+            ?? throw new KeyNotFoundException("The donation was not found.");
+        if (donation.DonorUserId != trustedDonorUserId)
+            throw new UnauthorizedAccessException("The caller is not authorized to update this donation.");
+
+        var expectedStatus = donation.Status;
+        var expectedUpdatedAtUtc = ValidateExpectedTimestamp(donation.UpdatedAtUtc);
+        ApplyPendingUpdate(donation, request, trustedDonorUserId, NextUtcTimestamp(expectedUpdatedAtUtc));
+        await repository.UpdateAsync(donation, expectedStatus, expectedUpdatedAtUtc, cancellationToken);
+        return ToResponse(donation);
+    }
+
+    public async Task<IReadOnlyList<DonationResponse>> AdminListDonationsAsync(
+        DonationStatus? status, Guid trustedAdminUserId, CancellationToken cancellationToken = default)
+    {
+        await RequireActorAsync(trustedAdminUserId, AdminPolicy, cancellationToken);
+        if (status.HasValue && !Enum.IsDefined(status.Value))
+            throw new ValidationException("Donation status is undefined.");
+
+        var donations = await repository.GetForAdministrativeReviewAsync(status, cancellationToken);
+        return donations.Select(ToResponse).ToArray();
+    }
+
+    public async Task<DonationResponse> AdminReviewDonationAsync(
+        Guid donationId, Guid trustedAdminUserId, ReviewDonationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureId(donationId, nameof(donationId));
+        ArgumentNullException.ThrowIfNull(request);
+        await RequireActorAsync(trustedAdminUserId, AdminPolicy, cancellationToken);
+        var donation = await repository.GetByIdAsync(donationId, cancellationToken)
+            ?? throw new KeyNotFoundException("The donation was not found.");
+
+        var expectedStatus = donation.Status;
+        var expectedUpdatedAtUtc = ValidateExpectedTimestamp(donation.UpdatedAtUtc);
+        ApplyPendingReview(donation, request, trustedAdminUserId, NextUtcTimestamp(expectedUpdatedAtUtc));
+        await repository.SaveAdministrativeReviewAsync(donation, expectedStatus, expectedUpdatedAtUtc, cancellationToken);
+        return ToResponse(donation);
+    }
 
     /// <summary>Builds a new pending donation after validating the supplied create request.</summary>
     internal static Donation BuildNewDonation(CreateDonationRequest request, Guid donorUserId, DateTime? utcNow = null)
@@ -167,6 +243,31 @@ public sealed class DonationService : IDonationService
         };
     }
 
+    private async Task RequireActorAsync(Guid trustedActorId, string policy, CancellationToken cancellationToken)
+    {
+        await RequireAuthenticatedActorAsync(trustedActorId, cancellationToken);
+        if (!await IsAuthorizedAsync(policy))
+            throw new UnauthorizedAccessException("The authenticated caller is not authorized for this donation operation.");
+    }
+
+    private async Task RequireAuthenticatedActorAsync(Guid trustedActorId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureTrustedIdentity(trustedActorId);
+        var principal = httpContextAccessor.HttpContext?.User;
+        var subjects = principal?.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll("sub")).ToArray();
+        if (subjects is not { Length: 1 } || !Guid.TryParse(subjects[0].Value, out var subjectId)
+            || subjectId == Guid.Empty || subjectId != trustedActorId)
+            throw new UnauthorizedAccessException("A matching authenticated caller identity is required.");
+    }
+
+    private async Task<bool> IsAuthorizedAsync(string policy)
+    {
+        var principal = httpContextAccessor.HttpContext?.User;
+        return principal is not null && (await authorization.AuthorizeAsync(principal, null, policy)).Succeeded;
+    }
+
     private static void ChangeStatus(Donation donation, DonationStatus newStatus, Guid actorUserId, string? reason, DateTime utcNow)
     {
         var previousStatus = donation.Status;
@@ -174,15 +275,33 @@ public sealed class DonationService : IDonationService
         donation.UpdatedAtUtc = utcNow;
         donation.StatusHistory.Add(new DonationStatusHistory
         {
-            Id = Guid.NewGuid(),
-            DonationId = donation.Id,
-            PreviousStatus = previousStatus,
-            NewStatus = newStatus,
-            ActorUserId = actorUserId,
-            Reason = reason,
-            TimestampUtc = utcNow
+            Id = Guid.NewGuid(), DonationId = donation.Id, PreviousStatus = previousStatus,
+            NewStatus = newStatus, ActorUserId = actorUserId, Reason = reason, TimestampUtc = utcNow
         });
     }
+
+    private DateTime CurrentUtcTimestamp() => TruncateToPostgresPrecision(clock.GetUtcNow().UtcDateTime);
+
+    private DateTime NextUtcTimestamp(DateTime expectedUpdatedAtUtc)
+    {
+        var now = CurrentUtcTimestamp();
+        if (now > expectedUpdatedAtUtc) return now;
+        if (expectedUpdatedAtUtc.Ticks > DateTime.MaxValue.Ticks - 10)
+            throw new ValidationException("Donation timestamp cannot be advanced further.");
+        return new DateTime(expectedUpdatedAtUtc.Ticks + 10, DateTimeKind.Utc);
+    }
+
+    private static DateTime ValidateExpectedTimestamp(DateTime timestamp)
+    {
+        if (timestamp.Kind != DateTimeKind.Utc)
+            throw new ValidationException("Donation concurrency timestamp must be UTC.");
+        if (timestamp.Ticks % 10 != 0)
+            throw new DbUpdateConcurrencyException("Donation timestamp does not match PostgreSQL microsecond precision.");
+        return timestamp;
+    }
+
+    private static DateTime TruncateToPostgresPrecision(DateTime timestamp) =>
+        new(timestamp.Ticks - timestamp.Ticks % 10, DateTimeKind.Utc);
 
     private static void EnsureValid(object instance)
     {
@@ -202,17 +321,13 @@ public sealed class DonationService : IDonationService
         {
             if (nestedItems is null)
                 throw new ValidationException("Donation items are required.");
-
             var creationItems = nestedItems.ToList();
             if (creationItems.Count == 0)
                 throw new ValidationException("At least one donation item is required.");
-
             nestedItems = creationItems;
         }
 
-        var validatedItems = nestedItems ?? Enumerable.Empty<DonationItemRequest>();
-
-        foreach (var item in validatedItems)
+        foreach (var item in nestedItems ?? Enumerable.Empty<DonationItemRequest>())
         {
             if (item is null)
                 throw new ValidationException("Donation items cannot contain null entries.");
@@ -240,8 +355,11 @@ public sealed class DonationService : IDonationService
             throw new ArgumentException("A trusted caller identity is required.", nameof(userId));
     }
 
+    private static void EnsureId(Guid id, string parameterName)
+    {
+        if (id == Guid.Empty) throw new ArgumentException("A nonempty identifier is required.", parameterName);
+    }
+
     private static DateTime EnsureUtc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : throw new ArgumentException("Timestamp must be UTC.", nameof(value));
-
-    private static InvalidOperationException Deferred(string message) => new(message);
 }
