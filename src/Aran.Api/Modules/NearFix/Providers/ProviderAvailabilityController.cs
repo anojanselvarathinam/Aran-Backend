@@ -10,6 +10,15 @@ namespace Aran.Api.Modules.NearFix.Providers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class ProviderAvailabilityController(IProviderAvailabilityService service) : ControllerBase
 {
+    [HttpGet("me/schedule")]
+    public async Task<IActionResult> Schedule([FromServices] ProviderScheduleService schedules, CancellationToken ct)
+    {
+        var schedule = await schedules.MineAsync(ct);
+        return schedule is null ? NoContent() : Ok(schedule);
+    }
+    [HttpPut("me/schedule")]
+    public async Task<ActionResult<ProviderSchedule>> SetSchedule(SetProviderScheduleRequest request,
+        [FromServices] ProviderScheduleService schedules, CancellationToken ct) => Ok(await schedules.SetAsync(request, ct));
     [HttpGet("me/availability")]
     public async Task<ActionResult<AvailabilityResponse>> Mine(CancellationToken ct) => Ok(await service.MineAsync(ct));
     [HttpPut("me/availability")]

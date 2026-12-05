@@ -97,6 +97,28 @@ public sealed class ProviderAvailabilityTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleRequiresProviderAndIsIsolatedWithVersionChecks()
+    {
+        const string path = "/api/providers/me/schedule";
+        using var anonymous = Client(); using var owner = Client(_owner); using var other = Client(_other);
+        using var admin = Client(_admin, true);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.GetAsync(path)).StatusCode);
+        var request = new SetProviderScheduleRequest(31, new TimeOnly(9, 0), new TimeOnly(17, 0),
+            "Asia/Colombo", false, null, null, false, 0);
+        var saved = await owner.PutAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var result = (await saved.Content.ReadFromJsonAsync<ProviderSchedule>())!;
+        Assert.Equal(_provider, result.ProviderId);
+        Assert.Equal(1, result.Version);
+        Assert.Equal(HttpStatusCode.NoContent, (await other.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PutAsJsonAsync(path, request)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync(path, request with { Version = 1, EmergencyPause = true })).StatusCode);
+        Assert.True((await owner.GetFromJsonAsync<ProviderSchedule>(path))!.EmergencyPause);
+    }
+
+    [Fact]
     public async Task UnknownJobStateFailsClosedAndBusyCannotBeOverridden()
     {
         using var owner = Client(_owner); using var publicClient = Client();

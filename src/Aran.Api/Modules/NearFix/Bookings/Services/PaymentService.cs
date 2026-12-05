@@ -3,6 +3,7 @@ using System.Text.Json;
 using Aran.Api.DTOs;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Quotations;
 using Aran.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -70,23 +71,30 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             && x.Booking.CustomerUserId == actor, ct) ?? throw new JobProblem(404, "Job not found.");
     }
 
-    private static PaymentView View(Job job, JobFinancialAmount? amount, JobPayment? payment)
+    private static PaymentView View(Job job, JobFinancialAmount? amount, JobPayment? payment,
+        Quotation? quotation = null)
         => new(job.JobId, payment?.Method, payment?.Status, payment?.IsSimulated ?? false,
-            amount?.LabourLkr, 0m, amount?.LabourLkr, payment?.Status == "Paid" ? payment.CommissionLkr : null,
+            quotation?.LabourTotalLkr ?? amount?.LabourLkr,
+            quotation?.TravelTotalLkr ?? 0m,
+            quotation?.CustomerTotalLkr ?? amount?.LabourLkr,
+            payment?.Status == "Paid" ? payment.CommissionLkr : null,
             payment?.PreviousCommissionDeductedLkr ?? 0m, payment?.NetCardEarningsLkr ?? 0m,
             payment?.CommissionVersionId, payment?.PaidAtUtc,
             job.Status != JobStatuses.Completed ? "Job is not completed."
-            : amount is null ? "An Admin-authorized booking labour price is required."
+            : quotation is null ? "An approved quotation is required."
+            : amount is null ? "Quotation financial amounts are unavailable."
             : null, payment?.PaymentId);
 
     public async Task<PaymentView> ReadAsync(Guid id, CancellationToken ct)
     {
         var job = await CustomerJobAsync(id, ct);
         var amount = await db.JobFinancialAmounts.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id, ct);
+        var quotation = await db.Quotations.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id
+            && x.Status == QuotationStatuses.Approved, ct);
         var payment = await db.JobPayments.AsNoTracking().Where(x => x.JobId == id)
             .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.PaymentId)
             .FirstOrDefaultAsync(ct);
-        return View(job, amount, payment);
+        return View(job, amount, payment, quotation);
     }
 
     public async Task<JobPayment[]> CustomerHistoryAsync(Guid id, CancellationToken ct)
@@ -96,36 +104,38 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.PaymentId).ToArrayAsync(ct);
     }
 
-    private async Task<(JobFinancialAmount Amount, CommissionRateVersion Rate)> ReadyAsync(Job job, CancellationToken ct)
+    private async Task<(JobFinancialAmount Amount, CommissionRateVersion Rate, Quotation Quotation)> ReadyAsync(Job job, CancellationToken ct)
     {
         if (job.Status != JobStatuses.Completed) throw new JobProblem(409, "Only completed jobs can be paid.");
         if (await db.JobPayments.AnyAsync(x => x.JobId == job.JobId && x.Status != "Failed", ct))
             throw new JobProblem(409, "Job already has an unresolved or paid payment.");
-        var amount = await db.JobFinancialAmounts.SingleOrDefaultAsync(x => x.JobId == job.JobId, ct);
-        if (amount is null || amount.LabourLkr <= 0 || decimal.Round(amount.LabourLkr, 2) != amount.LabourLkr
-            || amount.ApprovedByUserId == Guid.Empty || amount.ApprovedAtUtc > clock.GetUtcNow().UtcDateTime
-            || amount.LabourPriceVersionId is not Guid priceVersion
-            || priceVersion != job.Booking.LabourPriceVersionId
-            || amount.LabourLkr != job.Booking.AgreedLabourChargeLkr
-            || !await db.ServiceLabourChargeVersions.AnyAsync(x => x.VersionId == priceVersion
-                && x.ServiceId == job.Booking.ServiceId && x.AmountLkr == amount.LabourLkr, ct))
-            throw new JobProblem(409, "An Admin-authorized booking labour price is required.");
+        var quotation = await db.Quotations.SingleOrDefaultAsync(x => x.JobId == job.JobId
+            && x.Status == QuotationStatuses.Approved, ct)
+            ?? throw new JobProblem(409, "An approved quotation is required before payment.");
+        var amount = new JobFinancialAmount
+        {
+            JobId = job.JobId,
+            LabourLkr = quotation.LabourTotalLkr,
+            ApprovedByUserId = quotation.DecidedByUserId ?? Guid.Empty,
+            ApprovedAtUtc = quotation.DecidedAtUtc ?? clock.GetUtcNow().UtcDateTime,
+            LabourPriceVersionId = job.Booking.LabourPriceVersionId
+        };
         var rate = await db.CommissionRateVersions.OrderByDescending(x => x.EffectiveAtUtc)
             .ThenByDescending(x => x.VersionId).FirstAsync(ct);
-        return (amount, rate);
+        return (amount, rate, quotation);
     }
 
     public async Task<PaymentView> CashAsync(Guid id, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var job = await CustomerJobAsync(id, ct);
-        var (amount, rate) = await ReadyAsync(job, ct);
-        var payment = NewPayment(job, amount, rate, "Cash", "AwaitingCashConfirmation", false);
+        var (amount, rate, quotation) = await ReadyAsync(job, ct);
+        var payment = NewPayment(job, amount, quotation, rate, "Cash", "AwaitingCashConfirmation", false);
         await OrderAttemptAsync(payment, ct);
         db.JobPayments.Add(payment);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(job, amount, payment);
+        return View(job, amount, payment, quotation);
     }
 
     public async Task<PaymentView> ConfirmCashAsync(Guid id, CancellationToken ct)
@@ -148,7 +158,10 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
         notifications.Stage(new(payment.CustomerUserId, NotificationType.NearFixPaymentRecorded, id), ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(payment.Job, await db.JobFinancialAmounts.SingleAsync(x => x.JobId == id, ct), payment);
+        var quotation = await db.Quotations.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id
+            && x.Status == QuotationStatuses.Approved, ct);
+        var amount = await db.JobFinancialAmounts.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id, ct);
+        return View(payment.Job, amount, payment, quotation);
     }
 
     public async Task<PaymentView> CardAsync(Guid id, string syntheticTestCardToken, string outcome, CancellationToken ct)
@@ -160,14 +173,14 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             throw new JobProblem(400, "Invalid simulated outcome.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var job = await CustomerJobAsync(id, ct);
-        var (amount, rate) = await ReadyAsync(job, ct);
-        var payment = NewPayment(job, amount, rate, "Card", outcome, true);
+        var (amount, rate, quotation) = await ReadyAsync(job, ct);
+        var payment = NewPayment(job, amount, quotation, rate, "Card", outcome, true);
         await OrderAttemptAsync(payment, ct);
         if (outcome == "Paid") await CompleteSimulatedCardAsync(payment, ct);
         db.JobPayments.Add(payment);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(job, amount, payment);
+        return View(job, amount, payment, quotation);
     }
 
     public Task<PaymentView> CardAsync(Guid id, string outcome, CancellationToken ct)
@@ -190,7 +203,10 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
         if (outcome == "Paid") await CompleteSimulatedCardAsync(payment, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return View(job, await db.JobFinancialAmounts.SingleAsync(x => x.JobId == id, ct), payment);
+        var quotation = await db.Quotations.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id
+            && x.Status == QuotationStatuses.Approved, ct);
+        var amount = await db.JobFinancialAmounts.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id, ct);
+        return View(job, amount, payment, quotation);
     }
 
     private void RequireSimulation()
@@ -239,12 +255,12 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             notifications.Stage(new(payment.CustomerUserId, NotificationType.NearFixPaymentRecorded, payment.JobId), ct);
     }
 
-    private JobPayment NewPayment(Job job, JobFinancialAmount amount, CommissionRateVersion rate,
-        string method, string status, bool simulated)
+    private JobPayment NewPayment(Job job, JobFinancialAmount amount, Quotation quotation,
+        CommissionRateVersion rate, string method, string status, bool simulated)
         => new() { PaymentId = Guid.NewGuid(), JobId = job.JobId, ProviderId = job.ProviderId,
             CustomerUserId = job.Booking.CustomerUserId, CommissionVersionId = rate.VersionId,
             Method = method, Status = status, IsSimulated = simulated, LabourLkr = amount.LabourLkr,
-            TransportLkr = 0m, TotalLkr = amount.LabourLkr,
+            TransportLkr = quotation.TravelTotalLkr, TotalLkr = quotation.CustomerTotalLkr,
             CreatedAtUtc = clock.GetUtcNow().UtcDateTime };
 
     private static CommissionRates ToRates(CommissionRateVersion x)

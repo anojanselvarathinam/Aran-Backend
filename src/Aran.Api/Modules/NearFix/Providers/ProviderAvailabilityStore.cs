@@ -5,6 +5,9 @@ namespace Aran.Api.Modules.NearFix.Providers;
 
 public sealed class ProviderAvailabilityStore(AranDbContext db)
 {
+    public async Task<bool> IsWithinScheduleAsync(Guid providerId, DateTimeOffset now, CancellationToken ct)
+        => ProviderScheduleService.IsAvailable(await db.ProviderSchedules.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ProviderId == providerId, ct), now);
     // Caller starts a serializable transaction. All lifecycle writers lock this row
     // before reading job state or changing a cycle. Future Jobs writers must do likewise.
     public async Task<Provider?> LockAsync(Guid id, CancellationToken ct)

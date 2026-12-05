@@ -30,7 +30,7 @@ public sealed class NearFixJobSwaggerTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
         // 178 integration actions plus the 23 incoming RescueLink actions.
-        Assert.Equal(201, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        Assert.Equal(207, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         foreach (var (route, method) in new[]
         {
             ("disasters", "get"), ("disasters/{id}", "get"), ("preparedness", "get"),
@@ -57,6 +57,11 @@ public sealed class NearFixJobSwaggerTests
             Assert.True(paths.GetProperty("/api/auth/" + route).TryGetProperty("post", out _));
         Assert.True(paths.GetProperty("/api/role-applications/provider-status").TryGetProperty("get", out _));
         Assert.True(paths.GetProperty("/api/admin/role-applications/{id}").TryGetProperty("get", out _));
+        var quotation = "/api/nearfix/bookings/{bookingId}/quotation";
+        Assert.True(paths.GetProperty(quotation).TryGetProperty("get", out _));
+        Assert.True(paths.GetProperty(quotation).TryGetProperty("post", out _));
+        Assert.True(paths.GetProperty(quotation + "/approve").TryGetProperty("patch", out _));
+        Assert.True(paths.GetProperty(quotation + "/reject").TryGetProperty("patch", out _));
         var expected = new[] { ("", "get"), ("/{id}", "get"), ("/{id}/start", "patch"),
             ("/{id}/start/accept", "patch"), ("/{id}/start/reject", "patch"),
             ("/{id}/start/requests", "get"), ("/{id}/complete", "patch"),

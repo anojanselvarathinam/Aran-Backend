@@ -1,6 +1,7 @@
 using Aran.Api.Infrastructure.Persistence.Configurations;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Quotations;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Aran.Api.Modules.RescueLink.DisasterInformation.Models;
@@ -23,6 +24,7 @@ public class AranDbContext : DbContext
     // NearFix Entities
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Provider> Providers => Set<Provider>();
+    public DbSet<ProviderSchedule> ProviderSchedules => Set<ProviderSchedule>();
     public DbSet<ProviderCategory> ProviderCategories => Set<ProviderCategory>();
     public DbSet<ServiceCatalogEntry> Services => Set<ServiceCatalogEntry>();
     public DbSet<ServiceLabourChargeVersion> ServiceLabourChargeVersions => Set<ServiceLabourChargeVersion>();
@@ -50,6 +52,8 @@ public class AranDbContext : DbContext
     public DbSet<JobRatingModeration> JobRatingModeration => Set<JobRatingModeration>();
     public DbSet<NearFixComplaint> NearFixComplaints => Set<NearFixComplaint>();
     public DbSet<NearFixComplaintHistory> NearFixComplaintHistory => Set<NearFixComplaintHistory>();
+    public DbSet<Quotation> Quotations => Set<Quotation>();
+    public DbSet<QuotationItem> QuotationItems => Set<QuotationItem>();
 
     // Authentication Entities
     public DbSet<User> Users => Set<User>();
@@ -199,6 +203,7 @@ public class AranDbContext : DbContext
         // NearFix configurations
         modelBuilder.ApplyConfiguration(new ServiceCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderScheduleConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderCategoryConfiguration());
         modelBuilder.ApplyConfiguration(new ServiceCatalogConfiguration());
         modelBuilder.ApplyConfiguration(new ServiceLabourChargeVersionConfiguration());
@@ -223,6 +228,8 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new JobRatingModerationConfiguration());
         modelBuilder.ApplyConfiguration(new NearFixComplaintConfiguration());
         modelBuilder.ApplyConfiguration(new NearFixComplaintHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new QuotationConfiguration());
+        modelBuilder.ApplyConfiguration(new QuotationItemConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderInactivityReminderConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReminderAttemptConfiguration());
         modelBuilder.ApplyConfiguration(new ProviderReactivationRequestConfiguration());

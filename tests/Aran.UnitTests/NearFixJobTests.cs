@@ -2,6 +2,7 @@ using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Quotations;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -20,7 +21,29 @@ public sealed partial class NearFixBookingTests
         var booking = await _bookings.CreateAsync(Request(), default);
         Actor(_providerUser);
         await _bookings.AcceptAsync(booking.BookingId, default);
-        return await _db.Jobs.Include(x => x.Booking).SingleAsync(x => x.BookingId == booking.BookingId);
+        var job = await _db.Jobs.Include(x => x.Booking).SingleAsync(x => x.BookingId == booking.BookingId);
+        var now = DateTime.UtcNow;
+        _db.Quotations.Add(new Quotation
+        {
+            QuotationId = Guid.NewGuid(),
+            BookingId = booking.BookingId,
+            JobId = job.JobId,
+            ProviderId = job.ProviderId,
+            CustomerUserId = booking.CustomerUserId,
+            Status = QuotationStatuses.Approved,
+            LabourTotalLkr = 5000m,
+            MaterialsTotalLkr = 0m,
+            InspectionTotalLkr = 0m,
+            TravelTotalLkr = 0m,
+            CustomerTotalLkr = 5000m,
+            SubmittedByUserId = _providerUser,
+            SubmittedAtUtc = now,
+            UpdatedAtUtc = now,
+            DecidedByUserId = _customer,
+            DecidedAtUtc = now
+        });
+        await _db.SaveChangesAsync();
+        return job;
     }
 
     [Fact]

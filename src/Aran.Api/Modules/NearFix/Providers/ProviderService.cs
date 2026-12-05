@@ -15,12 +15,14 @@ public sealed class ProviderService : IProviderService
 
     private readonly IProviderJobState _jobs;
     private readonly JobRatingService? _ratings;
+    private readonly TimeProvider _clock;
 
-    public ProviderService(AranDbContext dbContext, IProviderJobState jobs, JobRatingService? ratings = null)
+    public ProviderService(AranDbContext dbContext, IProviderJobState jobs, JobRatingService? ratings = null, TimeProvider? clock = null)
     {
         _dbContext = dbContext;
         _jobs = jobs;
         _ratings = ratings;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<IReadOnlyList<ProviderResponse>> GetProvidersAsync(
@@ -59,6 +61,7 @@ public sealed class ProviderService : IProviderService
 
         if (provider is null) return null;
         var state = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(providerId, cancellationToken));
+        if (state == "Available" && !await ScheduleAllowsAsync(providerId, cancellationToken)) state = "Offline";
         return ToResponse(provider) with { IsAvailable = state == "Available", Availability = state,
             Rating = _ratings is null ? null : await _ratings.ProviderSummaryAsync(providerId, cancellationToken) };
     }
@@ -123,6 +126,7 @@ public sealed class ProviderService : IProviderService
         foreach (var provider in candidates)
         {
             var status = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(provider.ProviderId, cancellationToken));
+            if (status == "Available" && !await ScheduleAllowsAsync(provider.ProviderId, cancellationToken)) status = "Offline";
             if (status is not ("Available" or "Busy") || (isAvailable.HasValue && isAvailable.Value != (status == "Available"))) continue;
             double? distance = latitude.HasValue ? HaversineDistanceMeters(latitude.Value, longitude!.Value,
                 provider.Latitude!.Value, provider.Longitude!.Value) : null;
@@ -154,6 +158,10 @@ public sealed class ProviderService : IProviderService
         .AsNoTracking()
         .Where(provider => provider.IsActive
             && provider.VerificationStatus == ProviderVerificationStatus.Verified);
+
+    private async Task<bool> ScheduleAllowsAsync(Guid id, CancellationToken ct) =>
+        ProviderScheduleService.IsAvailable(await _dbContext.ProviderSchedules.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ProviderId == id, ct), _clock.GetUtcNow());
 
     private static ProviderResponse ToResponse(Provider provider) => new(
         provider.ProviderId,

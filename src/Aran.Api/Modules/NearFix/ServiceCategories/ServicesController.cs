@@ -52,6 +52,7 @@ public sealed class ServiceCatalogExceptionAttribute : ExceptionFilterAttribute
             ValidationException => 400,
             ServiceCatalogNotFoundException => 404,
             ServiceCatalogConflictException => 409,
+            Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException => 409,
             _ => 0
         };
         for (Exception? e = context.Exception; status == 0 && e is not null; e = e.InnerException)

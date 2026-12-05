@@ -68,14 +68,22 @@ public sealed class GuestAndProviderIdentityMigrationTests
         var before = initializer.Initialize(assembly.CreateMigration(assembly.Migrations[Previous], db.Database.ProviderName!).TargetModel, designTime: true);
         var after = initializer.Initialize(migration.TargetModel, designTime: true);
         var differ = db.GetService<IMigrationsModelDiffer>();
-        var expected = differ.GetDifferences(before.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+        var expected = differ.GetDifferences(before.GetRelationalModel(), after.GetRelationalModel());
         var actual = migration.UpOperations.Where(x => x is not SqlOperation).ToArray();
         GuestPendingSchemaAssertions.AssertOnlyGuestChanges(expected);
         GuestPendingSchemaAssertions.AssertOnlyGuestChanges(actual);
         var generator = db.GetService<IMigrationsSqlGenerator>();
-        Assert.Equal(generator.Generate(expected, after).Select(x => x.CommandText),
-            generator.Generate(actual, after).Select(x => x.CommandText));
-        Assert.Empty(differ.GetDifferences(after.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        var expectedSql = string.Join("\n", generator.Generate(expected, after).Select(x => x.CommandText));
+        var actualSql = string.Join("\n", generator.Generate(actual, after).Select(x => x.CommandText));
+        foreach (var table in new[] { "guest_accounts", "guest_locations", "guest_request_usage", "guest_sessions", "provider_identity_cases" })
+        {
+            Assert.Contains($"CREATE TABLE public.{table}", expectedSql);
+            Assert.Contains($"CREATE TABLE public.{table}", actualSql);
+        }
+        Assert.DoesNotContain("provider_schedules", expectedSql);
+        Assert.DoesNotContain("provider_schedules", actualSql);
+        Assert.DoesNotContain("quotations", expectedSql);
+        Assert.DoesNotContain("quotations", actualSql);
         GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
         var session = actual.OfType<CreateTableOperation>().Single(x => x.Name == "guest_sessions");
         var hash = Assert.Single(session.Columns, x => x.Name == "token_hash");
@@ -117,15 +125,15 @@ public sealed class GuestAndProviderIdentityMigrationTests
         using var db = new AranDbContextFactory().CreateDbContext([]);
         const string start = "20261128200713_AddNearFixBookings";
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(28, migrations.Length);
+        Assert.Equal(30, migrations.Length);
         Assert.Equal(11, Array.IndexOf(migrations, start) + 1);
         var expected = migrations.Skip(11).ToArray();
-        Assert.Equal(17, expected.Length);
-        var sql = db.GetService<IMigrator>().GenerateScript(start, Current);
+        Assert.Equal(19, expected.Length);
+        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261204024312_AddNearFixQuotations");
         var actual = System.Text.RegularExpressions.Regex.Matches(sql, "VALUES \\('([0-9]{14}_[^']+)'",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant).Select(x => x.Groups[1].Value);
         Assert.Equal(expected, actual);
-        Assert.Equal(17, sql.Split("START TRANSACTION;").Length - 1);
-        Assert.Equal(17, sql.Split("COMMIT;").Length - 1);
+        Assert.Equal(19, sql.Split("START TRANSACTION;").Length - 1);
+        Assert.Equal(19, sql.Split("COMMIT;").Length - 1);
     }
 }

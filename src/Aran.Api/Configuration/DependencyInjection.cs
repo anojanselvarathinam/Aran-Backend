@@ -93,6 +93,7 @@ public static class DependencyInjection
         services.AddScoped<JobEvidenceService>();
         services.AddScoped<TransportSettingService>();
         services.AddScoped<PaymentService>();
+        services.AddScoped<Aran.Api.Modules.NearFix.Quotations.QuotationService>();
         services.AddScoped<AdminNearFixReadService>();
          services.AddScoped<JobRatingService>();
          services.AddScoped<NearFixComplaintService>();
@@ -102,6 +103,7 @@ public static class DependencyInjection
         services.AddHostedService<NearFixLifecycleWorker>();
         services.AddScoped<ProviderAvailabilityStore>();
         services.AddScoped<IProviderAvailabilityService, ProviderAvailabilityService>();
+        services.AddScoped<ProviderScheduleService>();
         services.TryAddScoped<IProviderReminderSender, ProviderReminderSender>();
         services.AddScoped<ProviderInactivityProcessor>();
         services.AddOptions<ProviderInactivityOptions>().BindConfiguration("NearFix:Inactivity");

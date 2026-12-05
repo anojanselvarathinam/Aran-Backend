@@ -29,7 +29,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var provider = await providerStore.LockAsync(request.ProviderId!.Value, ct)
             ?? throw new BookingProblem(400, "Provider is not eligible.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
-            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value,
+            request.BookingType == BookingTypes.Instant ? clock.GetUtcNow() : new DateTimeOffset(request.PreferredAtUtc!.Value), ct);
         var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         var now = Now;
         var rate = await ConsentedRateAsync(request.TransportRateConsentVersion, ct);
@@ -105,7 +106,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (booking.Status != BookingStatuses.Pending || request.ProviderId != booking.ProviderId)
             throw new BookingProblem(409, "Only a pending booking may be edited; provider cannot change.");
         await EnsureEligibleAsync(provider, actor, request.ServiceId!.Value,
-            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value, ct);
+            request.CustomerLatitude!.Value, request.CustomerLongitude!.Value,
+            request.BookingType == BookingTypes.Instant ? clock.GetUtcNow() : new DateTimeOffset(request.PreferredAtUtc!.Value), ct);
         var (labourCharge, labourPriceVersion) = await ConfirmLabourPriceAsync(request, request.ServiceId.Value, ct);
         booking.ServiceId = request.ServiceId.Value;
         booking.AgreedLabourChargeLkr = labourCharge;
@@ -152,7 +154,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (currentRate is not null && booking.TransportRateConsentVersion != currentRate.Version)
             throw new BookingProblem(409, "Transport rate changed; customer must renew consent by editing the pending booking.");
         await EnsureEligibleAsync(provider, booking.CustomerUserId, booking.ServiceId,
-            booking.CustomerLatitude, booking.CustomerLongitude, ct);
+            booking.CustomerLatitude, booking.CustomerLongitude,
+            booking.BookingType == BookingTypes.Instant ? clock.GetUtcNow() : new DateTimeOffset(DateTime.SpecifyKind(booking.PreferredAtUtc, DateTimeKind.Utc)), ct);
         var now = Now;
         Transition(booking, BookingStatuses.Accepted, actor, null, now);
         var (window, reminder) = booking.BookingType switch
@@ -332,7 +335,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
     }
 
     private async Task EnsureEligibleAsync(Provider provider, Guid customer, Guid serviceId,
-        double latitude, double longitude, CancellationToken ct)
+        double latitude, double longitude, DateTimeOffset serviceTime, CancellationToken ct)
     {
         if (!provider.IsActive || provider.VerificationStatus != ProviderVerificationStatus.Verified
             || provider.UserId == customer || provider.ServiceRadiusKm is not int radius
@@ -349,7 +352,8 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var state = await jobs.ReadAsync(provider.ProviderId, ct);
         if (!state.IsKnown || state.ActiveJobId == Guid.Empty)
             throw new BookingProblem(503, "Authoritative provider state is unavailable.");
-        if (ProviderAvailabilityState.Resolve(provider, state) != "Available")
+        if (ProviderAvailabilityState.Resolve(provider, state) != "Available" ||
+            !await providerStore.IsWithinScheduleAsync(provider.ProviderId, serviceTime, ct))
             throw new BookingProblem(409, "Provider is not available.");
     }
 

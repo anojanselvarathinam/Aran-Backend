@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Aran.Api.Modules.NearFix.Bookings.DTOs;
 using Aran.Api.Modules.NearFix.Bookings.Models;
+using Aran.Api.Modules.NearFix.Quotations;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -28,6 +29,30 @@ public sealed partial class NearFixBookingHttpTests
         Assert.Equal(HttpStatusCode.OK, (await provider.PatchAsync($"/api/nearfix/provider/bookings/{booking.BookingId}/accept", null)).StatusCode);
         var jobs = (await customer.GetFromJsonAsync<JobPage>("/api/nearfix/jobs"))!;
         var job = Assert.Single(jobs.Items);
+        using (var quoteDb = Db())
+        {
+            var now = DateTime.UtcNow;
+            quoteDb.Quotations.Add(new Quotation
+            {
+                QuotationId = Guid.NewGuid(),
+                BookingId = booking.BookingId,
+                JobId = job.JobId,
+                ProviderId = _provider,
+                CustomerUserId = _customer,
+                Status = QuotationStatuses.Approved,
+                LabourTotalLkr = 5000m,
+                MaterialsTotalLkr = 0m,
+                InspectionTotalLkr = 0m,
+                TravelTotalLkr = 0m,
+                CustomerTotalLkr = 5000m,
+                SubmittedByUserId = _providerUser,
+                SubmittedAtUtc = now,
+                UpdatedAtUtc = now,
+                DecidedByUserId = _customer,
+                DecidedAtUtc = now
+            });
+            await quoteDb.SaveChangesAsync();
+        }
         var path = $"/api/nearfix/jobs/{job.JobId}";
         Assert.Equal(JobStatuses.Pending, job.Status);
         Assert.Equal(job.JobId, Assert.Single((await provider.GetFromJsonAsync<JobPage>("/api/nearfix/jobs"))!.Items).JobId);

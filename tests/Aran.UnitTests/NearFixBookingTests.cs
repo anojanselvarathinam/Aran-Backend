@@ -78,6 +78,27 @@ public sealed partial class NearFixBookingTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduledBookingUsesRequestedLocalServiceTime()
+    {
+        Actor(_customer);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Colombo");
+        var localDate = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).Date.AddDays(2);
+        var localServiceTime = DateTime.SpecifyKind(localDate.AddHours(10), DateTimeKind.Unspecified);
+        var requestedUtc = TimeZoneInfo.ConvertTimeToUtc(localServiceTime, zone);
+        var bit = 1 << (((int)localServiceTime.DayOfWeek + 6) % 7);
+        _db.ProviderSchedules.Add(new ProviderSchedule { ProviderId = _provider, WorkingDaysMask = bit,
+            StartTime = new TimeOnly(9, 0), EndTime = new TimeOnly(11, 0), TimeZone = "Asia/Colombo",
+            Version = 1, UpdatedAtUtc = DateTime.UtcNow });
+        await _db.SaveChangesAsync();
+        BookingWriteRequest At(DateTime at) => new() { ProviderId = _provider, ServiceId = _service,
+            WorkDescription = "Repair sink", CustomerLatitude = 0, CustomerLongitude = 0,
+            PreferredAtUtc = at, VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion };
+        Assert.Equal(BookingStatuses.Pending, (await _bookings.CreateAsync(At(requestedUtc), default)).Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            _bookings.CreateAsync(At(requestedUtc.AddHours(3)), default))).Status);
+    }
+
+    [Fact]
     public async Task CreationChecksServiceCoverageAvailabilityAndPersistedRole()
     {
         Actor(_customer);

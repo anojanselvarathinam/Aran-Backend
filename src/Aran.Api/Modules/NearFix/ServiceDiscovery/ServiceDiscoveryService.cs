@@ -9,12 +9,14 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
     private readonly AranDbContext _dbContext;
     private readonly IProviderService _providerService;
     private readonly IProviderJobState _jobs;
+    private readonly TimeProvider _clock;
 
-    public ServiceDiscoveryService(AranDbContext dbContext, IProviderService providerService, IProviderJobState jobs)
+    public ServiceDiscoveryService(AranDbContext dbContext, IProviderService providerService, IProviderJobState jobs, TimeProvider? clock = null)
     {
         _dbContext = dbContext;
         _providerService = providerService;
         _jobs = jobs;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<IReadOnlyList<ServiceDiscoveryProviderResponse>> SearchAsync(
@@ -71,8 +73,9 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
         foreach (var group in memberships.GroupBy(x => x.ProviderId))
         {
             var state = await _jobs.ReadAsync(group.Key, cancellationToken);
+            var schedule = await _dbContext.ProviderSchedules.AsNoTracking().SingleOrDefaultAsync(x => x.ProviderId == group.Key, cancellationToken);
             if (state.IsKnown && state.ActiveJobId != Guid.Empty
-                && (state.ActiveJobId.HasValue || group.First().IsAvailable))
+                && (state.ActiveJobId.HasValue || (group.First().IsAvailable && ProviderScheduleService.IsAvailable(schedule, _clock.GetUtcNow()))))
                 eligible.Add(group.Key);
         }
         var counts = memberships.Where(x => eligible.Contains(x.ProviderId))

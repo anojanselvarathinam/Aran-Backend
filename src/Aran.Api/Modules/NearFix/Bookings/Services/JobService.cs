@@ -74,6 +74,9 @@ public sealed class JobService(AranDbContext db, ProviderAvailabilityStore provi
             throw new JobProblem(403, "Only the assigned provider may request Start Work.");
         if (job.Status != JobStatuses.Pending || job.Booking.Status != BookingStatuses.Accepted)
             throw new JobProblem(409, "Job is not eligible for Start Work.");
+        if (!await db.Quotations.AnyAsync(x => x.JobId == id
+            && x.Status == Aran.Api.Modules.NearFix.Quotations.QuotationStatuses.Approved, ct))
+            throw new JobProblem(409, "Customer-approved quotation is required before Start Work.");
         var now = clock.GetUtcNow().UtcDateTime;
         var active = await db.StartWorkRequests.SingleOrDefaultAsync(x => x.JobId == id
             && x.Status == StartWorkRequestStatuses.Pending, ct);

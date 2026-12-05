@@ -29,6 +29,13 @@ public sealed partial class NearFixBookingTests
         current.LabourPriceVersionId = version.VersionId;
         await _db.SaveChangesAsync();
         var job = await AcceptedJobAsync();
+        var quotation = await _db.Quotations.SingleAsync(x => x.JobId == job.JobId);
+        quotation.LabourTotalLkr = labour;
+        quotation.CustomerTotalLkr = labour
+            + quotation.MaterialsTotalLkr
+            + quotation.InspectionTotalLkr
+            + quotation.TravelTotalLkr;
+        await _db.SaveChangesAsync();
         Actor(_providerUser);
         var start = await JobService().StartAsync(job.JobId, default);
         Actor(_customer);

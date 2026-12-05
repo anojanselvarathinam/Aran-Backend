@@ -2657,6 +2657,69 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderSchedule", b =>
+                {
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<bool>("EmergencyPause")
+                        .HasColumnType("boolean")
+                        .HasColumnName("emergency_pause");
+
+                    b.Property<TimeOnly>("EndTime")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("end_time");
+
+                    b.Property<TimeOnly>("StartTime")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("start_time");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("time_zone");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.Property<bool>("VacationEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("vacation_enabled");
+
+                    b.Property<DateOnly?>("VacationEnd")
+                        .HasColumnType("date")
+                        .HasColumnName("vacation_end");
+
+                    b.Property<DateOnly?>("VacationStart")
+                        .HasColumnType("date")
+                        .HasColumnName("vacation_start");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint")
+                        .HasColumnName("version");
+
+                    b.Property<int>("WorkingDaysMask")
+                        .HasColumnType("integer")
+                        .HasColumnName("working_days_mask");
+
+                    b.HasKey("ProviderId");
+
+                    b.ToTable("provider_schedules", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_schedule_days", "working_days_mask BETWEEN 1 AND 127");
+
+                            t.HasCheckConstraint("ck_schedule_hours", "start_time < end_time");
+
+                            t.HasCheckConstraint("ck_schedule_vacation", "(vacation_start IS NULL AND vacation_end IS NULL) OR (vacation_start IS NOT NULL AND vacation_end IS NOT NULL AND vacation_start <= vacation_end)");
+
+                            t.HasCheckConstraint("ck_schedule_version", "version > 0");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
                 {
                     b.Property<Guid>("ProviderId")
@@ -2691,6 +2754,158 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("provider_services", "nearfix", t =>
                         {
                             t.HasCheckConstraint("ck_provider_services_timestamps", "updated_at >= created_at");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.Quotation", b =>
+                {
+                    b.Property<Guid>("QuotationId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("quotation_id");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<decimal>("CustomerTotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("customer_total_lkr");
+
+                    b.Property<Guid>("CustomerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_user_id");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("decided_at_utc");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decided_by_user_id");
+
+                    b.Property<decimal>("InspectionTotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("inspection_total_lkr");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<decimal>("LabourTotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("labour_total_lkr");
+
+                    b.Property<decimal>("MaterialsTotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("materials_total_lkr");
+
+                    b.Property<Guid>("ProviderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("provider_id");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("rejection_reason");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("SubmittedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at_utc");
+
+                    b.Property<Guid>("SubmittedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("submitted_by_user_id");
+
+                    b.Property<decimal>("TravelTotalLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("travel_total_lkr");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("QuotationId")
+                        .HasName("pk_quotations");
+
+                    b.HasIndex("BookingId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_quotations_booking");
+
+                    b.HasIndex("JobId");
+
+                    b.HasIndex("CustomerUserId", "Status")
+                        .HasDatabaseName("ix_quotations_customer_status");
+
+                    b.HasIndex("ProviderId", "Status")
+                        .HasDatabaseName("ix_quotations_provider_status");
+
+                    b.ToTable("quotations", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_quotations_lifecycle", "(status = 'AwaitingApproval' AND decided_by_user_id IS NULL AND decided_at_utc IS NULL AND rejection_reason IS NULL) OR (status = 'Approved' AND decided_by_user_id IS NOT NULL AND decided_at_utc IS NOT NULL AND rejection_reason IS NULL) OR (status = 'Rejected' AND decided_by_user_id IS NOT NULL AND decided_at_utc IS NOT NULL AND length(trim(rejection_reason)) BETWEEN 3 AND 1000)");
+
+                            t.HasCheckConstraint("ck_quotations_status", "status IN ('AwaitingApproval','Approved','Rejected')");
+
+                            t.HasCheckConstraint("ck_quotations_totals", "labour_total_lkr >= 0 AND materials_total_lkr >= 0 AND inspection_total_lkr >= 0 AND travel_total_lkr >= 0 AND customer_total_lkr >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.QuotationItem", b =>
+                {
+                    b.Property<Guid>("ItemId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("item_id");
+
+                    b.Property<decimal>("AmountLkr")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount_lkr");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("description");
+
+                    b.Property<string>("ItemType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("item_type");
+
+                    b.Property<Guid>("QuotationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("quotation_id");
+
+                    b.HasKey("ItemId")
+                        .HasName("pk_quotation_items");
+
+                    b.HasIndex("QuotationId")
+                        .HasDatabaseName("ix_quotation_items_quotation");
+
+                    b.ToTable("quotation_items", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_quotation_items_amount", "amount_lkr > 0 AND amount_lkr <= 9999999999.99");
+
+                            t.HasCheckConstraint("ck_quotation_items_description", "length(trim(description)) BETWEEN 1 AND 500");
+
+                            t.HasCheckConstraint("ck_quotation_items_type", "item_type IN ('Labour','Materials','Inspection','Travel')");
                         });
                 });
 
@@ -3204,7 +3419,6 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("CK_Shelter_Capacity", "\"AvailablePlaces\" <= \"Capacity\"");
                         });
                 });
-
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
                 {
@@ -3765,6 +3979,15 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderSchedule", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", null)
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Modules.NearFix.Providers.ProviderSchedule", "ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.ProviderServiceRegistration", b =>
                 {
                     b.HasOne("Aran.Api.Modules.NearFix.Providers.Provider", "Provider")
@@ -3784,6 +4007,39 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Provider");
 
                     b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.Quotation", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_quotations_booking");
+
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_quotations_job");
+
+                    b.Navigation("Booking");
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.QuotationItem", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Quotations.Quotation", "Quotation")
+                        .WithMany("Items")
+                        .HasForeignKey("QuotationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_quotation_items_quotation");
+
+                    b.Navigation("Quotation");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.ServiceCategories.ServiceCatalogEntry", b =>
@@ -3808,29 +4064,6 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_service_labour_charge_versions_service");
                 });
 
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
-                {
-                    b.Navigation("RefreshTokens");
-                });
-
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
-                {
-                    b.Navigation("UserRoles");
-                });
-
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.User", b =>
-                {
-                    b.Navigation("Credential");
-
-                    b.Navigation("Profile");
-
-                    b.Navigation("UserRoles");
-                });
-
-            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
-                {
-                    b.Navigation("Categories");
-                });
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterPreparednessGuidance", b =>
                 {
                     b.HasOne("Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation", "DisasterInformation")
@@ -3875,6 +4108,35 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Shelter");
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
+                {
+                    b.Navigation("RefreshTokens");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
+                {
+                    b.Navigation("UserRoles");
+                });
+
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.User", b =>
+                {
+                    b.Navigation("Credential");
+
+                    b.Navigation("Profile");
+
+                    b.Navigation("UserRoles");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
+                {
+                    b.Navigation("Categories");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.Quotation", b =>
+                {
+                    b.Navigation("Items");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation", b =>
                 {
                     b.Navigation("PreparednessGuidance");
@@ -3891,9 +4153,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                 {
                     b.Navigation("EvacuationGuidance");
                 });
-
 #pragma warning restore 612, 618
         }
     }
 }
-
