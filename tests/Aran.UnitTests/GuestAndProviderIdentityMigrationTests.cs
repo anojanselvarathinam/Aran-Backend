@@ -120,20 +120,21 @@ public sealed class GuestAndProviderIdentityMigrationTests
     }
 
     [Fact]
-    public void UpdatedPendingScriptIncludesExactlySeventeenMigrationsInSourceOrder()
+    public void UpdatedPendingScriptIncludesExactlyTwentyMigrationsInSourceOrder()
     {
         using var db = new AranDbContextFactory().CreateDbContext([]);
         const string start = "20261128200713_AddNearFixBookings";
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(30, migrations.Length);
+        Assert.Equal(31, migrations.Length);
         Assert.Equal(11, Array.IndexOf(migrations, start) + 1);
         var expected = migrations.Skip(11).ToArray();
-        Assert.Equal(19, expected.Length);
-        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261204024312_AddNearFixQuotations");
+        Assert.Equal(20, expected.Length);
+        Assert.Equal("20261205093329_AddRescueLinkDonationLogisticsAndScreening", expected[^1]);
+        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261205093329_AddRescueLinkDonationLogisticsAndScreening");
         var actual = System.Text.RegularExpressions.Regex.Matches(sql, "VALUES \\('([0-9]{14}_[^']+)'",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant).Select(x => x.Groups[1].Value);
         Assert.Equal(expected, actual);
-        Assert.Equal(19, sql.Split("START TRANSACTION;").Length - 1);
-        Assert.Equal(19, sql.Split("COMMIT;").Length - 1);
+        Assert.Equal(20, sql.Split("START TRANSACTION;").Length - 1);
+        Assert.Equal(20, sql.Split("COMMIT;").Length - 1);
     }
 }

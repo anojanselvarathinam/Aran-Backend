@@ -16,7 +16,8 @@ using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
 var setupAdminCommand = args.Length == 1 && string.Equals(args[0], "setup-admin", StringComparison.Ordinal);
-var builder = WebApplication.CreateBuilder(setupAdminCommand ? Array.Empty<string>() : args);
+var demoteAdminCommand = args.Length == 1 && string.Equals(args[0], "demote-admin", StringComparison.Ordinal);
+var builder = WebApplication.CreateBuilder(setupAdminCommand || demoteAdminCommand ? Array.Empty<string>() : args);
 
 // Keep runtime and design-time PostgreSQL configuration aliases aligned.
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
@@ -42,13 +43,14 @@ builder.Services.AddConfiguredCors(builder.Configuration);
 
 // This explicit one-time terminal command exits before app construction, hosted services,
 // OpenAPI, or web-server startup. Ordinary startup never bootstraps an Admin.
-if (setupAdminCommand)
+if (setupAdminCommand || demoteAdminCommand)
 {
     await using var setupDb = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
         .UseNpgsql(connectionString).Options);
     var setupAudit = new AuditLogService(setupDb, TimeProvider.System);
-    var exitCode = await InitialAdminSetupCommand.RunAsync(setupDb, new PasswordHashingService(),
-        setupAudit, TimeProvider.System, connectionString);
+    var exitCode = setupAdminCommand
+        ? await InitialAdminSetupCommand.RunAsync(setupDb, new PasswordHashingService(), setupAudit, TimeProvider.System, connectionString)
+        : await DemoteAdminCommand.RunAsync(setupDb, setupAudit, TimeProvider.System, connectionString);
     Environment.ExitCode = exitCode;
     return;
 }
@@ -107,6 +109,12 @@ builder.Services
         {
             OnTokenValidated = async context =>
             {
+                // Admin access must end at its declared expiry; keep existing skew for other clients.
+                if (context.Principal?.HasClaim("role", "admin") == true && context.SecurityToken.ValidTo <= DateTime.UtcNow)
+                {
+                    context.Fail("The admin access token has expired.");
+                    return;
+                }
                 var sessions = context.HttpContext.RequestServices.GetRequiredService<MobileSessionService>();
                 if (context.Principal is null || !await sessions.ValidateAccessAsync(context.Principal, context.HttpContext.RequestAborted))
                     context.Fail("The session is no longer valid.");

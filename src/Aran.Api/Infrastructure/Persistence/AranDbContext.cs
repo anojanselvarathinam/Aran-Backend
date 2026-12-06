@@ -5,6 +5,7 @@ using Aran.Api.Modules.NearFix.Quotations;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Aran.Api.Modules.RescueLink.DisasterInformation.Models;
+using Aran.Api.Modules.RescueLink.Donations;
 using Aran.Api.Modules.RescueLink.Relief;
 using Aran.Api.Modules.RescueLink.Shelters;
 using Microsoft.EntityFrameworkCore;
@@ -79,6 +80,25 @@ public class AranDbContext : DbContext
     public DbSet<ReliefRequestItem> ReliefRequestItems => Set<ReliefRequestItem>();
     public DbSet<ReliefRequestStatusHistory> ReliefRequestStatusHistory => Set<ReliefRequestStatusHistory>();
 
+    // RescueLink donations, inventory, delivery and advisory screening entities
+    public DbSet<Donation> Donations => Set<Donation>();
+    public DbSet<DonationItem> DonationItems => Set<DonationItem>();
+    public DbSet<DonationStatusHistory> DonationStatusHistory => Set<DonationStatusHistory>();
+    public DbSet<ReliefHub> ReliefHubs => Set<ReliefHub>();
+    public DbSet<InventoryItem> InventoryItems => Set<InventoryItem>();
+    public DbSet<InventoryReceipt> InventoryReceipts => Set<InventoryReceipt>();
+    public DbSet<InventoryAllocation> InventoryAllocations => Set<InventoryAllocation>();
+    public DbSet<InventoryTransfer> InventoryTransfers => Set<InventoryTransfer>();
+    public DbSet<InventoryTransaction> InventoryTransactions => Set<InventoryTransaction>();
+    public DbSet<ReliefDelivery> ReliefDeliveries => Set<ReliefDelivery>();
+    public DbSet<DeliveryAssignment> DeliveryAssignments => Set<DeliveryAssignment>();
+    public DbSet<DeliveryItem> DeliveryItems => Set<DeliveryItem>();
+    public DbSet<DeliveryStatusHistory> DeliveryStatusHistory => Set<DeliveryStatusHistory>();
+    public DbSet<DeliveryConfirmation> DeliveryConfirmations => Set<DeliveryConfirmation>();
+    public DbSet<RequestScreeningResult> RequestScreeningResults => Set<RequestScreeningResult>();
+    public DbSet<RequestScreeningFlag> RequestScreeningFlags => Set<RequestScreeningFlag>();
+    public DbSet<RequestScreeningReview> RequestScreeningReviews => Set<RequestScreeningReview>();
+
     public AranDbContext(DbContextOptions<AranDbContext> options)
         : base(options)
     {
@@ -104,6 +124,21 @@ public class AranDbContext : DbContext
 
     private void ProtectAuditHistory()
     {
+        ProtectAppendOnly<DonationStatusHistory>("Donation status history cannot be modified or deleted.");
+        ProtectAppendOnly<InventoryReceipt>("Physical receipt records cannot be modified or deleted.");
+        ProtectAppendOnly<InventoryTransaction>("Inventory transactions cannot be modified or deleted.");
+        ProtectAppendOnly<DeliveryStatusHistory>("Delivery status history cannot be modified or deleted.");
+        ProtectAppendOnly<DeliveryConfirmation>("Delivery confirmations cannot be modified or deleted.");
+        ProtectAppendOnly<RequestScreeningFlag>("Screening flags cannot be modified or deleted.");
+        ProtectAppendOnly<RequestScreeningReview>("Screening review history cannot be modified or deleted.");
+        foreach (var entry in ChangeTracker.Entries<RequestScreeningResult>())
+        {
+            entry.DetectChanges();
+            if (entry.State == EntityState.Deleted || entry.State == EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                    (nameof(RequestScreeningResult.ReviewStatus) or nameof(RequestScreeningResult.ReviewedAtUtc))))
+                throw new InvalidOperationException("Screening analysis results cannot be changed or deleted; only review state may change.");
+        }
         foreach (var entry in ChangeTracker.Entries<NearFixComplaintHistory>())
         {
             entry.DetectChanges();
@@ -182,6 +217,16 @@ public class AranDbContext : DbContext
         }
     }
 
+    private void ProtectAppendOnly<TEntity>(string message) where TEntity : class
+    {
+        foreach (var entry in ChangeTracker.Entries<TEntity>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException(message);
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -246,6 +291,28 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new AdminSessionRefreshTokenConfiguration());
 
         ConfigureRescueLink(modelBuilder);
+        ConfigureDonationLogistics(modelBuilder);
+    }
+
+    private static void ConfigureDonationLogistics(ModelBuilder modelBuilder)
+    {
+        modelBuilder.ApplyConfiguration(new DonationConfiguration());
+        modelBuilder.ApplyConfiguration(new DonationItemConfiguration());
+        modelBuilder.ApplyConfiguration(new DonationStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new ReliefHubConfiguration());
+        modelBuilder.ApplyConfiguration(new InventoryItemConfiguration());
+        modelBuilder.ApplyConfiguration(new InventoryReceiptConfiguration());
+        modelBuilder.ApplyConfiguration(new InventoryAllocationConfiguration());
+        modelBuilder.ApplyConfiguration(new InventoryTransferConfiguration());
+        modelBuilder.ApplyConfiguration(new InventoryTransactionConfiguration());
+        modelBuilder.ApplyConfiguration(new ReliefDeliveryConfiguration());
+        modelBuilder.ApplyConfiguration(new DeliveryAssignmentConfiguration());
+        modelBuilder.ApplyConfiguration(new DeliveryItemConfiguration());
+        modelBuilder.ApplyConfiguration(new DeliveryStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new DeliveryConfirmationConfiguration());
+        modelBuilder.ApplyConfiguration(new RequestScreeningResultConfiguration());
+        modelBuilder.ApplyConfiguration(new RequestScreeningFlagConfiguration());
+        modelBuilder.ApplyConfiguration(new RequestScreeningReviewConfiguration());
     }
 
     private static void ConfigureRescueLink(ModelBuilder modelBuilder)

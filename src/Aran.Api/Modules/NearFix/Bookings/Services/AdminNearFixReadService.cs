@@ -419,8 +419,17 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
             complaints.TryAdd(status, 0);
         var counts = verification.ToDictionary(x => x.Key.ToString(), x => x.Count);
         foreach (var status in new[] { "Pending", "Verified", "Rejected" }) counts.TryAdd(status, 0);
-        return new(await customers.CountAsync(ct), await customers.CountAsync(x => x.AccountStatus == "active", ct),
-            await customers.CountAsync(x => x.AccountStatus != "active", ct),
+        var customerCounts = await customers.GroupBy(_ => 1).Select(g => new {
+            Total = g.Count(), Active = g.Count(x => x.AccountStatus == "active"),
+            Inactive = g.Count(x => x.AccountStatus != "active")
+        }).SingleOrDefaultAsync(ct);
+        var paymentCounts = await db.JobPayments.AsNoTracking().GroupBy(_ => 1).Select(g => new {
+            Paid = g.Count(x => x.Status == "Paid" && !x.IsSimulated),
+            Failed = g.Count(x => x.Status == "Failed"),
+            Pending = g.Count(x => x.Status == "Pending" || x.Status == "AwaitingCashConfirmation")
+        }).SingleOrDefaultAsync(ct);
+        return new(customerCounts?.Total ?? 0, customerCounts?.Active ?? 0,
+            customerCounts?.Inactive ?? 0,
             await providers.CountAsync(ct),
             await providers.CountAsync(x => x.u.AccountStatus == "active" && x.p.IsActive, ct),
             await providers.CountAsync(x => x.u.AccountStatus != "active" || !x.p.IsActive, ct),
@@ -433,9 +442,9 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
                     || j.Status == "InProgress" || j.Status == "AwaitingConfirmation" || j.Status == "Disputed")), ct),
             counts, bookings, types, jobs,
             jobs["Pending"] + jobs["InProgress"] + jobs["AwaitingConfirmation"] + jobs["Disputed"],
-            complaints, await db.JobPayments.CountAsync(x => x.Status == "Paid" && !x.IsSimulated, ct),
-            await db.JobPayments.CountAsync(x => x.Status == "Failed", ct),
-            await db.JobPayments.CountAsync(x => x.Status == "Pending" || x.Status == "AwaitingCashConfirmation", ct),
+            complaints, paymentCounts?.Paid ?? 0,
+            paymentCounts?.Failed ?? 0,
+            paymentCounts?.Pending ?? 0,
             await FinanceCoreAsync(null, ct),
             ["NearFix customer registration cannot be distinguished from other shared normal_user accounts before NearFix activity.",
              "Actual transport fees require road-distance integration.",

@@ -10,6 +10,7 @@ using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Aran.Api.Modules.NearFix.ServiceCategories;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Aran.Api.Modules.RescueLink.DisasterInformation;
+using Aran.Api.Modules.RescueLink.Donations;
 using Aran.Api.Modules.RescueLink.Relief;
 using Aran.Api.Modules.RescueLink.Shelters;
 
@@ -152,6 +153,14 @@ public static class DependencyInjection
     /// <summary>RescueLink (Developer 01) module services. DbContext is registered by Program.cs.</summary>
     public static IServiceCollection AddRescueLinkServices(this IServiceCollection services)
     {
+        services.AddScoped<IDonationRepository, DonationRepository>();
+        services.AddScoped<IDonationService, DonationService>();
+        services.AddScoped<IInventoryRepository, InventoryRepository>();
+        services.AddScoped<IInventoryService, InventoryService>();
+        services.AddScoped<IDeliveryRepository, DeliveryRepository>();
+        services.AddScoped<IDeliveryService, DeliveryService>();
+        services.AddScoped<IScreeningRepository, ScreeningRepository>();
+        services.AddScoped<IScreeningService, ScreeningService>();
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
         services.AddScoped<IReliefRequestService, ReliefRequestService>();
         services.AddScoped<IReliefLogisticsGateway, UnavailableReliefLogisticsGateway>();

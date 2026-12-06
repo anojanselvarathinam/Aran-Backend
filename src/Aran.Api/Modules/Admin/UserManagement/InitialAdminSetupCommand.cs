@@ -22,6 +22,8 @@ public static class InitialAdminSetupCommand
         Console.WriteLine($"Target database: {target.Host} / {target.Database}");
         Console.Write("Display name: ");
         var displayName = Console.ReadLine()?.Trim() ?? string.Empty;
+        Console.Write("Username: ");
+        var username = Console.ReadLine()?.Trim() ?? string.Empty;
         Console.Write("Email: ");
         var email = Console.ReadLine()?.Trim() ?? string.Empty;
         Console.Write("Password: ");
@@ -34,6 +36,7 @@ public static class InitialAdminSetupCommand
         try
         {
             AdminProvisioningService.ValidatePasswordConfirmation(password, confirmation);
+            AdminProvisioningService.ValidateUsername(username);
         }
         catch (ValidationException error)
         {
@@ -65,7 +68,7 @@ public static class InitialAdminSetupCommand
         try
         {
             var result = await new AdminProvisioningService(db, passwordHasher, audit, clock)
-                .CreateAsync(displayName, email, password, cancellationToken);
+                .CreateAsync(displayName, username, email, password, cancellationToken);
             switch (result)
             {
                 case AdminProvisioningResult.Created:
@@ -79,6 +82,9 @@ public static class InitialAdminSetupCommand
                     return 1;
                 case AdminProvisioningResult.DuplicateEmail:
                     Console.Error.WriteLine("An account already uses that email. No existing account or role was changed.");
+                    return 1;
+                case AdminProvisioningResult.DuplicateUsername:
+                    Console.Error.WriteLine("An account already uses that username. No existing account or role was changed.");
                     return 1;
                 case AdminProvisioningResult.AdminRoleUnavailable:
                     Console.Error.WriteLine("The existing shared Admin role is unavailable. Apply the approved database migrations and seed data first.");

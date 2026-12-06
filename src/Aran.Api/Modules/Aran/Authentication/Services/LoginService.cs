@@ -27,7 +27,12 @@ public sealed class LoginService : ILoginService
         LoginRequest request,
         CancellationToken cancellationToken)
     {
-        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var adminPath = !string.IsNullOrWhiteSpace(request.Identifier);
+        if (adminPath && !string.IsNullOrWhiteSpace(request.Email) &&
+            !string.Equals(request.Email.Trim(), request.Identifier!.Trim(), StringComparison.OrdinalIgnoreCase))
+            return LoginResult.Failed();
+        var identifier = (adminPath ? request.Identifier! : request.Email).Trim().ToLowerInvariant();
+        var isEmail = identifier.Contains('@');
 
         var user = await _dbContext.Users
             .AsNoTracking()
@@ -35,7 +40,8 @@ public sealed class LoginService : ILoginService
             .Include(existingUser => existingUser.UserRoles)
                 .ThenInclude(userRole => userRole.Role)
             .SingleOrDefaultAsync(
-                existingUser => existingUser.NormalizedLoginIdentifier == normalizedEmail,
+                existingUser => isEmail ? existingUser.NormalizedLoginIdentifier == identifier :
+                    adminPath && existingUser.NormalizedUsername == identifier,
                 cancellationToken);
 
         var passwordHash = user?.Credential?.PasswordHash;
@@ -58,7 +64,7 @@ public sealed class LoginService : ILoginService
                 userRole.Role.Scope))
             .ToArray();
 
-        if (roles.Length == 0)
+        if (roles.Length == 0 || (adminPath && !roles.Any(role => role.RoleCode == "admin" && role.Scope == "shared")))
         {
             return LoginResult.Failed();
         }

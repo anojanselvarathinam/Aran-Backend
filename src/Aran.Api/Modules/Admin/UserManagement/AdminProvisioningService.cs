@@ -15,6 +15,7 @@ public enum AdminProvisioningResult
 {
     Created,
     DuplicateEmail,
+    DuplicateUsername,
     MaximumReached,
     ExistingDataConflict,
     AdminRoleUnavailable
@@ -33,15 +34,27 @@ public sealed class AdminProvisioningService(AranDbContext db, PasswordHashingSe
             throw new ValidationException("Password confirmation did not match.");
     }
 
-    public async Task<AdminProvisioningResult> CreateAsync(string displayName, string email,
+    public static string ValidateUsername(string username)
+    {
+        var value = username?.Trim() ?? string.Empty;
+        if (value.Length is < 3 or > 32 || value.Any(c => !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '.' or '_' or '-')))
+            throw new ValidationException("Username must be 3 to 32 letters, numbers, dots, underscores or hyphens.");
+        return value;
+    }
+
+    public async Task<AdminProvisioningResult> CreateAsync(string displayName, string username, string email,
         string password, CancellationToken cancellationToken = default)
     {
         var request = new RegisterRequest { DisplayName = displayName, Email = email,
             Password = password, Role = "admin" };
         Validator.ValidateObject(request, new ValidationContext(request), validateAllProperties: true);
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var validUsername = ValidateUsername(username);
+        var normalizedUsername = validUsername.ToLowerInvariant();
         if (await db.Users.AnyAsync(x => x.NormalizedLoginIdentifier == normalizedEmail, cancellationToken))
             return AdminProvisioningResult.DuplicateEmail;
+        if (await db.Users.AnyAsync(x => x.NormalizedUsername == normalizedUsername, cancellationToken))
+            return AdminProvisioningResult.DuplicateUsername;
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var adminRole = db.Database.IsNpgsql()
@@ -57,12 +70,15 @@ public sealed class AdminProvisioningService(AranDbContext db, PasswordHashingSe
         if (count >= MaximumAdminAccounts) return AdminProvisioningResult.MaximumReached;
         if (await db.Users.AnyAsync(x => x.NormalizedLoginIdentifier == normalizedEmail, cancellationToken))
             return AdminProvisioningResult.DuplicateEmail;
+        if (await db.Users.AnyAsync(x => x.NormalizedUsername == normalizedUsername, cancellationToken))
+            return AdminProvisioningResult.DuplicateUsername;
 
         var now = clock.GetUtcNow();
         var user = new User
         {
             UserId = Guid.NewGuid(), LoginIdentifier = request.Email.Trim(),
             NormalizedLoginIdentifier = normalizedEmail, AccountStatus = "active",
+            Username = validUsername, NormalizedUsername = normalizedUsername,
             CreatedAt = now, UpdatedAt = now
         };
         user.Credential = new UserCredential

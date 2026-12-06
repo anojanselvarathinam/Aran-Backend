@@ -63,7 +63,13 @@ public sealed class AdminSessionService(AranDbContext db, IAuditLogWriter audit,
     {
         if (!TryGetSessionId(refreshToken, out var sessionId)) return null;
         var hash = Hash(refreshToken);
+        var owner = await (from candidate in db.AdminSessionRefreshTokens.AsNoTracking()
+                           join owned in db.AdminSessions.AsNoTracking() on candidate.SessionId equals owned.SessionId
+                           where candidate.TokenHash == hash && owned.SessionId == sessionId
+                           select (Guid?)owned.UserId).SingleOrDefaultAsync(ct);
+        if (owner is not Guid userId) return null;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await AuthenticationLock.UserAsync(db, userId, ct);
         var credential = await db.AdminSessionRefreshTokens.SingleOrDefaultAsync(x => x.TokenHash == hash, ct);
         if (credential is null || credential.SessionId != sessionId) return null;
         var session = await db.AdminSessions.SingleOrDefaultAsync(x => x.SessionId == sessionId, ct);

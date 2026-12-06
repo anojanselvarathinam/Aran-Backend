@@ -5,6 +5,8 @@ public class User
     public Guid UserId { get; set; }
     public required string LoginIdentifier { get; set; }
     public required string NormalizedLoginIdentifier { get; set; }
+    public string? Username { get; set; }
+    public string? NormalizedUsername { get; set; }
     public required string AccountStatus { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

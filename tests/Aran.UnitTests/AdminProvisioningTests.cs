@@ -105,9 +105,65 @@ public sealed class AdminProvisioningTests : IDisposable
         Assert.DoesNotContain("Secret-Password", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task UsernameAndEmailAuthenticateSameAdminAndDuplicatesAreRejected()
+    {
+        var service = new AdminProvisioningService(_db, _passwords, _audit, TimeProvider.System);
+        Assert.Equal(AdminProvisioningResult.Created, await service.CreateAsync("Admin", "  Admin.One  ", "one@example.test", "SecurePassword-111"));
+        Assert.Equal(AdminProvisioningResult.DuplicateUsername, await service.CreateAsync("Admin", "admin.ONE", "two@example.test", "SecurePassword-222"));
+        var user = await _db.Users.SingleAsync();
+        Assert.Equal("Admin.One", user.Username);
+        Assert.Equal("admin.one", user.NormalizedUsername);
+        var login = new LoginService(_db, _passwords);
+        var byName = await login.LoginAsync(new LoginRequest { Identifier = " ADMIN.ONE ", Password = "SecurePassword-111" }, default);
+        var byEmail = await login.LoginAsync(new LoginRequest { Identifier = "ONE@EXAMPLE.TEST", Password = "SecurePassword-111" }, default);
+        Assert.Equal(LoginResultKind.Authenticated, byName.Kind);
+        Assert.Equal(user.UserId, byName.UserId);
+        Assert.Equal(LoginResultKind.Authenticated, byEmail.Kind);
+        Assert.Equal(byName.UserId, byEmail.UserId);
+        Assert.Equal(LoginResultKind.AuthenticationFailed, (await login.LoginAsync(new LoginRequest { Identifier = "admin.one", Password = "wrong" }, default)).Kind);
+        Assert.Equal(LoginResultKind.AuthenticationFailed, (await login.LoginAsync(new LoginRequest { Identifier = "admin.one", Email = "one@example.test", Password = "SecurePassword-111" }, default)).Kind);
+        user.AccountStatus = "inactive";
+        await _db.SaveChangesAsync();
+        Assert.Equal(LoginResultKind.AuthenticationFailed, (await login.LoginAsync(new LoginRequest { Identifier = "admin.one", Password = "SecurePassword-111" }, default)).Kind);
+    }
+
+    [Fact]
+    public async Task DatabaseRejectsDuplicateNormalizedUsername()
+    {
+        Assert.Equal(AdminProvisioningResult.Created, await Provision("admin1@example.test", "SecurePassword-111"));
+        _db.Users.Add(new User { UserId = Guid.NewGuid(), LoginIdentifier = "other@example.test", NormalizedLoginIdentifier = "other@example.test", AccountStatus = "active", Username = "ADMIN1", NormalizedUsername = "admin1" });
+        await Assert.ThrowsAsync<DbUpdateException>(() => _db.SaveChangesAsync());
+    }
+
+    [Theory]
+    [InlineData("ab")]
+    [InlineData("abcdefghijklmnopqrstuvwxyz1234567")]
+    [InlineData("bad@name")]
+    [InlineData("bad name")]
+    [InlineData("éabc")]
+    public void InvalidUsernameIsRejected(string username)
+        => Assert.Throws<System.ComponentModel.DataAnnotations.ValidationException>(() => AdminProvisioningService.ValidateUsername(username));
+
+    [Theory]
+    [InlineData("normal_user", "shared")]
+    [InlineData("service_provider", "nearfix")]
+    public async Task ExistingEmailLoginWorksForNonAdminsButIdentifierDoesNot(string roleCode, string scope)
+    {
+        var role = new Role { RoleId = Guid.NewGuid(), RoleCode = roleCode, Scope = scope };
+        var user = new User { UserId = Guid.NewGuid(), LoginIdentifier = "person@example.test", NormalizedLoginIdentifier = "person@example.test", AccountStatus = "active" };
+        user.Credential = new UserCredential { User = user, PasswordHash = _passwords.HashPassword("SecurePassword-111") };
+        user.UserRoles.Add(new UserRole { User = user, Role = role, RoleId = role.RoleId });
+        _db.Users.Add(user);
+        await _db.SaveChangesAsync();
+        var login = new LoginService(_db, _passwords);
+        Assert.Equal(LoginResultKind.Authenticated, (await login.LoginAsync(new LoginRequest { Email = "person@example.test", Password = "SecurePassword-111" }, default)).Kind);
+        Assert.Equal(LoginResultKind.AuthenticationFailed, (await login.LoginAsync(new LoginRequest { Identifier = "person@example.test", Password = "SecurePassword-111" }, default)).Kind);
+    }
+
     private Task<AdminProvisioningResult> Provision(string email, string password, string name = "Test Admin")
         => new AdminProvisioningService(_db, _passwords, _audit, TimeProvider.System)
-            .CreateAsync(name, email, password);
+            .CreateAsync(name, email.Split('@')[0], email, password);
 
     public void Dispose()
     {

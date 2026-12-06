@@ -987,11 +987,19 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("normalized_login_identifier");
 
+                    b.Property<string>("NormalizedUsername")
+                        .HasColumnType("text")
+                        .HasColumnName("normalized_username");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Username")
+                        .HasColumnType("text")
+                        .HasColumnName("username");
 
                     b.HasKey("UserId")
                         .HasName("users_pkey");
@@ -1000,6 +1008,11 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("users_normalized_login_identifier_key");
 
+                    b.HasIndex("NormalizedUsername")
+                        .IsUnique()
+                        .HasDatabaseName("users_normalized_username_key")
+                        .HasFilter("normalized_username IS NOT NULL");
+
                     b.ToTable("users", "public", t =>
                         {
                             t.HasCheckConstraint("users_login_not_empty", "length(trim(login_identifier)) > 0");
@@ -1007,6 +1020,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("users_normalized_login_not_empty", "length(trim(normalized_login_identifier)) > 0");
 
                             t.HasCheckConstraint("users_valid_account_status", "account_status = ANY (ARRAY['pending'::text, 'active'::text, 'inactive'::text, 'suspended'::text])");
+
+                            t.HasCheckConstraint("users_valid_username", "(username IS NULL AND normalized_username IS NULL) OR (username IS NOT NULL AND normalized_username IS NOT NULL AND length(username) BETWEEN 3 AND 32 AND username ~ '^[A-Za-z0-9._-]+$' AND normalized_username = lower(username))");
                         });
                 });
 
@@ -3194,6 +3209,1022 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("PreparednessGuidance");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.Donation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<string>("CollectionAddress")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("CollectionAddress");
+
+                    b.Property<decimal?>("CollectionLatitude")
+                        .HasPrecision(31, 28)
+                        .HasColumnType("numeric(31,28)")
+                        .HasColumnName("CollectionLatitude");
+
+                    b.Property<decimal?>("CollectionLongitude")
+                        .HasPrecision(31, 28)
+                        .HasColumnType("numeric(31,28)")
+                        .HasColumnName("CollectionLongitude");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAtUtc");
+
+                    b.Property<int>("DeliveryMethod")
+                        .HasColumnType("integer")
+                        .HasColumnName("DeliveryMethod");
+
+                    b.Property<string>("DonorEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("DonorEmail");
+
+                    b.Property<string>("DonorName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("DonorName");
+
+                    b.Property<string>("DonorPhone")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("DonorPhone");
+
+                    b.Property<Guid>("DonorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonorUserId");
+
+                    b.Property<string>("ReviewReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("ReviewReason");
+
+                    b.Property<int>("Status")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("Status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_Donations");
+
+                    b.HasIndex("DonorUserId")
+                        .HasDatabaseName("IX_Donations_DonorUserId");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_Donations_Status");
+
+                    b.HasIndex("DonorUserId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_Donations_DonorUserId_CreatedAtUtc");
+
+                    b.ToTable("Donations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Donations_CoordinatesTogether", "(\"CollectionLatitude\" IS NULL) = (\"CollectionLongitude\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_Donations_DeliveryMethod", "\"DeliveryMethod\" BETWEEN 0 AND 1");
+
+                            t.HasCheckConstraint("CK_Donations_LatitudeRange", "\"CollectionLatitude\" IS NULL OR \"CollectionLatitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("CK_Donations_LongitudeRange", "\"CollectionLongitude\" IS NULL OR \"CollectionLongitude\" BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("CK_Donations_Status", "\"Status\" BETWEEN 0 AND 6");
+
+                            t.HasCheckConstraint("CK_Donations_Timestamps", "\"UpdatedAtUtc\" >= \"CreatedAtUtc\"");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<int>("Category")
+                        .HasColumnType("integer")
+                        .HasColumnName("Category");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("Description");
+
+                    b.Property<Guid>("DonationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationId");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("Name");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("Quantity");
+
+                    b.Property<string>("UnitOfMeasurement")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("UnitOfMeasurement");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DonationItems");
+
+                    b.HasAlternateKey("DonationId", "Id")
+                        .HasName("AK_DonationItems_DonationId_Id");
+
+                    b.HasIndex("DonationId")
+                        .HasDatabaseName("IX_DonationItems_DonationId");
+
+                    b.HasIndex("DonationId", "Category")
+                        .HasDatabaseName("IX_DonationItems_DonationId_Category");
+
+                    b.ToTable("DonationItems", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DonationItems_Category", "\"Category\" BETWEEN 0 AND 7");
+
+                            t.HasCheckConstraint("CK_DonationItems_Quantity", "\"Quantity\" > 0 AND \"Quantity\" <= 1000000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationStatusHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ActorUserId");
+
+                    b.Property<Guid>("DonationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationId");
+
+                    b.Property<int>("NewStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("NewStatus");
+
+                    b.Property<int?>("PreviousStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("PreviousStatus");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("Reason");
+
+                    b.Property<DateTime>("TimestampUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("TimestampUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DonationStatusHistory");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("DonationId", "TimestampUtc")
+                        .HasDatabaseName("IX_DonationStatusHistory_DonationId_TimestampUtc");
+
+                    b.ToTable("DonationStatusHistory", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DonationStatusHistory_Statuses", "\"NewStatus\" BETWEEN 0 AND 6 AND (\"PreviousStatus\" IS NULL OR \"PreviousStatus\" BETWEEN 0 AND 6)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<int>("ActorType")
+                        .HasColumnType("integer")
+                        .HasColumnName("ActorType");
+
+                    b.Property<Guid>("AssignedActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("AssignedActorUserId");
+
+                    b.Property<DateTime>("AssignedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("AssignedAtUtc");
+
+                    b.Property<Guid>("AssignedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("AssignedByUserId");
+
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DeliveryId");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("RejectionReason");
+
+                    b.Property<DateTime?>("RespondedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("RespondedAtUtc");
+
+                    b.Property<int>("Status")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("Status");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DeliveryAssignments");
+
+                    b.HasIndex("AssignedByUserId");
+
+                    b.HasIndex("DeliveryId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_DeliveryAssignments_OneActivePerDelivery")
+                        .HasFilter("\"Status\" IN (0, 1)");
+
+                    b.HasIndex("AssignedActorUserId", "Status")
+                        .HasDatabaseName("IX_DeliveryAssignments_AssignedActor_Status");
+
+                    b.HasIndex("DeliveryId", "AssignedAtUtc")
+                        .HasDatabaseName("IX_DeliveryAssignments_DeliveryId_AssignedAtUtc");
+
+                    b.ToTable("DeliveryAssignments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DeliveryAssignments_ActorType", "\"ActorType\" BETWEEN 0 AND 2");
+
+                            t.HasCheckConstraint("CK_DeliveryAssignments_ResponseTime", "\"RespondedAtUtc\" IS NULL OR \"RespondedAtUtc\" >= \"AssignedAtUtc\"");
+
+                            t.HasCheckConstraint("CK_DeliveryAssignments_Status", "\"Status\" BETWEEN 0 AND 3");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryConfirmation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<string>("ConfirmationOperationReference")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("ConfirmationOperationReference");
+
+                    b.Property<byte[]>("ConfirmationOperationReferenceKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("ConfirmationOperationReferenceKey");
+
+                    b.Property<DateTime>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ConfirmedAtUtc");
+
+                    b.Property<decimal>("ConfirmedReceivedQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("ConfirmedReceivedQuantity");
+
+                    b.Property<Guid>("ConfirmingActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ConfirmingActorUserId");
+
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DeliveryId");
+
+                    b.Property<Guid>("DeliveryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DeliveryItemId");
+
+                    b.Property<string>("DiscrepancyNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("DiscrepancyNotes");
+
+                    b.Property<decimal>("MissingQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("MissingQuantity");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DeliveryConfirmations");
+
+                    b.HasIndex("ConfirmingActorUserId");
+
+                    b.HasIndex("DeliveryId", "ConfirmedAtUtc")
+                        .HasDatabaseName("IX_DeliveryConfirmations_DeliveryId_ConfirmedAtUtc");
+
+                    b.HasIndex("DeliveryId", "DeliveryItemId");
+
+                    b.HasIndex("DeliveryId", "ConfirmationOperationReferenceKey", "DeliveryItemId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_DeliveryConfirmations_Delivery_Operation_Item");
+
+                    b.ToTable("DeliveryConfirmations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DeliveryConfirmations_Quantities", "\"ConfirmedReceivedQuantity\" >= 0 AND \"MissingQuantity\" >= 0 AND \"ConfirmedReceivedQuantity\" + \"MissingQuantity\" <= 1000000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<int>("Category")
+                        .HasColumnType("integer")
+                        .HasColumnName("Category");
+
+                    b.Property<decimal>("ConfirmedReceivedQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("ConfirmedReceivedQuantity");
+
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DeliveryId");
+
+                    b.Property<Guid?>("DonationItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationItemId");
+
+                    b.Property<Guid?>("InventoryAllocationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryAllocationId");
+
+                    b.Property<Guid?>("InventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryItemId");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("Name");
+
+                    b.Property<decimal>("PickedUpQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("PickedUpQuantity");
+
+                    b.Property<decimal>("PlannedQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("PlannedQuantity");
+
+                    b.Property<string>("UnitOfMeasurement")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("UnitOfMeasurement");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DeliveryItems");
+
+                    b.HasAlternateKey("DeliveryId", "Id")
+                        .HasName("AK_DeliveryItems_DeliveryId_Id");
+
+                    b.HasIndex("DeliveryId")
+                        .HasDatabaseName("IX_DeliveryItems_DeliveryId");
+
+                    b.HasIndex("DonationItemId")
+                        .HasDatabaseName("IX_DeliveryItems_DonationItemId");
+
+                    b.HasIndex("InventoryAllocationId")
+                        .HasDatabaseName("IX_DeliveryItems_InventoryAllocationId");
+
+                    b.HasIndex("InventoryItemId")
+                        .HasDatabaseName("IX_DeliveryItems_InventoryItemId");
+
+                    b.HasIndex("InventoryAllocationId", "InventoryItemId");
+
+                    b.ToTable("DeliveryItems", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DeliveryItems_AllocationItemTogether", "\"InventoryAllocationId\" IS NULL OR \"InventoryItemId\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_DeliveryItems_Category", "\"Category\" BETWEEN 0 AND 7");
+
+                            t.HasCheckConstraint("CK_DeliveryItems_Quantities", "\"PlannedQuantity\" > 0 AND \"PlannedQuantity\" <= 1000000 AND \"PickedUpQuantity\" >= 0 AND \"PickedUpQuantity\" <= \"PlannedQuantity\" AND \"ConfirmedReceivedQuantity\" >= 0 AND \"ConfirmedReceivedQuantity\" <= \"PickedUpQuantity\"");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryStatusHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ActorUserId");
+
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DeliveryId");
+
+                    b.Property<int>("NewStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("NewStatus");
+
+                    b.Property<int?>("PreviousStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("PreviousStatus");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("Reason");
+
+                    b.Property<DateTime>("TimestampUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("TimestampUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_DeliveryStatusHistory");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("DeliveryId", "TimestampUtc")
+                        .HasDatabaseName("IX_DeliveryStatusHistory_DeliveryId_TimestampUtc");
+
+                    b.ToTable("DeliveryStatusHistory", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DeliveryStatusHistory_Statuses", "\"NewStatus\" BETWEEN 0 AND 8 AND (\"PreviousStatus\" IS NULL OR \"PreviousStatus\" BETWEEN 0 AND 8)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryAllocation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<decimal>("AllocatedQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("AllocatedQuantity");
+
+                    b.Property<Guid>("AllocatingActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("AllocatingActorUserId");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAtUtc");
+
+                    b.Property<Guid>("InventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryItemId");
+
+                    b.Property<Guid>("ReliefRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefRequestId");
+
+                    b.Property<int>("Status")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("Status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InventoryAllocations");
+
+                    b.HasAlternateKey("Id", "InventoryItemId")
+                        .HasName("AK_InventoryAllocations_Id_InventoryItemId");
+
+                    b.HasIndex("AllocatingActorUserId");
+
+                    b.HasIndex("InventoryItemId", "Status")
+                        .HasDatabaseName("IX_InventoryAllocations_InventoryItemId_Status");
+
+                    b.HasIndex("ReliefRequestId", "Status")
+                        .HasDatabaseName("IX_InventoryAllocations_ReliefRequestId_Status");
+
+                    b.ToTable("InventoryAllocations", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InventoryAllocations_Quantity", "\"AllocatedQuantity\" > 0 AND \"AllocatedQuantity\" <= 1000000");
+
+                            t.HasCheckConstraint("CK_InventoryAllocations_Status", "\"Status\" BETWEEN 0 AND 3");
+
+                            t.HasCheckConstraint("CK_InventoryAllocations_Timestamps", "\"UpdatedAtUtc\" >= \"CreatedAtUtc\"");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<decimal>("AvailableQuantity")
+                        .IsConcurrencyToken()
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("AvailableQuantity");
+
+                    b.Property<int>("Category")
+                        .HasColumnType("integer")
+                        .HasColumnName("Category");
+
+                    b.Property<decimal>("DistributedQuantity")
+                        .IsConcurrencyToken()
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("DistributedQuantity");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("Name");
+
+                    b.Property<Guid>("ReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefHubId");
+
+                    b.Property<decimal>("ReservedQuantity")
+                        .IsConcurrencyToken()
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("ReservedQuantity");
+
+                    b.Property<string>("UnitOfMeasurement")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("UnitOfMeasurement");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InventoryItems");
+
+                    b.HasAlternateKey("ReliefHubId", "Id")
+                        .HasName("AK_InventoryItems_ReliefHubId_Id");
+
+                    b.HasIndex("ReliefHubId")
+                        .HasDatabaseName("IX_InventoryItems_ReliefHubId");
+
+                    b.HasIndex("ReliefHubId", "Category", "Name", "UnitOfMeasurement")
+                        .HasDatabaseName("IX_InventoryItems_Hub_Category_Name_Unit");
+
+                    b.ToTable("InventoryItems", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InventoryItems_Category", "\"Category\" BETWEEN 0 AND 7");
+
+                            t.HasCheckConstraint("CK_InventoryItems_NonnegativeBalances", "\"AvailableQuantity\" >= 0 AND \"ReservedQuantity\" >= 0 AND \"DistributedQuantity\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryReceipt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<Guid>("DonationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationId");
+
+                    b.Property<Guid>("DonationItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationItemId");
+
+                    b.Property<Guid>("InventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryItemId");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("Notes");
+
+                    b.Property<string>("ReceiptOperationReference")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("ReceiptOperationReference");
+
+                    b.Property<byte[]>("ReceiptOperationReferenceKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("ReceiptOperationReferenceKey");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ReceivedAtUtc");
+
+                    b.Property<decimal>("ReceivedQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("ReceivedQuantity");
+
+                    b.Property<Guid>("ReceivingActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReceivingActorUserId");
+
+                    b.Property<Guid>("ReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefHubId");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InventoryReceipts");
+
+                    b.HasIndex("ReceiptOperationReferenceKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_InventoryReceipts_OperationReferenceKey");
+
+                    b.HasIndex("ReceivingActorUserId");
+
+                    b.HasIndex("ReliefHubId")
+                        .HasDatabaseName("IX_InventoryReceipts_ReliefHubId");
+
+                    b.HasIndex("DonationId", "DonationItemId")
+                        .HasDatabaseName("IX_InventoryReceipts_Donation_Item");
+
+                    b.HasIndex("ReliefHubId", "InventoryItemId");
+
+                    b.ToTable("InventoryReceipts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InventoryReceipts_Quantity", "\"ReceivedQuantity\" > 0 AND \"ReceivedQuantity\" <= 1000000");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryTransaction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ActorUserId");
+
+                    b.Property<decimal>("AvailableQuantityAfter")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("AvailableQuantityAfter");
+
+                    b.Property<decimal>("AvailableQuantityBefore")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("AvailableQuantityBefore");
+
+                    b.Property<decimal>("DistributedQuantityAfter")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("DistributedQuantityAfter");
+
+                    b.Property<decimal>("DistributedQuantityBefore")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("DistributedQuantityBefore");
+
+                    b.Property<Guid>("InventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryItemId");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("Quantity");
+
+                    b.Property<string>("RelatedOperationReference")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("RelatedOperationReference");
+
+                    b.Property<decimal>("ReservedQuantityAfter")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("ReservedQuantityAfter");
+
+                    b.Property<decimal>("ReservedQuantityBefore")
+                        .HasPrecision(57, 28)
+                        .HasColumnType("numeric(57,28)")
+                        .HasColumnName("ReservedQuantityBefore");
+
+                    b.Property<DateTime>("TimestampUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("TimestampUtc");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("integer")
+                        .HasColumnName("Type");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InventoryTransactions");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("RelatedOperationReference")
+                        .HasDatabaseName("IX_InventoryTransactions_RelatedOperationReference");
+
+                    b.HasIndex("InventoryItemId", "TimestampUtc")
+                        .HasDatabaseName("IX_InventoryTransactions_InventoryItemId_TimestampUtc");
+
+                    b.ToTable("InventoryTransactions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InventoryTransactions_QuantitiesNonnegative", "\"Quantity\" > 0 AND \"AvailableQuantityBefore\" >= 0 AND \"ReservedQuantityBefore\" >= 0 AND \"DistributedQuantityBefore\" >= 0 AND \"AvailableQuantityAfter\" >= 0 AND \"ReservedQuantityAfter\" >= 0 AND \"DistributedQuantityAfter\" >= 0");
+
+                            t.HasCheckConstraint("CK_InventoryTransactions_Type", "\"Type\" BETWEEN 0 AND 6");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryTransfer", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAtUtc");
+
+                    b.Property<Guid?>("DestinationInventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DestinationInventoryItemId");
+
+                    b.Property<Guid>("DestinationReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DestinationReliefHubId");
+
+                    b.Property<Guid>("InitiatingActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InitiatingActorUserId");
+
+                    b.Property<DateTime?>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ReceivedAtUtc");
+
+                    b.Property<Guid>("SourceInventoryItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("SourceInventoryItemId");
+
+                    b.Property<Guid>("SourceReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("SourceReliefHubId");
+
+                    b.Property<int>("Status")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("Status");
+
+                    b.Property<decimal>("TransferQuantity")
+                        .HasPrecision(35, 28)
+                        .HasColumnType("numeric(35,28)")
+                        .HasColumnName("TransferQuantity");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_InventoryTransfers");
+
+                    b.HasAlternateKey("Id", "SourceReliefHubId", "DestinationReliefHubId")
+                        .HasName("AK_InventoryTransfers_Id_Hubs");
+
+                    b.HasIndex("InitiatingActorUserId");
+
+                    b.HasIndex("DestinationReliefHubId", "DestinationInventoryItemId");
+
+                    b.HasIndex("DestinationReliefHubId", "Status")
+                        .HasDatabaseName("IX_InventoryTransfers_DestinationHub_Status");
+
+                    b.HasIndex("SourceReliefHubId", "SourceInventoryItemId");
+
+                    b.HasIndex("SourceReliefHubId", "Status")
+                        .HasDatabaseName("IX_InventoryTransfers_SourceHub_Status");
+
+                    b.ToTable("InventoryTransfers", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InventoryTransfers_DifferentHubs", "\"SourceReliefHubId\" <> \"DestinationReliefHubId\"");
+
+                            t.HasCheckConstraint("CK_InventoryTransfers_Quantity", "\"TransferQuantity\" > 0 AND \"TransferQuantity\" <= 1000000");
+
+                            t.HasCheckConstraint("CK_InventoryTransfers_Status", "\"Status\" BETWEEN 0 AND 3");
+
+                            t.HasCheckConstraint("CK_InventoryTransfers_Timestamps", "\"UpdatedAtUtc\" >= \"CreatedAtUtc\" AND (\"ReceivedAtUtc\" IS NULL OR \"ReceivedAtUtc\" >= \"CreatedAtUtc\")");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CompletedAtUtc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAtUtc");
+
+                    b.Property<Guid>("CreatedByActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("CreatedByActorUserId");
+
+                    b.Property<Guid?>("DestinationReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DestinationReliefHubId");
+
+                    b.Property<Guid?>("DestinationShelterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DestinationShelterId");
+
+                    b.Property<Guid?>("DonationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("DonationId");
+
+                    b.Property<Guid?>("InventoryTransferId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("InventoryTransferId");
+
+                    b.Property<DateTime?>("PickedUpAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("PickedUpAtUtc");
+
+                    b.Property<Guid?>("ReliefRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefRequestId");
+
+                    b.Property<int>("RouteType")
+                        .HasColumnType("integer")
+                        .HasColumnName("RouteType");
+
+                    b.Property<Guid?>("SourceReliefHubId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("SourceReliefHubId");
+
+                    b.Property<int>("Status")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("Status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_ReliefDeliveries");
+
+                    b.HasIndex("CreatedByActorUserId");
+
+                    b.HasIndex("DonationId")
+                        .HasDatabaseName("IX_ReliefDeliveries_DonationId");
+
+                    b.HasIndex("InventoryTransferId")
+                        .HasDatabaseName("IX_ReliefDeliveries_InventoryTransferId");
+
+                    b.HasIndex("ReliefRequestId")
+                        .HasDatabaseName("IX_ReliefDeliveries_ReliefRequestId");
+
+                    b.HasIndex("SourceReliefHubId");
+
+                    b.HasIndex("DestinationReliefHubId", "Status")
+                        .HasDatabaseName("IX_ReliefDeliveries_DestinationHub_Status");
+
+                    b.HasIndex("DestinationShelterId", "Status")
+                        .HasDatabaseName("IX_ReliefDeliveries_DestinationShelter_Status");
+
+                    b.HasIndex("Status", "CreatedAtUtc")
+                        .HasDatabaseName("IX_ReliefDeliveries_Status_CreatedAtUtc");
+
+                    b.HasIndex("InventoryTransferId", "SourceReliefHubId", "DestinationReliefHubId");
+
+                    b.ToTable("ReliefDeliveries", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ReliefDeliveries_DifferentHubs", "\"SourceReliefHubId\" IS NULL OR \"DestinationReliefHubId\" IS NULL OR \"SourceReliefHubId\" <> \"DestinationReliefHubId\"");
+
+                            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 3");
+
+                            t.HasCheckConstraint("CK_ReliefDeliveries_Status", "\"Status\" BETWEEN 0 AND 8");
+
+                            t.HasCheckConstraint("CK_ReliefDeliveries_Timestamps", "\"UpdatedAtUtc\" >= \"CreatedAtUtc\" AND (\"PickedUpAtUtc\" IS NULL OR \"PickedUpAtUtc\" >= \"CreatedAtUtc\") AND (\"CompletedAtUtc\" IS NULL OR \"CompletedAtUtc\" >= \"CreatedAtUtc\")");
+
+                            t.HasCheckConstraint("CK_ReliefDeliveries_TransferHubReferences", "\"InventoryTransferId\" IS NULL OR (\"SourceReliefHubId\" IS NOT NULL AND \"DestinationReliefHubId\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefHub", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("Address");
+
+                    b.Property<string>("ContactEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("ContactEmail");
+
+                    b.Property<string>("ContactName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("ContactName");
+
+                    b.Property<string>("ContactPhone")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("ContactPhone");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("CreatedAtUtc");
+
+                    b.Property<string>("District")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("District");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("IsActive");
+
+                    b.Property<decimal?>("Latitude")
+                        .HasPrecision(31, 28)
+                        .HasColumnType("numeric(31,28)")
+                        .HasColumnName("Latitude");
+
+                    b.Property<decimal?>("Longitude")
+                        .HasPrecision(31, 28)
+                        .HasColumnType("numeric(31,28)")
+                        .HasColumnName("Longitude");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("Name");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("UpdatedAtUtc");
+
+                    b.HasKey("Id")
+                        .HasName("PK_ReliefHubs");
+
+                    b.HasIndex("IsActive", "District")
+                        .HasDatabaseName("IX_ReliefHubs_IsActive_District");
+
+                    b.ToTable("ReliefHubs", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ReliefHubs_CoordinatesTogether", "(\"Latitude\" IS NULL) = (\"Longitude\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_ReliefHubs_LatitudeRange", "\"Latitude\" IS NULL OR \"Latitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("CK_ReliefHubs_LongitudeRange", "\"Longitude\" IS NULL OR \"Longitude\" BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("CK_ReliefHubs_Timestamps", "\"UpdatedAtUtc\" >= \"CreatedAtUtc\"");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3311,6 +4342,165 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.HasIndex("ReliefRequestId", "ChangedAt");
 
                     b.ToTable("ReliefRequestStatusHistory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningFlag", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<DateTime>("DetectedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("DetectedAtUtc");
+
+                    b.Property<string>("Explanation")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("Explanation");
+
+                    b.Property<Guid?>("RelatedRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("RelatedRequestId");
+
+                    b.Property<Guid>("ScreeningResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ScreeningResultId");
+
+                    b.Property<int>("Severity")
+                        .HasColumnType("integer")
+                        .HasColumnName("Severity");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("integer")
+                        .HasColumnName("Type");
+
+                    b.HasKey("Id")
+                        .HasName("PK_RequestScreeningFlags");
+
+                    b.HasIndex("RelatedRequestId")
+                        .HasDatabaseName("IX_RequestScreeningFlags_RelatedRequestId");
+
+                    b.HasIndex("ScreeningResultId", "Type")
+                        .HasDatabaseName("IX_RequestScreeningFlags_Result_Type");
+
+                    b.ToTable("RequestScreeningFlags", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RequestScreeningFlags_Severity", "\"Severity\" BETWEEN 0 AND 2");
+
+                            t.HasCheckConstraint("CK_RequestScreeningFlags_Type", "\"Type\" BETWEEN 0 AND 3");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningResult", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<DateTime>("AnalyzedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("AnalyzedAtUtc");
+
+                    b.Property<Guid>("AnalyzedByActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("AnalyzedByActorUserId");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer")
+                        .HasColumnName("Outcome");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("RequestId");
+
+                    b.Property<int>("RequestType")
+                        .HasColumnType("integer")
+                        .HasColumnName("RequestType");
+
+                    b.Property<int>("ReviewStatus")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("ReviewStatus");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ReviewedAtUtc");
+
+                    b.Property<string>("RuleSetVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("RuleSetVersion");
+
+                    b.HasKey("Id")
+                        .HasName("PK_RequestScreeningResults");
+
+                    b.HasIndex("AnalyzedByActorUserId");
+
+                    b.HasIndex("RequestId", "RequestType", "AnalyzedAtUtc")
+                        .HasDatabaseName("IX_RequestScreeningResults_Request_Type_AnalyzedAtUtc");
+
+                    b.HasIndex("ReviewStatus", "Outcome", "AnalyzedAtUtc")
+                        .HasDatabaseName("IX_RequestScreeningResults_PendingReview")
+                        .HasFilter("\"ReviewStatus\" = 1");
+
+                    b.ToTable("RequestScreeningResults", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RequestScreeningResults_Outcome", "\"Outcome\" BETWEEN 0 AND 2");
+
+                            t.HasCheckConstraint("CK_RequestScreeningResults_RequestType", "\"RequestType\" BETWEEN 0 AND 1");
+
+                            t.HasCheckConstraint("CK_RequestScreeningResults_ReviewStatus", "\"ReviewStatus\" BETWEEN 0 AND 2");
+
+                            t.HasCheckConstraint("CK_RequestScreeningResults_ReviewedAt", "\"ReviewedAtUtc\" IS NULL OR \"ReviewedAtUtc\" >= \"AnalyzedAtUtc\"");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningReview", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("Id");
+
+                    b.Property<int>("Decision")
+                        .HasColumnType("integer")
+                        .HasColumnName("Decision");
+
+                    b.Property<string>("ReviewReason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("ReviewReason");
+
+                    b.Property<DateTime>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ReviewedAtUtc");
+
+                    b.Property<Guid>("ReviewerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReviewerUserId");
+
+                    b.Property<Guid>("ScreeningResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ScreeningResultId");
+
+                    b.HasKey("Id")
+                        .HasName("PK_RequestScreeningReviews");
+
+                    b.HasIndex("ReviewerUserId");
+
+                    b.HasIndex("ScreeningResultId", "ReviewedAtUtc")
+                        .HasDatabaseName("IX_RequestScreeningReviews_Result_ReviewedAtUtc");
+
+                    b.ToTable("RequestScreeningReviews", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RequestScreeningReviews_Decision", "\"Decision\" BETWEEN 0 AND 2");
+                        });
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Shelters.EvacuationGuidance", b =>
@@ -4075,6 +5265,315 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("DisasterInformation");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.Donation", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("DonorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_Donations_Users_DonorUserId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationItem", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.Donation", null)
+                        .WithMany("Items")
+                        .HasForeignKey("DonationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DonationItems_Donations_DonationId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationStatusHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DonationStatusHistory_Users_ActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.Donation", null)
+                        .WithMany("StatusHistory")
+                        .HasForeignKey("DonationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DonationStatusHistory_Donations_DonationId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryAssignment", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryAssignments_AssignedUser");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryAssignments_AssignedByUser");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", null)
+                        .WithMany("Assignments")
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryAssignments_ReliefDeliveries_DeliveryId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryConfirmation", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmingActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryConfirmations_Users_ConfirmingActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", null)
+                        .WithMany("Confirmations")
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryConfirmations_ReliefDeliveries_DeliveryId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.DeliveryItem", null)
+                        .WithMany()
+                        .HasForeignKey("DeliveryId", "DeliveryItemId")
+                        .HasPrincipalKey("DeliveryId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryConfirmations_DeliveryItems");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryItem", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", null)
+                        .WithMany("Items")
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryItems_ReliefDeliveries_DeliveryId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.DonationItem", null)
+                        .WithMany()
+                        .HasForeignKey("DonationItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_DeliveryItems_DonationItems_DonationItemId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_DeliveryItems_InventoryItems_InventoryItemId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryAllocation", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryAllocationId", "InventoryItemId")
+                        .HasPrincipalKey("Id", "InventoryItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_DeliveryItems_InventoryAllocation_Item");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.DeliveryStatusHistory", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryStatusHistory_Users_ActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", null)
+                        .WithMany("StatusHistory")
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_DeliveryStatusHistory_ReliefDeliveries_DeliveryId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryAllocation", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AllocatingActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryAllocations_Users_AllocatingActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryAllocations_InventoryItems_InventoryItemId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryAllocations_ReliefRequests_ReliefRequestId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryItem", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryItems_ReliefHubs_ReliefHubId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryReceipt", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.Donation", null)
+                        .WithMany()
+                        .HasForeignKey("DonationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryReceipts_Donations_DonationId");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReceivingActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryReceipts_Users_ReceivingActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryReceipts_ReliefHubs_ReliefHubId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.DonationItem", null)
+                        .WithMany()
+                        .HasForeignKey("DonationId", "DonationItemId")
+                        .HasPrincipalKey("DonationId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryReceipts_Donation_DonationItem");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefHubId", "InventoryItemId")
+                        .HasPrincipalKey("ReliefHubId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryReceipts_Hub_InventoryItem");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryTransaction", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransactions_Users_ActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransactions_InventoryItems_InventoryItemId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.InventoryTransfer", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransfers_DestinationHub");
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("InitiatingActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransfers_Users_InitiatingActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("SourceReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransfers_SourceHub");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationReliefHubId", "DestinationInventoryItemId")
+                        .HasPrincipalKey("ReliefHubId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_InventoryTransfers_DestinationHub_Item");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryItem", null)
+                        .WithMany()
+                        .HasForeignKey("SourceReliefHubId", "SourceInventoryItemId")
+                        .HasPrincipalKey("ReliefHubId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_InventoryTransfers_SourceHub_Item");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_ReliefDeliveries_Users_CreatedByActorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_DestinationReliefHub");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Shelters.Shelter", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationShelterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_DestinationShelter");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.Donation", null)
+                        .WithMany()
+                        .HasForeignKey("DonationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_Donations_DonationId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_ReliefRequests_ReliefRequestId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefHub", null)
+                        .WithMany()
+                        .HasForeignKey("SourceReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_SourceReliefHub");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.InventoryTransfer", null)
+                        .WithMany()
+                        .HasForeignKey("InventoryTransferId", "SourceReliefHubId", "DestinationReliefHubId")
+                        .HasPrincipalKey("Id", "SourceReliefHubId", "DestinationReliefHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_ReliefDeliveries_InventoryTransfer_Hubs");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequestItem", b =>
                 {
                     b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", "ReliefRequest")
@@ -4095,6 +5594,43 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("ReliefRequest");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningFlag", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.RequestScreeningResult", null)
+                        .WithMany("Flags")
+                        .HasForeignKey("ScreeningResultId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_ScreeningFlags_Results_ScreeningResultId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningResult", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AnalyzedByActorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_RequestScreeningResults_Users_AnalyzedByActorUserId");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningReview", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_RequestScreeningReviews_Users_ReviewerUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.RequestScreeningResult", null)
+                        .WithMany("Reviews")
+                        .HasForeignKey("ScreeningResultId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_ScreeningReviews_Results_ScreeningResultId");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Shelters.EvacuationGuidance", b =>
@@ -4142,11 +5678,36 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("PreparednessGuidance");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.Donation", b =>
+                {
+                    b.Navigation("Items");
+
+                    b.Navigation("StatusHistory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", b =>
+                {
+                    b.Navigation("Assignments");
+
+                    b.Navigation("Confirmations");
+
+                    b.Navigation("Items");
+
+                    b.Navigation("StatusHistory");
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", b =>
                 {
                     b.Navigation("Items");
 
                     b.Navigation("StatusHistory");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.RequestScreeningResult", b =>
+                {
+                    b.Navigation("Flags");
+
+                    b.Navigation("Reviews");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Shelters.Shelter", b =>

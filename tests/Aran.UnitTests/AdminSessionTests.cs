@@ -210,6 +210,17 @@ public sealed class AdminSessionTests : IDisposable
         Assert.Equal("account_ineligible", (await _db.AdminSessions.SingleAsync(x => x.SessionId == jwt.AdminSessionId)).RevocationReason);
     }
 
+    [Fact]
+    public async Task IssuedJwtClaimsCanRecordAdminActivity()
+    {
+        var token = _jwt.GenerateAccessToken(_admin01, [new LoginRole("admin", "shared")]);
+        await _sessions.CreateAsync(_admin01, token.AdminSessionId!.Value, default);
+        var jwt = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().ReadJsonWebToken(token.AccessToken);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(jwt.Claims, "test"));
+        Assert.True(await new MobileSessionService(_db, _jwt, _clock).ValidateAccessAsync(principal, default));
+        Assert.True(await _sessions.RecordActivityAsync(principal, default));
+    }
+
     private static User NewUser(Guid id, string email) => new()
     {
         UserId = id, LoginIdentifier = email, NormalizedLoginIdentifier = email, AccountStatus = "active"

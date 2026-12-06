@@ -16,8 +16,8 @@ public sealed class AuthenticationCompletionMigrationTests
     {
         using var db = new AranDbContextFactory().CreateDbContext([]);
         GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
-        Assert.Equal(30, db.Database.GetMigrations().Count());
-        Assert.Equal("20261204024312_AddNearFixQuotations", db.Database.GetMigrations().Last());
+        Assert.Equal(31, db.Database.GetMigrations().Count());
+        Assert.Equal("20261205093329_AddRescueLinkDonationLogisticsAndScreening", db.Database.GetMigrations().Last());
     }
 
     [Fact]
