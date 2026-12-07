@@ -41,8 +41,8 @@ public sealed class ProviderServiceCoverageMigrationTests
         var generator = db.GetService<IMigrationsSqlGenerator>();
         Assert.Equal(generator.Generate(expected, model).Select(x => x.CommandText), generator.Generate(actual, model).Select(x => x.CommandText));
         var snapshot = initializer.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
-        Assert.Empty(differ.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(differ.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
     }
 
     [Fact]

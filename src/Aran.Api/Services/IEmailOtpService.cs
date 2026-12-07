@@ -11,6 +11,10 @@ public interface IEmailOtpService
     GeneratedEmailOtp Generate(Guid userId);
 
     bool Verify(Guid userId, string otp, ReadOnlySpan<byte> expectedHash);
+    GeneratedEmailOtp GenerateRegistration(Guid userId);
+    bool VerifyRegistration(Guid userId, string otp, ReadOnlySpan<byte> expectedHash);
+    GeneratedEmailOtp GenerateRecovery(Guid userId);
+    bool VerifyRecovery(Guid userId, string otp, ReadOnlySpan<byte> expectedHash);
 }
 
 /// <summary>

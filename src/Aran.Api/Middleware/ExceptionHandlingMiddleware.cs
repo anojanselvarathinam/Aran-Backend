@@ -1,72 +1,50 @@
-using System.Net;
-using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Aran.Api.Middleware;
 
-public sealed class ExceptionHandlingMiddleware(RequestDelegate next, ILogger<ExceptionHandlingMiddleware> logger, IHostEnvironment environment)
+public sealed class ExceptionHandlingMiddleware(RequestDelegate next,
+    ILogger<ExceptionHandlingMiddleware> logger)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
     public async Task InvokeAsync(HttpContext context)
     {
         try
         {
             await next(context);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            logger.LogError(ex, "Unhandled exception for {Method} {Path}", context.Request.Method, context.Request.Path);
-            await WriteProblemAsync(context, ex);
+            logger.LogDebug("Request was cancelled by the client.");
+        }
+        catch (Exception exception)
+        {
+            // Keep exception messages and credentials out of responses and logs in every environment.
+            logger.LogError("Unhandled request failure. Exception type: {ExceptionType}. Trace ID: {TraceId}.",
+                exception.GetType().Name, context.TraceIdentifier);
+            if (context.Response.HasStarted) throw;
+
+            var (status, title, detail) = exception switch
+            {
+                UnauthorizedAccessException => (StatusCodes.Status401Unauthorized,
+                    "Unauthorized", "Authentication is required."),
+                ArgumentException => (StatusCodes.Status400BadRequest,
+                    "Bad Request", "The request contains invalid arguments."),
+                KeyNotFoundException => (StatusCodes.Status404NotFound,
+                    "Not Found", "The requested resource was not found."),
+                _ => (StatusCodes.Status500InternalServerError,
+                    "An unexpected server error occurred.", "An unexpected error occurred.")
+            };
+
+            context.Response.Clear();
+            context.Response.StatusCode = status;
+            await context.Response.WriteAsJsonAsync(new ProblemDetails
+            {
+                Title = title,
+                Status = status,
+                Detail = detail,
+                Instance = context.Request.Path
+            }, options: null, contentType: "application/problem+json");
         }
     }
-
-    private async Task WriteProblemAsync(HttpContext context, Exception ex)
-    {
-        if (context.Response.HasStarted)
-            throw ex;
-
-        var (status, title, detail) = Map(ex);
-        if (environment.IsDevelopment() && status >= 500)
-            detail = $"{ex.GetType().Name}: {ex.Message}";
-
-        context.Response.Clear();
-        context.Response.ContentType = "application/problem+json";
-        context.Response.StatusCode = status;
-
-        var problem = new ProblemDetails
-        {
-            Status = status,
-            Title = title,
-            Detail = detail,
-            Instance = context.Request.Path
-        };
-
-        await context.Response.WriteAsync(JsonSerializer.Serialize(problem, JsonOptions));
-    }
-
-    private static (int Status, string Title, string Detail) Map(Exception ex) => ex switch
-    {
-        UnauthorizedAccessException => (
-            StatusCodes.Status401Unauthorized,
-            "Unauthorized",
-            "Authentication is required."),
-        ArgumentException arg => (
-            StatusCodes.Status400BadRequest,
-            "Bad Request",
-            arg.Message),
-        KeyNotFoundException => (
-            StatusCodes.Status404NotFound,
-            "Not Found",
-            "The requested resource was not found."),
-        _ => (
-            (int)HttpStatusCode.InternalServerError,
-            "Internal Server Error",
-            "An unexpected error occurred.")
-    };
 }
 
 public static class ExceptionHandlingMiddlewareExtensions

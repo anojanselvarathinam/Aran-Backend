@@ -64,13 +64,19 @@ public sealed class AdminSessionTests : IDisposable
         Assert.Equal(2, await _db.AdminSessionRefreshTokens.CountAsync());
         Assert.NotEqual(passwordResponse.RefreshToken, otpResponse.RefreshToken);
 
+        var normalUser = NewUser(Guid.NewGuid(), "user@example.test");
+        var normalRole = new Role { RoleCode = "normal_user", Scope = "shared" };
+        _db.Users.Add(normalUser);
+        _db.UserRoles.Add(new UserRole { UserId = normalUser.UserId, Role = normalRole });
+        await _db.SaveChangesAsync();
         var normalController = new AuthenticationController(
-            new FakeLogin(LoginResult.Succeeded(Guid.NewGuid(), [new LoginRole("normal_user", "shared")])),
+            new FakeLogin(LoginResult.Succeeded(normalUser.UserId, [new LoginRole("normal_user", "shared")])),
             new FakeOtpRequest(), new FakeOtp(LoginResult.Failed()), _jwt,
-            NullLogger<AuthenticationController>.Instance, _sessions);
+            NullLogger<AuthenticationController>.Instance, _sessions, new MobileSessionService(_db, _jwt, _clock));
         var normal = await normalController.Login(new LoginRequest { Email = "user@example.test", Password = "secret" }, default);
         var normalResponse = Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(normal.Result).Value);
-        Assert.Null(normalResponse.RefreshToken);
+        Assert.NotNull(normalResponse.RefreshToken);
+        Assert.Single(await _db.MobileSessions.ToListAsync());
         Assert.Equal(2, await _db.AdminSessions.CountAsync());
     }
 

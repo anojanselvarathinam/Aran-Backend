@@ -4,12 +4,40 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace Aran.UnitTests;
 
 public sealed class AuthenticationModelTests
 {
+    [Theory]
+    [InlineData("normal_user")]
+    [InlineData("admin")]
+    [InlineData("donor")]
+    [InlineData("volunteer")]
+    public async Task RescueLinkDevelopmentUserTokenCannotBypassPersistedSessionValidation(string role)
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Jwt:Issuer"] = "merge-test",
+                ["Jwt:Audience"] = "merge-test",
+                ["Jwt:SigningKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))
+            }).Build();
+        var issuer = new Aran.Api.Infrastructure.Security.RescueLinkTestTokenIssuer(configuration);
+        var token = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler()
+            .ReadJwtToken(issuer.CreateAccessToken(Guid.NewGuid(), [role]));
+        var principal = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(token.Claims, "Bearer"));
+        using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>().UseNpgsql().Options);
+        var sessions = new Aran.Api.Services.MobileSessionService(db,
+            new Aran.Api.Infrastructure.Security.JwtTokenService(configuration), TimeProvider.System);
+
+        Assert.False(await sessions.ValidateAccessAsync(principal, default));
+        Assert.Equal(System.Data.ConnectionState.Closed, db.Database.GetDbConnection().State);
+    }
+
     [Fact]
     public void AuthenticationModelMatchesTheCurrentMigrationSnapshot()
     {
@@ -17,7 +45,7 @@ public sealed class AuthenticationModelTests
             .UseNpgsql()
             .Options);
 
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
 
         var model = db.GetService<IDesignTimeModel>().Model;
         foreach (var entityType in new[]
@@ -87,7 +115,8 @@ public sealed class AuthenticationModelTests
             "20261201000100_EnforceMaximumTwoAdminAccounts",
             "20261201113724_AddPersistedAdminSessions",
             "20261201114749_AddAdminRefreshRotation",
-            "20261202163506_RescueLinkDisasterRelief"
+            "20261201213143_AddRegistrationVerification", "20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications", "20261202163506_RescueLinkDisasterRelief", "20261202164325_AddGuestAndProviderIdentityPersistence",
+            "20261203212203_AddRescueLinkSos", "20261203213132_AddSosCommunicationStatus", "20261203214332_AddSosAuditEntityTypes"
         }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",

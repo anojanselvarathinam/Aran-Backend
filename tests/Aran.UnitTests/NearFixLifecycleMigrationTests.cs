@@ -31,6 +31,6 @@ public sealed class NearFixLifecycleMigrationTests
         Assert.Contains("ux_start_work_requests_active_job", script);
         Assert.Contains("trg_start_work_history_append_only", script);
         Assert.Contains("ENABLE ROW LEVEL SECURITY", script);
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
     }
 }

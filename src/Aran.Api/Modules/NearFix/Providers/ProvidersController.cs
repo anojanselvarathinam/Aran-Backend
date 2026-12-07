@@ -59,8 +59,15 @@ public sealed class ProvidersController : ControllerBase
     }
 
     [HttpPost]
-    [ProviderManagementUnavailable]
-    public IActionResult Create(ProviderCreateRequest request) => StatusCode(StatusCodes.Status503ServiceUnavailable);
+    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "Bearer")]
+    [Aran.Api.Controllers.RoleApplicationException]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ProviderResponse>> Create(ProviderCreateRequest request,
+        [FromServices] ProviderProvisioningService provisioning, CancellationToken cancellationToken)
+    {
+        var provider = await provisioning.CreateAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetById), new { id = provider.ProviderId }, provider);
+    }
 
     [HttpPut("{id:guid}")]
     [ProviderManagementUnavailable]

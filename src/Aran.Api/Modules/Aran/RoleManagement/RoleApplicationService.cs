@@ -17,7 +17,8 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
 {
     private static readonly Expression<Func<RoleApplication, AdminRoleApplicationResponse>> Projection = x =>
         new(x.ApplicationId, x.UserId, x.ReviewedBy, x.Role.RoleCode, x.Role.Scope, x.Reason,
-            x.Status.ToString(), x.ReviewNotes, x.ReviewedAt, x.CreatedAt, x.UpdatedAt);
+            x.Status.ToString(), x.ReviewNotes, x.ReviewedAt, x.CreatedAt, x.UpdatedAt,
+            x.Specialization, x.ExperienceYears, x.ServiceArea, x.ProfessionalDescription);
 
     public async Task<RoleApplicationResponse> CreateAsync(CreateRoleApplicationRequest request, CancellationToken cancellationToken = default)
     {
@@ -40,10 +41,15 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             var now = clock.GetUtcNow().UtcDateTime;
             var inserted = await ExecuteAsync($"""
                 INSERT INTO {Table("role_applications")}
-                    (application_id, user_id, role_id, reason, status, created_at, updated_at)
-                VALUES (@id, @user, @role, @reason, 'Pending', @now, @now)
+                    (application_id, user_id, role_id, reason, status, created_at, updated_at,
+                     provider_specialization, provider_experience_years, provider_service_area, provider_description)
+                VALUES (@id, @user, @role, @reason, 'Pending', @now, @now, @specialization, @experience, @area, @description)
                 ON CONFLICT (user_id, role_id) WHERE status = 'Pending' DO NOTHING
-                """, cancellationToken, ("id", id), ("user", owner), ("role", role.RoleId), ("reason", request.Reason), ("now", now));
+                """, cancellationToken, ("id", id), ("user", owner), ("role", role.RoleId), ("reason", request.Reason), ("now", now),
+                ("specialization", (object?)request.Specialization?.Trim() ?? DBNull.Value),
+                ("experience", (object?)request.ExperienceYears ?? DBNull.Value),
+                ("area", (object?)request.ServiceArea?.Trim() ?? DBNull.Value),
+                ("description", (object?)request.ProfessionalDescription?.Trim() ?? DBNull.Value));
             if (inserted != 1) throw new RoleApplicationConflictException("A pending application already exists for this role.");
             return (await DetailAsync(id, cancellationToken)).ForApplicant();
         }, cancellationToken);
@@ -89,6 +95,39 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         return await PageAsync(db.RoleApplications, query, cancellationToken);
     }
 
+    public async Task<AdminRoleApplicationResponse> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await RequireAdminAsync(cancellationToken);
+        ValidateId(id);
+        return await DetailAsync(id, cancellationToken);
+    }
+
+    public async Task<ProviderOnboardingStatus> GetProviderStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var user = Identity();
+        await RequireActiveAsync(user, cancellationToken);
+        var application = await db.RoleApplications.AsNoTracking().Where(x => x.UserId == user && x.Role.RoleCode == "service_provider")
+            .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.ApplicationId).FirstOrDefaultAsync(cancellationToken);
+        var provider = await db.Providers.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == user, cancellationToken);
+        var identityCase = application is null ? null : await db.ProviderIdentityCases.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ApplicationId == application.ApplicationId, cancellationToken);
+        var identity = identityCase?.Status switch
+        {
+            ProviderIdentityStatus.Approved => "Approved",
+            ProviderIdentityStatus.Rejected => "Rejected",
+            ProviderIdentityStatus.CorrectionRequired => "CorrectionRequired",
+            ProviderIdentityStatus.Submitted => "Submitted",
+            null when provider?.VerificationStatus == Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified => "Approved",
+            null when provider?.VerificationStatus == Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Rejected => "Rejected",
+            _ => "Pending"
+        };
+        var assigned = await db.UserRoles.AnyAsync(x => x.UserId == user && x.Role.RoleCode == "service_provider" && x.Role.Scope == "nearfix", cancellationToken);
+        return new(application?.ApplicationId, application?.Status.ToString(), identity,
+            assigned && (application is null || application.Status == RoleApplicationStatus.Approved) && identity == "Approved"
+                && provider is { IsActive: true, VerificationStatus: Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified },
+            application?.Status == RoleApplicationStatus.Pending && identityCase?.Status is null or ProviderIdentityStatus.Draft or ProviderIdentityStatus.CorrectionRequired);
+    }
+
     public Task<AdminRoleApplicationResponse> ApproveAsync(Guid id, ReviewRoleApplicationRequest request, CancellationToken cancellationToken = default)
         => ReviewAsync(id, request, approve: true, cancellationToken);
 
@@ -111,6 +150,12 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             if (application.Status != "Pending") throw new RoleApplicationConflictException("Only pending applications can be reviewed.");
             if (approve)
             {
+                if (application.RoleCode == "service_provider" && !await db.ProviderIdentityCases.AnyAsync(
+                    x => x.ApplicationId == id && x.Status == ProviderIdentityStatus.Approved, cancellationToken))
+                    throw new RoleApplicationConflictException("Provider identity approval is required before role approval.");
+                if (application.RoleCode == "service_provider" && (application.Specialization is null || application.ExperienceYears is null
+                    || application.ServiceArea is null || application.ProfessionalDescription is null))
+                    throw new RoleApplicationConflictException("This legacy provider application lacks professional details; reject it with resubmission instructions.");
                 if (!Eligible(application.RoleCode, application.Scope))
                     throw new RoleApplicationConflictException("The requested role is no longer eligible.");
                 if (!await db.Users.AnyAsync(x => x.UserId == application.UserId && x.AccountStatus == "active", cancellationToken))
@@ -133,6 +178,15 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
                     VALUES (@user, @role, @now) ON CONFLICT (user_id, role_id) DO NOTHING
                     """, cancellationToken, ("user", application.UserId), ("role", roleId), ("now", new DateTimeOffset(now)));
                 if (inserted != 1) throw new RoleApplicationConflictException("The requested role is already assigned.");
+            }
+            if (application.RoleCode == "service_provider")
+            {
+                var values = System.Text.Json.JsonSerializer.Serialize(new { applicationId = id, applicationStatus = status.ToString() });
+                var json = db.Database.IsNpgsql() ? "CAST(@values AS jsonb)" : "@values";
+                await ExecuteAsync($"""
+                    INSERT INTO {Table("audit_logs")} (audit_id, actor_user_id, module, action, entity_type, entity_id, new_values, created_at)
+                    VALUES (@audit, @admin, 'NearFix', 'StatusChanged', 'User', @user, {json}, @now)
+                    """, cancellationToken, ("audit", Guid.NewGuid()), ("admin", admin), ("user", application.UserId), ("values", values), ("now", now));
             }
             return await DetailAsync(id, cancellationToken);
         }, cancellationToken);
@@ -177,6 +231,7 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         RoleApplicationQuery query, CancellationToken cancellationToken)
     {
         Validate(query);
+        if (query.RoleCode is not null) source = source.Where(x => x.Role.RoleCode == query.RoleCode);
         if (query.Status is not null)
         {
             var status = Enum.Parse<RoleApplicationStatus>(query.Status);

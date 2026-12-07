@@ -12,7 +12,8 @@ namespace Aran.Api.Infrastructure.Security;
 /// </summary>
 public interface IRescueLinkTestTokenIssuer
 {
-    string CreateAccessToken(Guid subject, IEnumerable<string>? roles = null, Guid? adminSessionId = null, TimeSpan? lifetime = null);
+    string CreateAccessToken(Guid subject, IEnumerable<string>? roles = null, Guid? adminSessionId = null,
+        TimeSpan? lifetime = null, Guid? mobileSessionId = null);
 }
 
 public sealed class RescueLinkTestTokenIssuer(IConfiguration configuration) : IRescueLinkTestTokenIssuer
@@ -31,7 +32,8 @@ public sealed class RescueLinkTestTokenIssuer(IConfiguration configuration) : IR
         Guid subject,
         IEnumerable<string>? roles = null,
         Guid? adminSessionId = null,
-        TimeSpan? lifetime = null)
+        TimeSpan? lifetime = null,
+        Guid? mobileSessionId = null)
     {
         if (subject == Guid.Empty)
             throw new ArgumentException("Subject is required.", nameof(subject));
@@ -54,6 +56,12 @@ public sealed class RescueLinkTestTokenIssuer(IConfiguration configuration) : IR
                 throw new ArgumentException($"Unsupported role '{role}'.", nameof(roles));
         }
 
+        var isAdmin = roleCodes.Contains("admin", StringComparer.Ordinal);
+        if (adminSessionId == Guid.Empty || adminSessionId.HasValue && !isAdmin)
+            throw new ArgumentException("An admin session is valid only for admin tokens.", nameof(adminSessionId));
+        if (mobileSessionId == Guid.Empty || mobileSessionId.HasValue && (isAdmin || adminSessionId.HasValue))
+            throw new ArgumentException("A mobile session is valid only for non-admin tokens.", nameof(mobileSessionId));
+
         var roleScopes = roleCodes.Select(role => JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["roleCode"] = role,
@@ -71,6 +79,8 @@ public sealed class RescueLinkTestTokenIssuer(IConfiguration configuration) : IR
             claims.Add(new("role_scopes", scope));
         if (adminSessionId is Guid sid && sid != Guid.Empty)
             claims.Add(new("sid", sid.ToString("D")));
+        if (mobileSessionId is Guid msid && msid != Guid.Empty)
+            claims.Add(new("msid", msid.ToString("D")));
 
         var credentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
         var token = new JwtSecurityToken(

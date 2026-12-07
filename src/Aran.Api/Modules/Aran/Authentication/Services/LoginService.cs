@@ -63,7 +63,7 @@ public sealed class LoginService : ILoginService
             return LoginResult.Failed();
         }
 
-        return LoginResult.Succeeded(user.UserId, roles);
+        return LoginResult.Succeeded(user.UserId, roles, user.Credential!.PasswordChangedAt);
     }
 
     private static string CreateDummyPasswordHash()

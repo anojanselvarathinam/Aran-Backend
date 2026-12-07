@@ -79,37 +79,9 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
     public void EnsureAdminPrincipal(Guid userId, Guid sessionId)
     {
+        EnsureUserRoles(userId, ["admin"]);
         using var scope = Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
-        db.Database.EnsureCreated();
-
-        if (!db.Roles.Any(x => x.RoleCode == "admin" && x.Scope == "shared"))
-        {
-            db.Roles.Add(new Role
-            {
-                RoleId = Guid.NewGuid(),
-                RoleCode = "admin",
-                Scope = "shared"
-            });
-            db.SaveChanges();
-        }
-
-        var role = db.Roles.Single(x => x.RoleCode == "admin" && x.Scope == "shared");
-        if (!db.Users.Any(x => x.UserId == userId))
-        {
-            var email = $"{userId:N}@rescuelink.test";
-            db.Users.Add(new User
-            {
-                UserId = userId,
-                LoginIdentifier = email,
-                NormalizedLoginIdentifier = email,
-                AccountStatus = "active",
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
-            db.UserRoles.Add(new UserRole { UserId = userId, RoleId = role.RoleId });
-        }
-
         var now = DateTime.UtcNow;
         if (!db.AdminSessions.Any(x => x.SessionId == sessionId))
         {
@@ -121,6 +93,80 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
                 LastActivityAtUtc = now,
                 AbsoluteExpiresAtUtc = now.AddHours(8)
             });
+        }
+
+        db.SaveChanges();
+    }
+
+    public void EnsureMobilePrincipal(Guid userId, Guid sessionId, IEnumerable<string> roleCodes,
+        DateTime? expiresAtUtc = null, DateTime? revokedAtUtc = null)
+    {
+        var roles = roleCodes.Distinct(StringComparer.Ordinal).ToArray();
+        if (roles.Length == 0 || roles.Any(x => x == "admin"))
+            throw new ArgumentException("Mobile test principals require one or more non-admin roles.", nameof(roleCodes));
+
+        EnsureUserRoles(userId, roles);
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        if (!db.MobileSessions.Any(x => x.SessionId == sessionId))
+        {
+            var now = DateTime.UtcNow;
+            db.MobileSessions.Add(new MobileSession
+            {
+                SessionId = sessionId,
+                UserId = userId,
+                CreatedAtUtc = now,
+                ExpiresAtUtc = expiresAtUtc ?? now.AddDays(30),
+                RevokedAtUtc = revokedAtUtc
+            });
+        }
+
+        db.SaveChanges();
+    }
+
+    private void EnsureUserRoles(Guid userId, IEnumerable<string> roleCodes)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        db.Database.EnsureCreated();
+
+        var scopes = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["admin"] = "shared",
+            ["normal_user"] = "shared",
+            ["donor"] = "rescuelink",
+            ["volunteer"] = "rescuelink",
+            ["service_provider"] = "nearfix"
+        };
+        var codes = roleCodes.Distinct(StringComparer.Ordinal).ToArray();
+        if (codes.Any(x => !scopes.ContainsKey(x)))
+            throw new ArgumentException("Unsupported test role.", nameof(roleCodes));
+
+        var email = $"{userId:N}@rescuelink.test";
+        if (!db.Users.Any(x => x.UserId == userId))
+        {
+            db.Users.Add(new User
+            {
+                UserId = userId,
+                LoginIdentifier = email,
+                NormalizedLoginIdentifier = email,
+                AccountStatus = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        foreach (var code in codes)
+        {
+            var role = db.Roles.SingleOrDefault(x => x.RoleCode == code && x.Scope == scopes[code]);
+            if (role is null)
+            {
+                role = new Role { RoleId = Guid.NewGuid(), RoleCode = code, Scope = scopes[code] };
+                db.Roles.Add(role);
+            }
+
+            if (!db.UserRoles.Any(x => x.UserId == userId && x.RoleId == role.RoleId))
+                db.UserRoles.Add(new UserRole { UserId = userId, RoleId = role.RoleId });
         }
 
         db.SaveChanges();

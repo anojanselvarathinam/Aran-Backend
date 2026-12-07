@@ -7,6 +7,7 @@ using Aran.Api.Modules.RescueLink.DisasterInformation.Models;
 using Aran.Api.Modules.RescueLink.Donations;
 using Aran.Api.Modules.RescueLink.Relief;
 using Aran.Api.Modules.RescueLink.Shelters;
+using Aran.Api.Modules.RescueLink.Sos;
 using Microsoft.EntityFrameworkCore;
 
 namespace Aran.Api.Infrastructure.Persistence;
@@ -14,8 +15,13 @@ namespace Aran.Api.Infrastructure.Persistence;
 public class AranDbContext : DbContext
 {
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<GuestAccount> GuestAccounts => Set<GuestAccount>();
+    public DbSet<GuestSession> GuestSessions => Set<GuestSession>();
+    public DbSet<GuestRequestUsage> GuestRequestUsage => Set<GuestRequestUsage>();
+    public DbSet<GuestLocation> GuestLocations => Set<GuestLocation>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<RoleApplication> RoleApplications => Set<RoleApplication>();
+    public DbSet<ProviderIdentityCase> ProviderIdentityCases => Set<ProviderIdentityCase>();
     // NearFix Entities
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Provider> Providers => Set<Provider>();
@@ -54,7 +60,12 @@ public class AranDbContext : DbContext
     public DbSet<UserCredential> UserCredentials => Set<UserCredential>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
     public DbSet<EmailOtpChallenge> EmailOtpChallenges => Set<EmailOtpChallenge>();
+    public DbSet<RegistrationOtpChallenge> RegistrationOtpChallenges => Set<RegistrationOtpChallenge>();
     public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
+    public DbSet<PasswordRecoveryChallenge> PasswordRecoveryChallenges => Set<PasswordRecoveryChallenge>();
+    public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
+    public DbSet<MobileSession> MobileSessions => Set<MobileSession>();
+    public DbSet<MobileRefreshToken> MobileRefreshTokens => Set<MobileRefreshToken>();
     public DbSet<AdminSessionRefreshToken> AdminSessionRefreshTokens => Set<AdminSessionRefreshToken>();
 
     // RescueLink Entities
@@ -65,6 +76,10 @@ public class AranDbContext : DbContext
     public DbSet<ReliefRequest> ReliefRequests => Set<ReliefRequest>();
     public DbSet<ReliefRequestItem> ReliefRequestItems => Set<ReliefRequestItem>();
     public DbSet<ReliefRequestStatusHistory> ReliefRequestStatusHistory => Set<ReliefRequestStatusHistory>();
+    public DbSet<SosRequest> SosRequests => Set<SosRequest>();
+    public DbSet<SosRequestHistory> SosRequestHistory => Set<SosRequestHistory>();
+    public DbSet<SosAlertRecipient> SosAlertRecipients => Set<SosAlertRecipient>();
+    public DbSet<EmergencyContact> EmergencyContacts => Set<EmergencyContact>();
 
     // RescueLink donations, inventory, delivery and advisory screening entities
     public DbSet<Donation> Donations => Set<Donation>();
@@ -201,6 +216,12 @@ public class AranDbContext : DbContext
             if (entry.State is EntityState.Modified or EntityState.Deleted)
                 throw new InvalidOperationException("Existing audit records cannot be modified or deleted.");
         }
+        foreach (var entry in ChangeTracker.Entries<SosRequestHistory>())
+        {
+            entry.DetectChanges();
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+                throw new InvalidOperationException("SOS history cannot be modified or deleted.");
+        }
     }
 
     private void ProtectAppendOnly<TEntity>(string message) where TEntity : class
@@ -216,9 +237,12 @@ public class AranDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        MobileAuthenticationConfiguration.Configure(modelBuilder);
+        GuestConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
         modelBuilder.ApplyConfiguration(new NotificationConfiguration());
         modelBuilder.ApplyConfiguration(new RoleApplicationConfiguration());
+        modelBuilder.ApplyConfiguration(new ProviderIdentityCaseConfiguration());
 
         // NearFix category collation
         modelBuilder.HasCollation(
@@ -266,11 +290,88 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new UserCredentialConfiguration());
         modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
         modelBuilder.ApplyConfiguration(new EmailOtpChallengeConfiguration());
+        modelBuilder.ApplyConfiguration(new RegistrationOtpChallengeConfiguration());
         modelBuilder.ApplyConfiguration(new AdminSessionConfiguration());
         modelBuilder.ApplyConfiguration(new AdminSessionRefreshTokenConfiguration());
 
         ConfigureRescueLink(modelBuilder);
+        ConfigureSos(modelBuilder);
         ConfigureDonationLogistics(modelBuilder);
+    }
+
+    private static void ConfigureSos(ModelBuilder modelBuilder)
+    {
+        ConfigureSnakeCase(modelBuilder.Entity<SosRequest>());
+        ConfigureSnakeCase(modelBuilder.Entity<SosRequestHistory>());
+        ConfigureSnakeCase(modelBuilder.Entity<SosAlertRecipient>());
+        ConfigureSnakeCase(modelBuilder.Entity<EmergencyContact>());
+        var request = modelBuilder.Entity<SosRequest>();
+        request.ToTable("sos_requests", "public", t =>
+        {
+            t.HasCheckConstraint("sos_single_owner", "(owner_user_id IS NULL) <> (owner_guest_id IS NULL)");
+            t.HasCheckConstraint("sos_coordinate_pair", "(latitude IS NULL) = (longitude IS NULL)");
+            t.HasCheckConstraint("sos_coordinate_range", "(latitude IS NULL OR latitude BETWEEN -90 AND 90) AND (longitude IS NULL OR longitude BETWEEN -180 AND 180)");
+            t.HasCheckConstraint("sos_corrected_coordinate_pair", "(corrected_latitude IS NULL) = (corrected_longitude IS NULL)");
+            t.HasCheckConstraint("sos_accuracy_range", "location_accuracy_meters IS NULL OR location_accuracy_meters BETWEEN 0 AND 100000");
+            t.HasCheckConstraint("sos_review_status_valid", "review_status IN ('AwaitingReview','UnderReview','Reviewed')");
+        });
+        request.Property(x => x.CanonicalHash).HasMaxLength(64).IsRequired();
+        request.Property(x => x.ReporterType).HasMaxLength(24).IsRequired();
+        request.Property(x => x.AffectedPersonName).HasMaxLength(120);
+        request.Property(x => x.ReviewStatus).HasConversion<string>().HasMaxLength(24);
+        request.Property(x => x.ServerReceiptStatus).HasMaxLength(24).IsRequired();
+        request.Property(x => x.PersonalSmsStatus).HasMaxLength(32).IsRequired();
+        request.Property(x => x.DemonstrationReceiverStatus).HasMaxLength(32).IsRequired();
+        request.Property(x => x.EmergencyCategory).HasMaxLength(80);
+        request.Property(x => x.Description).HasMaxLength(2000);
+        request.Property(x => x.ReporterPhone).HasMaxLength(30);
+        request.Property(x => x.AffectedPersonPhone).HasMaxLength(30);
+        request.Property(x => x.LocationDescription).HasMaxLength(1000);
+        request.Property(x => x.NearbyLandmark).HasMaxLength(300);
+        request.Property(x => x.Urgency).HasMaxLength(30);
+        request.Property(x => x.LocationCorrectionReason).HasMaxLength(500);
+        request.HasIndex(x => new { x.OwnerUserId, x.ClientRequestId }).IsUnique().HasFilter("owner_user_id IS NOT NULL");
+        request.HasIndex(x => new { x.OwnerGuestId, x.ClientRequestId }).IsUnique().HasFilter("owner_guest_id IS NOT NULL");
+        request.HasIndex(x => new { x.ReviewStatus, x.ServerReceivedAtUtc });
+        request.HasOne<User>().WithMany().HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+        request.HasOne<GuestAccount>().WithMany().HasForeignKey(x => x.OwnerGuestId).OnDelete(DeleteBehavior.Restrict);
+        request.HasMany(x => x.History).WithOne(x => x.SosRequest).HasForeignKey(x => x.SosRequestId).OnDelete(DeleteBehavior.Cascade);
+        request.HasMany(x => x.Recipients).WithOne(x => x.SosRequest).HasForeignKey(x => x.SosRequestId).OnDelete(DeleteBehavior.Cascade);
+
+        var history = modelBuilder.Entity<SosRequestHistory>();
+        history.ToTable("sos_request_history", "public");
+        history.Property(x => x.EventType).HasMaxLength(32).IsRequired();
+        history.Property(x => x.PreviousValue).HasMaxLength(1000);
+        history.Property(x => x.NewValue).HasMaxLength(1000);
+        history.Property(x => x.ChangedBy).HasMaxLength(200).IsRequired();
+        history.Property(x => x.Note).HasMaxLength(1000);
+        history.HasIndex(x => new { x.SosRequestId, x.ChangedAtUtc });
+
+        var recipient = modelBuilder.Entity<SosAlertRecipient>();
+        recipient.ToTable("sos_alert_recipients", "public");
+        recipient.Property(x => x.DisplayName).HasMaxLength(100).IsRequired();
+        recipient.Property(x => x.PhoneNumber).HasMaxLength(30).IsRequired();
+        recipient.Property(x => x.DestinationType).HasMaxLength(24).IsRequired();
+        recipient.HasOne<EmergencyContact>().WithMany().HasForeignKey(x => x.EmergencyContactId).OnDelete(DeleteBehavior.SetNull);
+
+        var contact = modelBuilder.Entity<EmergencyContact>();
+        contact.ToTable("emergency_contacts", "public");
+        contact.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        contact.Property(x => x.PhoneNumber).HasMaxLength(30).IsRequired();
+        contact.Property(x => x.NormalizedPhoneNumber).HasMaxLength(30).IsRequired();
+        contact.Property(x => x.Relationship).HasMaxLength(60);
+        contact.HasIndex(x => new { x.UserId, x.NormalizedPhoneNumber }).IsUnique();
+        contact.HasIndex(x => x.UserId);
+        contact.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+    }
+
+    private static void ConfigureSnakeCase(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder entity)
+    {
+        foreach (var property in entity.Metadata.GetProperties())
+        {
+            var name = property.Name;
+            property.SetColumnName(System.Text.RegularExpressions.Regex.Replace(name, "([a-z0-9])([A-Z])", "$1_$2").ToLowerInvariant());
+        }
     }
 
     private static void ConfigureDonationLogistics(ModelBuilder modelBuilder)
@@ -370,3 +471,4 @@ public class AranDbContext : DbContext
         history.HasIndex(x => new { x.ReliefRequestId, x.ChangedAt });
     }
 }
+

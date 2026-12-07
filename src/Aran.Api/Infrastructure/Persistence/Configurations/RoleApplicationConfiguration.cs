@@ -22,6 +22,10 @@ public sealed class RoleApplicationConfiguration : IEntityTypeConfiguration<Role
         builder.Property(x => x.UserId).HasColumnName("user_id").HasColumnType("uuid");
         builder.Property(x => x.RoleId).HasColumnName("role_id").HasColumnType("uuid");
         builder.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(1000).IsRequired();
+        builder.Property(x => x.Specialization).HasColumnName("provider_specialization").HasMaxLength(150);
+        builder.Property(x => x.ExperienceYears).HasColumnName("provider_experience_years");
+        builder.Property(x => x.ServiceArea).HasColumnName("provider_service_area").HasMaxLength(250);
+        builder.Property(x => x.ProfessionalDescription).HasColumnName("provider_description").HasMaxLength(2000);
         builder.Property(x => x.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(16)
             .HasDefaultValue(RoleApplicationStatus.Pending).IsRequired();
         builder.Property(x => x.ReviewedBy).HasColumnName("reviewed_by").HasColumnType("uuid");

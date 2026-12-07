@@ -5,6 +5,7 @@ using Aran.Api.Infrastructure.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
+using Aran.Api.Configuration;
 
 namespace Aran.Api.Services;
 
@@ -65,7 +66,7 @@ public sealed class EmailOtpRequestService : IEmailOtpRequestService
             failureStage = "sent_at update";
             await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE public.email_otp_challenges
-                SET sent_at = {DateTimeOffset.UtcNow}
+                SET sent_at = {DateTimeOffset.UtcNow}, failed_attempts = 0
                 WHERE user_id = {pendingDelivery.UserId}
                   AND otp_hash = {pendingDelivery.OtpHash}
                   AND sent_at IS NULL
@@ -162,11 +163,8 @@ public sealed class EmailOtpRequestService : IEmailOtpRequestService
         var now = DateTimeOffset.UtcNow;
         if (challenge is not null)
         {
-            var cooldownAnchor = challenge.SentAt is DateTimeOffset sentAt && sentAt > challenge.CreatedAt
-                ? sentAt
-                : challenge.CreatedAt;
-
-            if (now < cooldownAnchor.Add(_otpService.ResendCooldown))
+            if (!OtpRetryPolicy.CanResend(now, challenge.CreatedAt, challenge.SentAt,
+                    _otpService.ResendCooldown))
             {
                 setFailureStage("transaction commit");
                 await transaction.CommitAsync(cancellationToken);
@@ -201,7 +199,6 @@ public sealed class EmailOtpRequestService : IEmailOtpRequestService
                 challenge.CreatedAt = now;
                 challenge.SentAt = null;
                 challenge.ExpiresAt = generated.ExpiresAtUtc;
-                challenge.FailedAttempts = 0;
                 challenge.ConsumedAt = null;
             }
 

@@ -39,8 +39,8 @@ public sealed class ProviderAvailabilityMigrationTests
         var actual = Migration().UpOperations.Where(x => x is not SqlOperation).ToArray();
         Assert.Equal(operations.Count, actual.Length);
         var snapshot = init.Initialize(assembly.ModelSnapshot!.Model, designTime: true);
-        Assert.Empty(diff.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
-        Assert.False(db.Database.HasPendingModelChanges());
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(diff.GetDifferences(snapshot.GetRelationalModel(), db.GetService<IDesignTimeModel>().Model.GetRelationalModel()));
+        GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
     }
 
     [Fact]

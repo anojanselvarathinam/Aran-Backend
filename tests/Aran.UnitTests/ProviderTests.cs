@@ -39,11 +39,15 @@ public sealed class ProviderTests : IDisposable
                 services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
                 services.AddScoped<IProviderService, ProviderService>();
                 services.AddSingleton<IProviderJobState, SyntheticProviderJobState>();
+                services.AddAuthentication("Bearer").AddJwtBearer("Bearer", _ => { });
+                services.AddAuthorization();
                 services.AddControllers().AddApplicationPart(typeof(ProvidersController).Assembly);
             })
             .Configure(app =>
             {
                 app.UseRouting();
+                app.UseAuthentication();
+                app.UseAuthorization();
                 app.UseEndpoints(endpoints => endpoints.MapControllers());
             })).Start();
         _client = _host.GetTestClient();
@@ -200,7 +204,7 @@ public sealed class ProviderTests : IDisposable
     [InlineData("POST", "", "{\"displayName\":\"A\",\"experienceYears\":0,\"categoryIds\":[]}")]
     [InlineData("PUT", "/00000000-0000-0000-0000-000000000001", "{\"displayName\":\"A\",\"experienceYears\":0,\"categoryIds\":[]}")]
     [InlineData("PATCH", "/00000000-0000-0000-0000-000000000001/status", "{\"isAvailable\":true}")]
-    public async Task ProviderWritesStayUnavailableEvenWithFakeRoleHeader(string method, string suffix, string body)
+    public async Task ProviderWritesRejectFakeRoleHeaders(string method, string suffix, string body)
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), Route + suffix)
         {
@@ -211,7 +215,7 @@ public sealed class ProviderTests : IDisposable
 
         var response = await _client.SendAsync(request);
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(method == "POST" ? HttpStatusCode.Unauthorized : HttpStatusCode.ServiceUnavailable, response.StatusCode);
     }
 
     private async Task<ServiceCategory> SeedCategory(string name, bool isActive = true)

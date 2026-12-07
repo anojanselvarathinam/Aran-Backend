@@ -18,7 +18,7 @@ public sealed class RegisterRequest
     }
 
     [Required]
-    [StringLength(128, MinimumLength = 12)]
+    [StringLength(128, MinimumLength = 8)]
     public string Password { get; init; } = string.Empty;
 
     [Required]
@@ -35,4 +35,10 @@ public sealed class RegisterRequest
         get => _role;
         init => _role = value?.Trim() ?? string.Empty;
     }
+
+    public string MobileNumber { get; init; } = string.Empty;
+
+    public bool AcceptTerms { get; init; }
+
+    public bool AcceptPrivacy { get; init; }
 }
