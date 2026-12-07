@@ -319,11 +319,27 @@ builder.Services.AddOpenApi(options =>
         if (requiresAuthorization && !allowsAnonymous)
         {
             operation.Security ??= new List<OpenApiSecurityRequirement>();
-            operation.Security.Add(new OpenApiSecurityRequirement
+            var configuredSchemes = endpointMetadata
+                .OfType<IAuthorizeData>()
+                .SelectMany(data => (data.AuthenticationSchemes ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var documentedSchemes = new List<string>();
+            if (configuredSchemes.Contains(JwtBearerDefaults.AuthenticationScheme))
+                documentedSchemes.Add("Bearer");
+            if (configuredSchemes.Contains(GuestAuthenticationHandler.SchemeName))
+                documentedSchemes.Add("Guest");
+            if (documentedSchemes.Count == 0)
+                documentedSchemes.Add("Bearer");
+
+            foreach (var scheme in documentedSchemes)
             {
-                [new OpenApiSecuritySchemeReference(endpointMetadata.OfType<IAuthorizeData>()
-                    .Any(x => x.AuthenticationSchemes == GuestAuthenticationHandler.SchemeName) ? "Guest" : "Bearer", context.Document)] = new List<string>()
-            });
+                operation.Security.Add(new OpenApiSecurityRequirement
+                {
+                    [new OpenApiSecuritySchemeReference(scheme, context.Document)] = new List<string>()
+                });
+            }
         }
 
         return Task.CompletedTask;

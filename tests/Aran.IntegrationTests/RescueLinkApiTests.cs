@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Aran.Api.Infrastructure.Security;
+using Aran.Api.Modules.NearFix.Providers;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Aran.IntegrationTests;
@@ -47,10 +48,113 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
     }
 
     [Fact]
+    public async Task SosOpenApiListsAllOperationsAndBothAllowedAuthenticationSchemes()
+    {
+        using var client = Client();
+        using var response = await client.GetAsync("/openapi/v1.json");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var paths = document.RootElement.GetProperty("paths");
+        var expected = new[]
+        {
+            ("post", "/api/rescuelink/sos"),
+            ("get", "/api/rescuelink/sos"),
+            ("get", "/api/rescuelink/sos/{id}"),
+            ("get", "/api/rescuelink/sos/{id}/history"),
+            ("patch", "/api/rescuelink/sos/{id}/communication-status"),
+            ("get", "/api/rescuelink/emergency-contacts"),
+            ("post", "/api/rescuelink/emergency-contacts"),
+            ("put", "/api/rescuelink/emergency-contacts/{id}"),
+            ("delete", "/api/rescuelink/emergency-contacts/{id}"),
+            ("get", "/api/admin/sos"),
+            ("get", "/api/admin/sos/{id}"),
+            ("patch", "/api/admin/sos/{id}/review"),
+            ("patch", "/api/admin/sos/{id}/location")
+        };
+
+        foreach (var (method, route) in expected)
+            Assert.True(paths.GetProperty(route).TryGetProperty(method, out _), $"Missing OpenAPI operation {method} {route}.");
+
+        var sosSecurity = paths.GetProperty("/api/rescuelink/sos").GetProperty("post")
+            .GetProperty("security").EnumerateArray()
+            .SelectMany(requirement => requirement.EnumerateObject().Select(scheme => scheme.Name))
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("Bearer", sosSecurity);
+        Assert.Contains("Guest", sosSecurity);
+
+        var adminSecurity = paths.GetProperty("/api/admin/sos").GetProperty("get")
+            .GetProperty("security").EnumerateArray()
+            .SelectMany(requirement => requirement.EnumerateObject().Select(scheme => scheme.Name))
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("Bearer", adminSecurity);
+        Assert.DoesNotContain("Guest", adminSecurity);
+    }
+
+    [Fact]
     public async Task PublicDisasters_ReturnsEmptyOk()
     {
         var response = await Client().GetAsync("/api/rescuelink/disasters");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task SosSubmissionContactsOwnershipAndAdminAuthorization()
+    {
+        var userId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        var owner = Client(Token(userId));
+        var other = Client(Token(otherId));
+        var noCredentials = await Client().PostAsJsonAsync("/api/rescuelink/sos", new { clientRequestId = Guid.NewGuid(), isForSelf = true });
+        Assert.Equal(HttpStatusCode.Unauthorized, noCredentials.StatusCode);
+
+        foreach (var role in new[] { "normal_user", "service_provider", "donor", "volunteer" })
+        {
+            var roleUserId = Guid.NewGuid();
+            var token = Token(roleUserId, role);
+            if (role == "service_provider")
+            {
+                using var scope = _factory.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<Aran.Api.Infrastructure.Persistence.AranDbContext>();
+                db.Providers.Add(new Provider { ProviderId = Guid.NewGuid(), UserId = roleUserId, DisplayName = "Verified SOS provider", VerificationStatus = ProviderVerificationStatus.Verified, IsActive = true });
+                db.SaveChanges();
+            }
+            var roleClient = Client(token);
+            var response = await roleClient.PostAsJsonAsync("/api/rescuelink/sos", new { clientRequestId = Guid.NewGuid(), isForSelf = true, description = "Assistance requested" });
+            Assert.True(response.StatusCode == HttpStatusCode.Created, $"role={role}, status={response.StatusCode}, body={await response.Content.ReadAsStringAsync()}");
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Received", json.GetProperty("serverReceiptStatus").GetString());
+            Assert.Equal("NotConfigured", json.GetProperty("demonstrationReceiverStatus").GetString());
+            Assert.Equal("location unavailable", json.GetProperty("compactSmsPayload").GetString()!.Split(';')[1].Trim());
+        }
+
+        var contact = await owner.PostAsJsonAsync("/api/rescuelink/emergency-contacts", new { name = "Trusted contact", phoneNumber = "712345678", relationship = "Family", notifyOnSos = true });
+        Assert.Equal(HttpStatusCode.Created, contact.StatusCode);
+        var contactJson = await contact.Content.ReadFromJsonAsync<JsonElement>();
+        var contactId = contactJson.GetProperty("id").GetGuid();
+        Assert.Equal("+94712345678", contactJson.GetProperty("phoneNumber").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("/api/rescuelink/emergency-contacts", new { name = "Duplicate", phoneNumber = "0712345678", notifyOnSos = true })).StatusCode);
+
+        var requestId = Guid.NewGuid();
+        var submitted = await owner.PostAsJsonAsync("/api/rescuelink/sos", new { clientRequestId = requestId, isForSelf = false, affectedPersonName = "Synthetic person", selectedEmergencyContactIds = new[] { contactId }, latitude = 6.9, longitude = 79.8 });
+        Assert.Equal(HttpStatusCode.Created, submitted.StatusCode);
+        var submittedJson = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Single(submittedJson.GetProperty("personalSmsRecipients").EnumerateArray());
+        var id = submittedJson.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/rescuelink/sos/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.DeleteAsync($"/api/rescuelink/emergency-contacts/{contactId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("/api/rescuelink/sos", new { clientRequestId = requestId, isForSelf = false, affectedPersonName = "Different person", selectedEmergencyContactIds = new[] { contactId }, latitude = 6.9, longitude = 79.8 })).StatusCode);
+
+        var adminRoute = await owner.GetAsync("/api/admin/sos");
+        Assert.Equal(HttpStatusCode.Forbidden, adminRoute.StatusCode);
+        var admin = Client(Token(AdminId, "admin"));
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/admin/sos?page=1&pageSize=10")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PatchAsJsonAsync($"/api/admin/sos/{id}/review", new { status = "UnderReview", note = "Human review" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PatchAsJsonAsync($"/api/admin/sos/{id}/location", new { latitude = 6.91, longitude = 79.81, reason = "Confirmed during call" })).StatusCode);
+        var privateDetail = await owner.GetAsync($"/api/rescuelink/sos/{id}");
+        Assert.Equal(HttpStatusCode.OK, privateDetail.StatusCode);
+        var privateJson = await privateDetail.Content.ReadAsStringAsync();
+        Assert.Contains("+94712345678", privateJson);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/admin/sos/{id}")).StatusCode);
     }
 
     [Fact]
@@ -321,7 +425,9 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
         var dashBody = await dashboard.Content.ReadAsStringAsync();
         using var dashDoc = JsonDocument.Parse(dashBody);
         Assert.True(dashDoc.RootElement.TryGetProperty("sos", out var sos));
-        Assert.Equal(JsonValueKind.Null, sos.ValueKind);
+        Assert.Equal(JsonValueKind.Object, sos.ValueKind);
+        Assert.True(sos.TryGetProperty("total", out _));
+        Assert.True(sos.TryGetProperty("byReviewStatus", out _));
         Assert.Contains("unavailableDatasets", dashBody);
 
         Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/rescuelink/admin/reports/relief")).StatusCode);

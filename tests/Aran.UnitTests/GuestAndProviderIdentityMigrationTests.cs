@@ -84,6 +84,8 @@ public sealed class GuestAndProviderIdentityMigrationTests
         Assert.DoesNotContain("provider_schedules", actualSql);
         Assert.DoesNotContain("quotations", expectedSql);
         Assert.DoesNotContain("quotations", actualSql);
+        Assert.Equal(expected.Select(DescribeOperation).OrderBy(x => x, StringComparer.Ordinal),
+            actual.Select(DescribeOperation).OrderBy(x => x, StringComparer.Ordinal));
         GuestPendingSchemaAssertions.AssertSnapshotMatches(db);
         var session = actual.OfType<CreateTableOperation>().Single(x => x.Name == "guest_sessions");
         var hash = Assert.Single(session.Columns, x => x.Name == "token_hash");
@@ -120,21 +122,21 @@ public sealed class GuestAndProviderIdentityMigrationTests
     }
 
     [Fact]
-    public void UpdatedPendingScriptIncludesExactlyTwentyMigrationsInSourceOrder()
+    public void UpdatedPendingScriptIncludesExactlyTwentyFourMigrationsInSourceOrder()
     {
         using var db = new AranDbContextFactory().CreateDbContext([]);
         const string start = "20261128200713_AddNearFixBookings";
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(31, migrations.Length);
+        Assert.Equal(35, migrations.Length);
         Assert.Equal(11, Array.IndexOf(migrations, start) + 1);
         var expected = migrations.Skip(11).ToArray();
-        Assert.Equal(20, expected.Length);
-        Assert.Equal("20261205093329_AddRescueLinkDonationLogisticsAndScreening", expected[^1]);
-        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261205093329_AddRescueLinkDonationLogisticsAndScreening");
+        Assert.Equal(24, expected.Length);
+        Assert.Equal("20261205134358_AddAdminUsernameSupport", expected[^1]);
+        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261205134358_AddAdminUsernameSupport");
         var actual = System.Text.RegularExpressions.Regex.Matches(sql, "VALUES \\('([0-9]{14}_[^']+)'",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant).Select(x => x.Groups[1].Value);
         Assert.Equal(expected, actual);
-        Assert.Equal(20, sql.Split("START TRANSACTION;").Length - 1);
-        Assert.Equal(20, sql.Split("COMMIT;").Length - 1);
+        Assert.Equal(24, sql.Split("START TRANSACTION;").Length - 1);
+        Assert.Equal(24, sql.Split("COMMIT;").Length - 1);
     }
 }

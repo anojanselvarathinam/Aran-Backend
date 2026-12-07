@@ -1,3 +1,4 @@
+using Aran.Api.Modules.RescueLink.Sos;
 
 using Aran.Api.Controllers;
 using Aran.Api.Infrastructure.Security;
@@ -153,6 +154,17 @@ public static class DependencyInjection
     /// <summary>RescueLink (Developer 01) module services. DbContext is registered by Program.cs.</summary>
     public static IServiceCollection AddRescueLinkServices(this IServiceCollection services)
     {
+        services.AddOptions<EmergencyReceiverOptions>()
+            .BindConfiguration(EmergencyReceiverOptions.SectionName)
+            .Validate(options =>
+                string.IsNullOrWhiteSpace(options.PhoneNumber)
+                || SosPhone.IsValidMobile(options.PhoneNumber),
+                "The configured RescueLink SOS demonstration receiver must be a valid mobile number.")
+            .ValidateOnStart();
+
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.TryAddScoped<GuestService>();
+
         services.AddScoped<IDonationRepository, DonationRepository>();
         services.AddScoped<IDonationService, DonationService>();
         services.AddScoped<IInventoryRepository, InventoryRepository>();

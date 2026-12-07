@@ -33,6 +33,13 @@ public class DashboardController(AranDbContext db) : ControllerBase
             .Select(g => new StatusCountDto(g.Key.ToString(), g.Count()))
             .ToListAsync(ct);
 
+        var sos = db.SosRequests.AsNoTracking().AsQueryable();
+        if (from.HasValue) sos = sos.Where(x => x.ServerReceivedAtUtc >= from);
+        if (to.HasValue) sos = sos.Where(x => x.ServerReceivedAtUtc < to);
+        var sosTotal = await sos.CountAsync(ct);
+        var sosByReviewStatus = await sos.GroupBy(x => x.ReviewStatus)
+            .Select(g => new StatusCountDto(g.Key.ToString(), g.Count())).ToListAsync(ct);
+
         // Disaster and shelter aggregates are operational snapshots and intentionally ignore relief filters.
         var publishedDisasters = await db.Disasters.CountAsync(x =>
             x.PublicationStatus == PublicationStatus.Published &&
@@ -47,8 +54,8 @@ public class DashboardController(AranDbContext db) : ControllerBase
             reliefByStatus,
             publishedDisasters,
             verifiedOpenShelters,
-            Sos: null,
-            UnavailableDatasets: ["SOS schema is not present in this repository."],
-            Notes: "from/to/status/category filters apply to relief aggregates only. Disaster and shelter counts are unfiltered operational totals. sos remains null until an approved SOS schema is integrated."));
+            Sos: new { Total = sosTotal, ByReviewStatus = sosByReviewStatus },
+            UnavailableDatasets: [],
+            Notes: "from/to filters apply to relief and SOS receipt aggregates. status/category filters apply to relief aggregates only. Disaster and shelter counts are unfiltered operational totals."));
     }
 }

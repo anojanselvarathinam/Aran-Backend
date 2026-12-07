@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Builder;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
@@ -43,6 +44,8 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
 
         builder.ConfigureTestServices(services =>
         {
+            services.AddSingleton<IStartupFilter, TestOpenApiStartupFilter>();
+
             // Test-only opt-in: production MVC continues honoring [NonController].
             services.AddControllers().ConfigureApplicationPartManager(manager =>
                 manager.FeatureProviders.Add(new RescueLinkControllerTestFeatureProvider()));
@@ -76,6 +79,16 @@ public sealed class RescueLinkWebApplicationFactory : WebApplicationFactory<Prog
             services.AddSingleton<TestScreeningRepository>();
             services.AddSingleton<IScreeningRepository>(provider => provider.GetRequiredService<TestScreeningRepository>());
         });
+    }
+
+    private sealed class TestOpenApiStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            next(app);
+            app.UseRouting();
+            app.UseEndpoints(endpoints => endpoints.MapOpenApi());
+        };
     }
 
     public void EnsureAdminPrincipal(Guid userId, Guid sessionId)
