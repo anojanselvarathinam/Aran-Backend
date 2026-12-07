@@ -115,7 +115,8 @@ public sealed class AuthenticationModelTests
             "20261201000100_EnforceMaximumTwoAdminAccounts",
             "20261201113724_AddPersistedAdminSessions",
             "20261201114749_AddAdminRefreshRotation",
-            "20261201213143_AddRegistrationVerification", "20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications", "20261202163506_RescueLinkDisasterRelief", "20261202164325_AddGuestAndProviderIdentityPersistence"
+            "20261201213143_AddRegistrationVerification", "20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications", "20261202163506_RescueLinkDisasterRelief", "20261202164325_AddGuestAndProviderIdentityPersistence",
+            "20261203212203_AddRescueLinkSos", "20261203213132_AddSosCommunicationStatus", "20261203214332_AddSosAuditEntityTypes"
         }, migrationIds);
         Assert.Contains(
             "Aran.Api.Infrastructure.Persistence.Migrations.AuthenticationReconciliation.sql",

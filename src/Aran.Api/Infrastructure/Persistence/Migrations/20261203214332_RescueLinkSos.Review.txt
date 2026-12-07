@@ -1,0 +1,11 @@
+RescueLink SOS migration review
+
+Generated SQL: 20261203214332_RescueLinkSos.Pending.sql
+Migration range: 20261202164325_AddGuestAndProviderIdentityPersistence -> 20261203214332_AddSosAuditEntityTypes
+
+The script contains the three additive SOS migrations in source order:
+1. AddRescueLinkSos: emergency contacts, SOS requests, request history, alert-recipient snapshots, constraints and indexes; enable RLS and revoke direct client-table privileges; add immutable ownership/history triggers.
+2. AddSosCommunicationStatus: add the separate demonstration SMS status field.
+3. AddSosAuditEntityTypes: extend the existing audit entity-type constraint for SOS and emergency contacts.
+
+Review-only artifact. It has not been applied to any database. It preserves historical tables and rows and contains no reset, delete, truncate, or data-rewrite statements. The shared database must not receive this migration without owner approval. Configure the API database role according to the existing backend PostgreSQL convention; the migration does not grant direct Supabase client access to sensitive tables.
