@@ -1,4 +1,3 @@
-
 using Aran.Api.Controllers;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Configuration;
@@ -8,11 +7,12 @@ using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.ServiceDiscovery;
 using Aran.Api.Modules.NearFix.ServiceCategories;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Aran.Api.Modules.RescueLink.DisasterInformation;
+using Aran.Api.Modules.RescueLink.Donations;
 using Aran.Api.Modules.RescueLink.Relief;
 using Aran.Api.Modules.RescueLink.Shelters;
 using Aran.Api.Modules.RescueLink.Sos;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Aran.Api.Configuration;
 
@@ -95,8 +95,8 @@ public static class DependencyInjection
         services.AddScoped<TransportSettingService>();
         services.AddScoped<PaymentService>();
         services.AddScoped<AdminNearFixReadService>();
-         services.AddScoped<JobRatingService>();
-         services.AddScoped<NearFixComplaintService>();
+        services.AddScoped<JobRatingService>();
+        services.AddScoped<NearFixComplaintService>();
         services.AddOptions<StartWorkOptions>().BindConfiguration("NearFix:StartWork");
         services.AddOptions<NearFixLifecycleOptions>().BindConfiguration("NearFix:Lifecycle");
         services.AddScoped<NearFixLifecycleProcessor>();
@@ -134,26 +134,56 @@ public static class DependencyInjection
         services.AddScoped<IRoleManagementService>(provider => provider.GetRequiredService<RoleManagementService>());
         return services;
     }
+
     public static IServiceCollection AddServiceDiscoveryServices(this IServiceCollection services)
     {
         services.AddScoped<IServiceDiscoveryService, ServiceDiscoveryService>();
 
         return services;
     }
-    /// <summary>RescueLink (Developer 01) module services. DbContext is registered by Program.cs.</summary>
+
+    /// <summary>RescueLink module services. DbContext is registered by Program.cs.</summary>
     public static IServiceCollection AddRescueLinkServices(this IServiceCollection services)
     {
-        services.AddOptions<EmergencyReceiverOptions>().BindConfiguration(EmergencyReceiverOptions.SectionName)
-            .Validate(options => string.IsNullOrWhiteSpace(options.PhoneNumber) || SosPhone.IsValidMobile(options.PhoneNumber),
+        // SOS configuration
+        services.AddOptions<EmergencyReceiverOptions>()
+            .BindConfiguration(EmergencyReceiverOptions.SectionName)
+            .Validate(options =>
+                string.IsNullOrWhiteSpace(options.PhoneNumber)
+                || SosPhone.IsValidMobile(options.PhoneNumber),
                 "The configured RescueLink SOS demonstration receiver must be a valid mobile number.")
             .ValidateOnStart();
+
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
-        services.AddScoped<GuestService>();
+        services.TryAddScoped<GuestService>();
+
+        // Donation services
+        services.AddScoped<IDonationRepository, DonationRepository>();
+        services.AddScoped<IDonationService, DonationService>();
+
+        // Inventory services
+        services.AddScoped<IInventoryRepository, InventoryRepository>();
+        services.AddScoped<IInventoryService, InventoryService>();
+
+        // Delivery services
+        services.AddScoped<IDeliveryRepository, DeliveryRepository>();
+        services.AddScoped<IDeliveryService, DeliveryService>();
+
+        // Screening services
+        services.AddScoped<IScreeningRepository, ScreeningRepository>();
+        services.AddScoped<IScreeningService, ScreeningService>();
+
+        // Relief services
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
         services.AddScoped<IReliefRequestService, ReliefRequestService>();
         services.AddScoped<IReliefLogisticsGateway, UnavailableReliefLogisticsGateway>();
+
+        // Disaster information and shelter services
         services.AddScoped<IDisasterInformationService, DisasterInformationService>();
         services.AddScoped<IShelterService, ShelterService>();
+
+        services.AddSingleton<IRescueLinkTestTokenIssuer, RescueLinkTestTokenIssuer>();
+
         return services;
     }
 }
