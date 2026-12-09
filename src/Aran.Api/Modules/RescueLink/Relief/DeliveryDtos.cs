@@ -262,3 +262,36 @@ public class DeliveryConfirmationResponse
     public decimal MissingQuantity { get; set; }
     public DateTime ConfirmedAtUtc { get; set; }
 }
+
+public sealed class VerifyPickupCredentialRequest : IValidatableObject
+{
+    [Required, StringLength(16)]
+    public string CredentialType { get; set; } = string.Empty;
+
+    [Required, StringLength(256)]
+    public string Credential { get; set; } = string.Empty;
+
+    [Required, StringLength(128)]
+    public string ConfirmationOperationReference { get; set; } = string.Empty;
+
+    [Required, MinLength(1)]
+    public List<DeliveryPickupItemRequest>? Items { get; set; } = [];
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (!CredentialType.Equals("qr", StringComparison.OrdinalIgnoreCase)
+            && !CredentialType.Equals("otp", StringComparison.OrdinalIgnoreCase))
+            yield return new ValidationResult("CredentialType must be qr or otp.", [nameof(CredentialType)]);
+        if (CredentialType.Equals("otp", StringComparison.OrdinalIgnoreCase)
+            && (Credential.Length != 6 || !Credential.All(char.IsAsciiDigit)))
+            yield return new ValidationResult("OTP must contain exactly six digits.", [nameof(Credential)]);
+    }
+}
+
+public sealed class PickupCredentialResponse
+{
+    public Guid DeliveryId { get; set; }
+    public string QrPayload { get; set; } = string.Empty;
+    public string Otp { get; set; } = string.Empty;
+    public DateTime ExpiresAtUtc { get; set; }
+}

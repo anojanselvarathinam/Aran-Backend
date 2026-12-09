@@ -22,17 +22,27 @@ public sealed record GuestQuotaResult(bool Accepted, bool Replayed, string? Refe
 public sealed class GuestService(AranDbContext db, TimeProvider clock)
 {
     public const int MaximumRequests = 3;
+    public const string AgreementVersion = "ARAN-GUEST-v1";
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static GuestRequestException InvalidSession() => new(401, "The guest session is invalid or no longer active.");
     private static GuestUsageResponse Usage(int used) => new(used, MaximumRequests - used, used >= MaximumRequests);
     private static string Hash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    public async Task<GuestSessionResponse> CreateAsync(CancellationToken ct)
+    public async Task<GuestSessionResponse> CreateAsync(GuestCreateRequest request, CancellationToken ct)
     {
+        if (!request.AgreementAccepted ||
+            !string.Equals(request.AgreementVersion, AgreementVersion, StringComparison.Ordinal))
+            throw new GuestRequestException(400, "A valid guest agreement acceptance is required.");
         var token = "guest." + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var now = Now;
-        var guest = new GuestAccount { GuestId = Guid.NewGuid(), CreatedAtUtc = now };
+        var guest = new GuestAccount
+        {
+            GuestId = Guid.NewGuid(),
+            CreatedAtUtc = now,
+            AgreementVersion = AgreementVersion,
+            AgreementAcceptedAtUtc = now
+        };
         var session = new GuestSession { SessionId = Guid.NewGuid(), GuestId = guest.GuestId,
             TokenHash = Hash(token), CreatedAtUtc = now, ExpiresAtUtc = now.Add(SessionLifetime) };
         db.GuestAccounts.Add(guest);
@@ -54,7 +64,10 @@ public sealed class GuestService(AranDbContext db, TimeProvider clock)
         var hash = Hash(token);
         var now = Now;
         return await db.GuestSessions.AsNoTracking().Where(x => x.TokenHash == hash && x.RevokedAtUtc == null && x.ExpiresAtUtc > now)
-            .Where(x => db.GuestAccounts.Any(g => g.GuestId == x.GuestId && g.ConvertedUserId == null))
+            .Where(x => db.GuestAccounts.Any(g => g.GuestId == x.GuestId &&
+                g.ConvertedUserId == null &&
+                g.AgreementAcceptedAtUtc != null &&
+                g.AgreementVersion == AgreementVersion))
             .SingleOrDefaultAsync(ct) ?? throw InvalidSession();
     }
 

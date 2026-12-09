@@ -4,6 +4,8 @@ public sealed class GuestAccount
 {
     public Guid GuestId { get; set; }
     public DateTime CreatedAtUtc { get; set; }
+    public string? AgreementVersion { get; set; }
+    public DateTime? AgreementAcceptedAtUtc { get; set; }
     public int UsedRequests { get; set; }
     public long Version { get; set; }
     public Guid? ConvertedUserId { get; set; }

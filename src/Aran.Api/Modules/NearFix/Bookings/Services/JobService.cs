@@ -250,6 +250,6 @@ public sealed class JobService(AranDbContext db, ProviderAvailabilityStore provi
 
 public sealed class StartWorkOptions
 {
-    public int? ReminderAfterMinutes { get; set; } = 5;
-    public int? ExpiryAfterMinutes { get; set; } = 10;
+    public int? ReminderAfterMinutes { get; set; } = 10;
+    public int? ExpiryAfterMinutes { get; set; } = 15;
 }

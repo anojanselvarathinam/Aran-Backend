@@ -10,12 +10,15 @@ using Aran.Api.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Aran.Api.Modules.RescueLink.Relief;
 using Xunit;
 
 namespace Aran.UnitTests;
@@ -41,12 +44,17 @@ public sealed class GuestManagementTests : IDisposable
         .UseSqlite(c).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options);
     private Task<GuestQuotaResult> Accept(string token, string key, GuestRequestKind kind = GuestRequestKind.EligibleNonEmergency, string feature = "test-feature") =>
         service.AcceptAsync(token, key, feature, Fingerprint, kind, (_, _) => Task.FromResult(new GuestAcceptance(true, key)), default);
+    private static GuestCreateRequest Agreement() => new()
+    {
+        AgreementAccepted = true,
+        AgreementVersion = GuestService.AgreementVersion
+    };
 
     [Fact]
     public async Task CreatesUniqueGuestsAndStoresOnlyHashesAndRestoresWithoutUsage()
     {
-        var first = await service.CreateAsync(default);
-        var second = await service.CreateAsync(default);
+        var first = await service.CreateAsync(Agreement(), default);
+        var second = await service.CreateAsync(Agreement(), default);
         Assert.NotEqual(first.GuestId, second.GuestId);
         Assert.NotEqual(first.SessionToken, second.SessionToken);
         Assert.Equal("Guest", first.TokenType);
@@ -59,13 +67,29 @@ public sealed class GuestManagementTests : IDisposable
         Assert.Equal(new GuestUsageResponse(0, 3, false), restored.Usage);
     }
 
+    [Fact]
+    public async Task AgreementIsRequiredBeforeGuestIdentityCreation()
+    {
+        await Assert.ThrowsAsync<GuestRequestException>(() => service.CreateAsync(new GuestCreateRequest
+        {
+            AgreementAccepted = false,
+            AgreementVersion = GuestService.AgreementVersion
+        }, default));
+        await Assert.ThrowsAsync<GuestRequestException>(() => service.CreateAsync(new GuestCreateRequest
+        {
+            AgreementAccepted = true,
+            AgreementVersion = "outdated"
+        }, default));
+        Assert.Empty(await db.GuestAccounts.ToArrayAsync());
+    }
+
     [Theory]
     [InlineData("invalid")]
     [InlineData("expired")]
     [InlineData("revoked")]
     public async Task RejectsInactiveSessions(string mode)
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         if (mode == "expired") clock.Utc = clock.Utc.AddDays(31);
         if (mode == "revoked") await service.RevokeAsync(session.SessionToken, default);
         var token = mode == "invalid" ? "guest." + new string('F', 64) : session.SessionToken;
@@ -76,7 +100,7 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task QuotaIsSharedAcrossFeaturesAndRetriesRemainIdempotentAfterExhaustion()
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         for (var i = 1; i <= 3; i++)
         {
             var result = await Accept(session.SessionToken, $"request-{i}", feature: $"feature-{i}");
@@ -96,7 +120,7 @@ public sealed class GuestManagementTests : IDisposable
     [InlineData(GuestRequestKind.EssentialHumanitarian)]
     public async Task EmergencyAndHumanitarianRequestsRemainAcceptedAfterQuota(GuestRequestKind kind)
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         for (var i = 0; i < 3; i++) await Accept(session.SessionToken, i.ToString());
         var result = await Accept(session.SessionToken, "emergency", kind);
         Assert.True(result.Accepted);
@@ -104,12 +128,87 @@ public sealed class GuestManagementTests : IDisposable
         Assert.False((await db.GuestRequestUsage.SingleAsync(x => x.IdempotencyKey == "emergency")).CountsTowardQuota);
     }
 
+    [Fact]
+    public async Task GuestReliefIsOwnerScopedIdempotentAndQuotaExemptAfterLimit()
+    {
+        var session = await service.CreateAsync(Agreement(), default);
+        for (var index = 0; index < GuestService.MaximumRequests; index++)
+            await Accept(session.SessionToken, $"eligible-{index}");
+
+        var http = new DefaultHttpContext();
+        http.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("guest_id", session.GuestId.ToString())],
+            GuestAuthenticationHandler.SchemeName));
+        http.Request.Headers.Authorization = $"Guest {session.SessionToken}";
+        http.Request.Headers["Idempotency-Key"] = "essential-water-request-1";
+
+        var controller = new ReliefController(
+            db,
+            new ReliefWorkflowService(),
+            new ReliefRequestService(),
+            service)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        var dto = new ReliefRequestCreateDto
+        {
+            AffectedPersonCount = 4,
+            Urgency = ReliefUrgency.High,
+            LocationDescription = "Test location",
+            Items =
+            [
+                new ReliefItemDto("Drinking Water", "Water bottles", "bottle", 12)
+            ]
+        };
+
+        var created = Assert.IsType<CreatedAtActionResult>(
+            await controller.Create(dto, default));
+        var response = Assert.IsType<ReliefRequestUserResponseDto>(created.Value);
+        Assert.Null(response.OwnerId);
+        Assert.Single(response.Items);
+
+        var replay = Assert.IsType<OkObjectResult>(
+            await controller.Create(dto, default));
+        Assert.IsType<ReliefRequestUserResponseDto>(replay.Value);
+        Assert.Equal(1, await db.ReliefRequests.CountAsync(x => x.OwnerGuestId == session.GuestId));
+        Assert.Equal(GuestService.MaximumRequests,
+            await db.GuestAccounts.Where(x => x.GuestId == session.GuestId)
+                .Select(x => x.UsedRequests).SingleAsync());
+        var usage = await db.GuestRequestUsage.SingleAsync(
+            x => x.GuestId == session.GuestId && x.IdempotencyKey == "essential-water-request-1");
+        Assert.False(usage.CountsTowardQuota);
+
+        var owned = Assert.IsType<OkObjectResult>(
+            await controller.GetMineById(response.Id, default));
+        Assert.IsType<ReliefRequestUserResponseDto>(owned.Value);
+        http.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("guest_id", Guid.NewGuid().ToString())],
+            GuestAuthenticationHandler.SchemeName));
+        Assert.IsType<ForbidResult>(await controller.GetMineById(response.Id, default));
+        http.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("guest_id", session.GuestId.ToString())],
+            GuestAuthenticationHandler.SchemeName));
+
+        http.Request.Headers["Idempotency-Key"] = "non-essential-relief";
+        var nonEssential = new ReliefRequestCreateDto
+        {
+            AffectedPersonCount = 1,
+            Urgency = ReliefUrgency.Normal,
+            LocationDescription = "Test location",
+            Items = [new ReliefItemDto("Medical Supplies", "Bandages", "pack", 1)]
+        };
+        var forbidden = Assert.IsType<ObjectResult>(
+            await controller.Create(nonEssential, default));
+        Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+        Assert.Equal(1, await db.ReliefRequests.CountAsync(x => x.OwnerGuestId == session.GuestId));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task FailedAcceptanceRollsBackBothFeatureWritesAndQuota(bool throws)
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         async Task<GuestAcceptance> Reject(AranDbContext context, CancellationToken ct)
         {
             context.GuestLocations.Add(new() { LocationId = Guid.NewGuid(), GuestId = session.GuestId, RequestReference = Guid.NewGuid(), CapturedAtUtc = clock.Utc.UtcDateTime, ReceivedAtUtc = clock.Utc.UtcDateTime });
@@ -128,7 +227,7 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task ConcurrentIndependentContextsAcceptExactlyThreeRequests()
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         using var start = new ManualResetEventSlim();
         var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(async () => {
             using var c = new SqliteConnection(connection.ConnectionString);
@@ -152,7 +251,7 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task ConcurrentRetriesWriteOneAcceptedRequest()
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         var calls = 0;
         using var start = new ManualResetEventSlim();
         var tasks = Enumerable.Range(0, 4).Select(_ => Task.Run(async () => {
@@ -179,8 +278,8 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task LocationOwnershipComesFromSessionAndDoesNotConsumeQuota()
     {
-        var first = await service.CreateAsync(default);
-        var other = await service.CreateAsync(default);
+        var first = await service.CreateAsync(Agreement(), default);
+        var other = await service.CreateAsync(Agreement(), default);
         var reference = Guid.NewGuid();
         var result = await service.SaveLocationAsync(first.SessionToken, Location(reference), default);
         var retry = await service.SaveLocationAsync(first.SessionToken, Location(reference), default);
@@ -201,7 +300,7 @@ public sealed class GuestManagementTests : IDisposable
     [InlineData(double.NaN, 0, 1, 0)]
     public async Task RejectsInvalidLocations(double lat, double lon, double accuracy, int hours)
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         var request = new GuestLocationRequest { RequestReference = Guid.NewGuid(), Latitude = lat, Longitude = lon, AccuracyMeters = accuracy, CapturedAt = clock.Utc.AddHours(hours) };
         Assert.Equal(400, (await Assert.ThrowsAsync<GuestRequestException>(() => service.SaveLocationAsync(session.SessionToken, request, default))).Status);
         Assert.Empty(await db.GuestLocations.ToArrayAsync());
@@ -225,7 +324,7 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task ConversionLinksHistoryWithoutChangingRolesAndRevokesAllGuestSessions()
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         await Accept(session.SessionToken, "history");
         await service.SaveLocationAsync(session.SessionToken, Location(), default);
         var registered = await Registered();
@@ -251,7 +350,7 @@ public sealed class GuestManagementTests : IDisposable
     [InlineData("guest", 401)]
     public async Task ConversionRejectsUnauthorizedAccounts(string mode, int status)
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         var registered = await Registered(mode != "unverified", mode == "inactive" ? "inactive" : "active");
         var principal = registered.Principal;
         if (mode == "anonymous") principal = new();
@@ -265,7 +364,7 @@ public sealed class GuestManagementTests : IDisposable
     [Fact]
     public async Task GuestSchemeCannotAuthenticateRegisteredOrPrivilegedRoutes()
     {
-        var session = await service.CreateAsync(default);
+        var session = await service.CreateAsync(Agreement(), default);
         using var host = await new HostBuilder().ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services => {
             services.AddRouting(); services.AddLogging(); services.AddSingleton(service);
             services.AddAuthentication("Bearer").AddJwtBearer("Bearer", _ => { })
@@ -307,7 +406,11 @@ public sealed class GuestManagementTests : IDisposable
             app.UseEndpoints(endpoints => endpoints.MapControllers());
         })).StartAsync();
         var client = host.GetTestClient();
-        var response = await client.PostAsync("/api/guests/session", null);
+        var response = await client.PostAsJsonAsync("/api/guests/session", new GuestCreateRequest
+        {
+            AgreementAccepted = true,
+            AgreementVersion = GuestService.AgreementVersion
+        });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         Assert.True(response.Headers.CacheControl!.NoStore);
         var session = (await response.Content.ReadFromJsonAsync<GuestSessionResponse>())!;

@@ -13,6 +13,7 @@ internal static class GuestConfiguration
             t.HasCheckConstraint("guest_conversion_pair", "(converted_user_id IS NULL) = (converted_at_utc IS NULL)");
         });
         guest.HasKey(x => x.GuestId);
+        guest.Property(x => x.AgreementVersion).HasMaxLength(32);
         guest.Property(x => x.Version).IsConcurrencyToken();
         guest.HasOne<User>().WithMany().HasForeignKey(x => x.ConvertedUserId).OnDelete(DeleteBehavior.Restrict);
         guest.HasIndex(x => x.ConvertedUserId).HasDatabaseName("ix_guest_accounts_converted_user");

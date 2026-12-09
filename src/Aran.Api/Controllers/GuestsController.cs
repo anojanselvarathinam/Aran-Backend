@@ -17,8 +17,8 @@ public sealed class GuestsController(GuestService guests, MobileSessionService m
     [AllowAnonymous]
     [EnableRateLimiting("registration")]
     [ProducesResponseType<GuestSessionResponse>(201)]
-    public async Task<IActionResult> Create(CancellationToken ct) =>
-        StatusCode(201, await guests.CreateAsync(ct));
+    public async Task<IActionResult> Create(GuestCreateRequest request, CancellationToken ct)
+        => await RunCreate(async () => await guests.CreateAsync(request, ct));
 
     [HttpGet("me")]
     [Authorize(AuthenticationSchemes = GuestAuthenticationHandler.SchemeName)]
@@ -43,6 +43,11 @@ public sealed class GuestsController(GuestService guests, MobileSessionService m
         Run(async () => await guests.ConvertAsync(request.GuestToken, User, mobile, ct));
 
     private string Token => GuestAuthenticationHandler.ReadToken(Request);
+    private async Task<IActionResult> RunCreate(Func<Task<GuestSessionResponse>> action)
+    {
+        try { return StatusCode(201, await action()); }
+        catch (GuestRequestException error) { return Problem(statusCode: error.Status, title: error.Message); }
+    }
     private async Task<IActionResult> Run(Func<Task<object>> action)
     {
         try { return Ok(await action()); }

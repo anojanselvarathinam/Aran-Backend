@@ -29,7 +29,7 @@ public class ReliefOwnershipTests
     public void ApplyCorrection_AllowsOwnerOnlyWhileSubmittedOrUnderReview()
     {
         var entity = Request("owner-1", ReliefRequestStatus.Submitted);
-        Assert.Null(_service.ApplyCorrection(entity, Correction(), "owner-1", DateTimeOffset.UtcNow));
+        Assert.Null(_service.ApplyCorrection(entity, Correction(), "owner-1", null, DateTimeOffset.UtcNow));
         Assert.Equal(3, entity.AffectedPersonCount);
         Assert.Equal(ReliefUrgency.High, entity.Urgency);
     }
@@ -38,10 +38,33 @@ public class ReliefOwnershipTests
     public void ApplyCorrection_RejectsCrossUserAndFinalStatuses()
     {
         var entity = Request("owner-1", ReliefRequestStatus.Submitted);
-        Assert.Equal("forbidden", _service.ApplyCorrection(entity, Correction(), "other-user", DateTimeOffset.UtcNow));
+        Assert.Equal("forbidden", _service.ApplyCorrection(entity, Correction(), "other-user", null, DateTimeOffset.UtcNow));
 
         entity.Status = ReliefRequestStatus.Approved;
-        Assert.Equal("conflict", _service.ApplyCorrection(entity, Correction(), "owner-1", DateTimeOffset.UtcNow));
+        Assert.Equal("conflict", _service.ApplyCorrection(entity, Correction(), "owner-1", null, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public void ApplyCorrection_UsesGuestOwnerWithoutCrossingOwnershipBoundary()
+    {
+        var guestId = Guid.NewGuid();
+        var entity = new ReliefRequest
+        {
+            OwnerGuestId = guestId,
+            AffectedPersonCount = 2,
+            Urgency = ReliefUrgency.Normal,
+            LocationDescription = "Town",
+            Status = ReliefRequestStatus.Submitted
+        };
+
+        Assert.Null(_service.ApplyCorrection(entity, Correction(), null, guestId, DateTimeOffset.UtcNow));
+        Assert.Equal(3, entity.AffectedPersonCount);
+        Assert.Equal(
+            "forbidden",
+            _service.ApplyCorrection(entity, Correction(), null, Guid.NewGuid(), DateTimeOffset.UtcNow));
+        Assert.Equal(
+            "forbidden",
+            _service.ApplyCorrection(entity, Correction(), "registered-user", null, DateTimeOffset.UtcNow));
     }
 
     [Fact]

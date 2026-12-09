@@ -54,7 +54,7 @@ public class ReliefSubmissionTests
     public void CreateRequest_SeedsOwnerSubmittedHistoryAndItems()
     {
         var now = DateTimeOffset.Parse("2026-03-01T00:00:00Z");
-        var e = _service.CreateRequest(ValidDto(), "user-42", now);
+        var e = _service.CreateRequest(ValidDto(), "user-42", null, now);
 
         Assert.Equal("user-42", e.OwnerId);
         Assert.Equal(ReliefRequestStatus.Submitted, e.Status);

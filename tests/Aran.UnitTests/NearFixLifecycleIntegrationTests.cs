@@ -17,6 +17,40 @@ public sealed partial class NearFixBookingTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
+    [Fact]
+    public async Task ArrivalFollowUpIsGeneratedOnceAtOneHour()
+    {
+        var job = await AcceptedJobAsync();
+        var now = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+        var report = new ArrivalReport
+        {
+            ReportId = Guid.NewGuid(),
+            JobId = job.JobId,
+            Latitude = 6.9271,
+            Longitude = 79.8612,
+            ReportedAtUtc = now.UtcDateTime.AddMinutes(-61),
+            Status = ArrivalStatuses.Pending
+        };
+        _db.ArrivalReports.Add(report);
+        await _db.SaveChangesAsync();
+        var clock = new FixedClock(now);
+        var processor = new NearFixLifecycleProcessor(
+            _db,
+            new ProviderAvailabilityStore(_db),
+            new NotificationService(_db, clock, _http),
+            clock,
+            Options.Create(new NearFixLifecycleOptions { Enabled = true }));
+
+        await processor.ProcessBatchAsync(default);
+        await processor.ProcessBatchAsync(default);
+
+        Assert.Single(await _db.Notifications.AsNoTracking().Where(x =>
+            x.UserId == _providerUser &&
+            x.NotificationType == NotificationType.NearFixStartReminder &&
+            x.ReferenceId == job.JobId &&
+            x.EventId == report.ReportId).ToArrayAsync());
+    }
+
     [Theory]
     [InlineData(BookingTypes.Advance, 2880, 120, 105)]
     [InlineData(BookingTypes.SameDay, 20, 20, 15)]

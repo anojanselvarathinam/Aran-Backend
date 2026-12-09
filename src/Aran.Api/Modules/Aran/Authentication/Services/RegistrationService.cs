@@ -19,9 +19,7 @@ public sealed class RegistrationService : IRegistrationService
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["normal_user"] = "pending",
-            ["service_provider"] = "pending",
-            ["donor"] = "pending",
-            ["volunteer"] = "pending"
+            ["service_provider"] = "pending"
         };
 
     // Actual Supabase PostgreSQL unique constraint name
@@ -76,10 +74,12 @@ public sealed class RegistrationService : IRegistrationService
                 RegistrationResultKind.Conflict);
         }
 
+        var assignedRoleCode = request.Role == "service_provider" ? "normal_user" : request.Role;
         var role = await _dbContext.Roles
             .AsNoTracking()
             .SingleOrDefaultAsync(
-                existingRole => existingRole.RoleCode == request.Role,
+                existingRole => existingRole.RoleCode == assignedRoleCode &&
+                    (assignedRoleCode != "normal_user" || existingRole.Scope == "shared"),
                 cancellationToken);
 
         if (role is null)
@@ -221,7 +221,8 @@ public sealed class RegistrationService : IRegistrationService
         challenge.ConsumedAt = DateTimeOffset.UtcNow;
         var roleCodes = await _dbContext.UserRoles.Where(x => x.UserId == user.UserId)
             .Select(x => x.Role.RoleCode).ToArrayAsync(cancellationToken);
-        if (roleCodes.Contains("normal_user") || roleCodes.Contains("donor")) user.AccountStatus = "active";
+        if (roleCodes.Contains("normal_user") || roleCodes.Contains("donor") || roleCodes.Contains("service_provider"))
+            user.AccountStatus = "active";
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;

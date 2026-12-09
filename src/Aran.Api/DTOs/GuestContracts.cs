@@ -8,6 +8,12 @@ public sealed record GuestMeResponse(Guid GuestId, DateTime ExpiresAtUtc, GuestU
 public sealed record GuestLocationResponse(Guid LocationId, Guid RequestReference, DateTime ReceivedAtUtc);
 public sealed record GuestConversionResponse(Guid GuestId, Guid UserId);
 
+public sealed class GuestCreateRequest
+{
+    [Required] public bool AgreementAccepted { get; init; }
+    [Required, StringLength(32)] public string AgreementVersion { get; init; } = "";
+}
+
 public sealed class GuestConvertRequest
 {
     [Required, StringLength(128)] public string GuestToken { get; init; } = "";

@@ -8,9 +8,10 @@ public static class ComplaintCategories
     public const string FraudReport = "FraudReport";
     public const string TechnicalIssue = "TechnicalIssue";
     public const string AccountIssue = "AccountIssue";
+    public const string WorkStartExpiry = "WorkStartExpiry";
     public const string Other = "Other";
     public static bool Valid(string? value) => value is PaymentIssue or CommissionIssue
-        or UserBehaviour or FraudReport or TechnicalIssue or AccountIssue or Other;
+        or UserBehaviour or FraudReport or TechnicalIssue or AccountIssue or WorkStartExpiry or Other;
 }
 
 public static class ComplaintStatuses

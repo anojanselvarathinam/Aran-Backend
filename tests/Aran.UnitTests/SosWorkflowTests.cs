@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using System.ComponentModel.DataAnnotations;
+using Aran.Api.DTOs;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
@@ -75,7 +76,11 @@ public sealed class SosWorkflowTests : IDisposable
     [Fact]
     public async Task GuestSosWorksAfterThreeEligibleRequestsWithoutConsumingQuota()
     {
-        var guest = await _guests.CreateAsync(default);
+        var guest = await _guests.CreateAsync(new GuestCreateRequest
+        {
+            AgreementAccepted = true,
+            AgreementVersion = GuestService.AgreementVersion
+        }, default);
         for (var i = 0; i < 3; i++)
             await _guests.AcceptAsync(guest.SessionToken, $"eligible-{i}", "eligible", new string('A', 64), GuestRequestKind.EligibleNonEmergency,
                 (_, _) => Task.FromResult(new GuestAcceptance(true, $"eligible-{i}")), default);

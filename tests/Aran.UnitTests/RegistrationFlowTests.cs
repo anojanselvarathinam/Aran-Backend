@@ -31,6 +31,7 @@ public sealed class RegistrationFlowTests : IDisposable
             .UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands).Options);
         _db.Database.EnsureCreated();
         _db.Roles.Add(new Role { RoleCode = "normal_user", Scope = "shared" });
+        _db.Roles.Add(new Role { RoleCode = "service_provider", Scope = "nearfix" });
         _db.SaveChanges();
         _otp = new EmailOtpService(Options.Create(new OtpOptions { HashingKey = Convert.ToBase64String(new byte[32].Select((_, i) => (byte)(i + 1)).ToArray()) }));
         _service = new RegistrationService(_db, _passwords, _otp, _sender, NullLogger<RegistrationService>.Instance);
@@ -161,6 +162,81 @@ public sealed class RegistrationFlowTests : IDisposable
         Assert.Equal(RegistrationResultKind.InvalidRole, (await _service.RegisterAsync(admin, default)).Kind);
     }
 
+    [Theory]
+    [InlineData("donor")]
+    [InlineData("volunteer")]
+    [InlineData("admin")]
+    public async Task DonorVolunteerAndAdminRolesAreNotPubliclyRegistrable(string roleCode)
+    {
+        var request = new RegisterRequest
+        {
+            Email = $"{roleCode}@example.com",
+            Password = "ValidPassword123!",
+            DisplayName = "Invalid Public Role",
+            Role = roleCode,
+            MobileNumber = "0771234567",
+            AcceptTerms = true,
+            AcceptPrivacy = true
+        };
+
+        Assert.Equal(RegistrationResultKind.InvalidRole, (await _service.RegisterAsync(request, default)).Kind);
+    }
+
+    [Fact]
+    public async Task ProviderOtpActivatesAccountWithoutGrantingProviderRole()
+    {
+        var request = new RegisterRequest
+        {
+            Email = "provider@example.com",
+            Password = "ValidPassword123!",
+            DisplayName = "Provider Applicant",
+            Role = "service_provider",
+            MobileNumber = "0771234567",
+            AcceptTerms = true,
+            AcceptPrivacy = true
+        };
+
+        var result = await _service.RegisterAsync(request, default);
+        Assert.Equal(RegistrationResultKind.Created, result.Kind);
+
+        _db.ChangeTracker.Clear();
+        var challenge = await _db.RegistrationOtpChallenges.SingleAsync();
+        Assert.NotNull(_sender.Code);
+        Assert.NotNull(challenge.SentAt);
+        var provider = await _db.Users.SingleAsync(x => x.NormalizedLoginIdentifier == "provider@example.com");
+        Assert.True(_otp.VerifyRegistration(provider.UserId, _sender.Code!, challenge.OtpHash));
+        Assert.True(await _service.VerifyOtpAsync("provider@example.com", _sender.Code!, default));
+        _db.ChangeTracker.Clear();
+
+        var user = await _db.Users.Include(x => x.UserRoles).ThenInclude(x => x.Role)
+            .SingleAsync(x => x.NormalizedLoginIdentifier == "provider@example.com");
+        Assert.Equal("active", user.AccountStatus);
+        Assert.Contains(user.UserRoles, assignment => assignment.Role.RoleCode == "normal_user");
+        Assert.DoesNotContain(user.UserRoles, assignment => assignment.Role.RoleCode == "service_provider");
+
+        var providerRole = await _db.Roles.SingleAsync(x => x.RoleCode == "service_provider");
+        _db.RoleApplications.Add(new RoleApplication
+        {
+            ApplicationId = Guid.NewGuid(),
+            UserId = user.UserId,
+            RoleId = providerRole.RoleId,
+            Role = providerRole,
+            Reason = "Provider application",
+            Status = RoleApplicationStatus.Pending,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        Assert.Equal(LoginResultKind.AuthenticationFailed, (await new LoginService(_db, _passwords)
+            .LoginAsync(new LoginRequest
+            {
+                Email = "provider@example.com",
+                Password = "ValidPassword123!"
+            }, default)).Kind);
+    }
+
     [Fact]
     public async Task CorrectOtpActivatesOnceAndAllowsPasswordLogin()
     {
@@ -199,7 +275,7 @@ public sealed class RegistrationFlowTests : IDisposable
         var user = new User { LoginIdentifier = "old@example.com", NormalizedLoginIdentifier = "old@example.com", AccountStatus = "active" };
         user.Credential = new UserCredential { User = user, PasswordHash = _passwords.HashPassword("ValidPassword123!") };
         user.Profile = new UserProfile { User = user, DisplayName = "Existing" };
-        user.UserRoles.Add(new UserRole { User = user, RoleId = _db.Roles.Single().RoleId });
+        user.UserRoles.Add(new UserRole { User = user, RoleId = _db.Roles.Single(x => x.RoleCode == "normal_user").RoleId });
         _db.Users.Add(user); await _db.SaveChangesAsync(); _db.ChangeTracker.Clear();
         Assert.Equal(LoginResultKind.Authenticated, (await new LoginService(_db, _passwords)
             .LoginAsync(new LoginRequest { Email = "old@example.com", Password = "ValidPassword123!" }, default)).Kind);

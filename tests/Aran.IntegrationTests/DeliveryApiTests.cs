@@ -174,17 +174,9 @@ public sealed class DeliveryApiTests : IClassFixture<RescueLinkWebApplicationFac
         using var created = JsonDocument.Parse(await (await donor.GetAsync($"/api/rescuelink/deliveries/{id}")).Content.ReadAsStringAsync());
         var itemId = created.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid();
         var pickup = new { items = new[] { new { deliveryItemId = itemId, pickedUpQuantity = 2m } } };
-        Assert.Equal(HttpStatusCode.OK, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", pickup)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", pickup)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.InTransit })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotImplemented, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", pickup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotImplemented, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", pickup)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.InTransit })).StatusCode);
-        var awaiting = await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.AwaitingConfirmation });
-        Assert.Equal(HttpStatusCode.OK, awaiting.StatusCode);
-        using var result = JsonDocument.Parse(await awaiting.Content.ReadAsStringAsync());
-        Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("completedAtUtc").ValueKind);
-        Assert.Equal((int)DeliveryStatus.AwaitingConfirmation, result.RootElement.GetProperty("status").GetInt32());
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.Delivered })).StatusCode);
     }
 
     [Fact]
@@ -196,9 +188,10 @@ public sealed class DeliveryApiTests : IClassFixture<RescueLinkWebApplicationFac
         await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/acceptance", new { accept = true });
         using var initial = JsonDocument.Parse(await (await donor.GetAsync($"/api/rescuelink/deliveries/{id}")).Content.ReadAsStringAsync());
         var itemId = initial.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid();
-        await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", new { items = new[] { new { deliveryItemId = itemId, pickedUpQuantity = 2m } } });
-        await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.InTransit });
-        await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.AwaitingConfirmation });
+        Assert.Equal(HttpStatusCode.NotImplemented,
+            (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", new { items = new[] { new { deliveryItemId = itemId, pickedUpQuantity = 2m } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/status", new { status = (int)DeliveryStatus.InTransit })).StatusCode);
         var before = (await _factory.InventoryRepository.GetInventoryItemsByHubIdAsync(hub.Id)).Sum(x => x.AvailableQuantity);
         var receipt = await donor.PostAsJsonAsync($"/api/rescuelink/deliveries/{id}/confirmation", new
         {
@@ -208,7 +201,7 @@ public sealed class DeliveryApiTests : IClassFixture<RescueLinkWebApplicationFac
         Assert.Equal(HttpStatusCode.NotImplemented, receipt.StatusCode);
         var afterDelivery = await donor.GetAsync($"/api/rescuelink/deliveries/{id}");
         using var after = JsonDocument.Parse(await afterDelivery.Content.ReadAsStringAsync());
-        Assert.Equal((int)DeliveryStatus.AwaitingConfirmation, after.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal((int)DeliveryStatus.Accepted, after.RootElement.GetProperty("status").GetInt32());
         Assert.Equal(JsonValueKind.Null, after.RootElement.GetProperty("completedAtUtc").ValueKind);
         Assert.Empty(after.RootElement.GetProperty("confirmations").EnumerateArray());
         Assert.Equal(before, (await _factory.InventoryRepository.GetInventoryItemsByHubIdAsync(hub.Id)).Sum(x => x.AvailableQuantity));
@@ -222,7 +215,7 @@ public sealed class DeliveryApiTests : IClassFixture<RescueLinkWebApplicationFac
         var donor = Client(Token(donorId, "donor"));
         Assert.Equal(HttpStatusCode.BadRequest,
             (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/acceptance", new { accept = false })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden,
+        Assert.Equal(HttpStatusCode.NotImplemented,
             (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/pickup", new { items = new[] { new { deliveryItemId = Guid.NewGuid(), pickedUpQuantity = 1m } } })).StatusCode);
         Assert.Equal(HttpStatusCode.OK,
             (await donor.PatchAsJsonAsync($"/api/rescuelink/deliveries/{id}/acceptance", new { accept = true })).StatusCode);
@@ -298,7 +291,17 @@ public sealed class DeliveryApiTests : IClassFixture<RescueLinkWebApplicationFac
     private string Token(Guid subject, params string[] roles)
     {
         using var scope = _factory.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>().CreateAccessToken(subject, roles);
+        var issuer = scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>();
+        var isAdmin = roles.Any(r => r.Equals("admin", StringComparison.OrdinalIgnoreCase));
+        if (isAdmin)
+        {
+            var sid = Guid.NewGuid();
+            _factory.EnsureAdminPrincipal(subject, sid);
+            return issuer.CreateAccessToken(subject, roles, adminSessionId: sid);
+        }
+        var msid = Guid.NewGuid();
+        _factory.EnsureMobilePrincipal(subject, msid, roles);
+        return issuer.CreateAccessToken(subject, roles, mobileSessionId: msid);
     }
 }
 

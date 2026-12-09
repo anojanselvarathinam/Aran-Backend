@@ -12,7 +12,9 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace Aran.Api.Services;
 
 public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
-    IHttpContextAccessor httpContext, IAuthorizationService authorization)
+    IHttpContextAccessor httpContext, IAuthorizationService authorization,
+    IEmailSender? emailSender = null,
+    ILogger<RoleApplicationService>? logger = null)
     : IRoleApplicationService, IRoleApplicationReviewService
 {
     private static readonly Expression<Func<RoleApplication, AdminRoleApplicationResponse>> Projection = x =>
@@ -140,7 +142,7 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         Validate(request);
         if (!approve && string.IsNullOrWhiteSpace(request.ReviewNotes))
             throw new ValidationException("Applicant-visible review notes are required for rejection.");
-        return await InTransactionAsync(async () =>
+        var result = await InTransactionAsync(async () =>
         {
             // JWT policy alone is insufficient for mutations: recheck the persisted account
             // and admin/shared assignment in the same serializable transaction as the review.
@@ -190,6 +192,48 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             }
             return await DetailAsync(id, cancellationToken);
         }, cancellationToken);
+        await SendDecisionEmailAsync(result, approve, request.ReviewNotes, cancellationToken);
+        return result;
+    }
+
+    private async Task SendDecisionEmailAsync(
+        AdminRoleApplicationResponse application,
+        bool approved,
+        string? reviewNotes,
+        CancellationToken cancellationToken)
+    {
+        if (emailSender is null)
+        {
+            return;
+        }
+
+        var recipient = await db.Users.AsNoTracking()
+            .Where(user => user.UserId == application.UserId)
+            .Select(user => user.LoginIdentifier)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(recipient))
+        {
+            logger?.LogWarning("Provider application decision notification could not find applicant {ApplicationId}.", application.ApplicationId);
+            return;
+        }
+
+        var subject = approved
+            ? "Your ARAN service provider application was approved"
+            : "Your ARAN service provider application was not approved";
+        var body = approved
+            ? "Your application has been approved. You can now log in to ARAN and complete provider activation."
+            : $"Your application was not approved.{(string.IsNullOrWhiteSpace(reviewNotes) ? "" : $" Applicant-facing reason: {reviewNotes.Trim()}")}";
+
+        try
+        {
+            await emailSender.SendEmailAsync(recipient, subject, body, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning(exception,
+                "Provider application decision email failed after decision {ApplicationId} was saved.",
+                application.ApplicationId);
+        }
     }
 
     private async Task<T> InTransactionAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)

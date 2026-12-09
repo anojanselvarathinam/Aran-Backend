@@ -1,5 +1,10 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Globalization;
+using System.Text;
+using System.Data;
+using Aran.Api.Configuration;
 using Aran.Api.Common;
 using Aran.Api.Infrastructure.Auditing;
 using Aran.Api.Infrastructure.Persistence;
@@ -7,6 +12,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Aran.Api.Modules.RescueLink.Donations;
+using Microsoft.Extensions.Options;
 
 namespace Aran.Api.Modules.RescueLink.Relief;
 
@@ -18,7 +24,8 @@ public sealed class DeliveryService(
     IHttpContextAccessor httpContextAccessor,
     IAuthorizationService authorization,
     IModuleAudit audit,
-    TimeProvider clock) : IDeliveryService
+    TimeProvider clock,
+    IOptions<OtpOptions> otpOptions) : IDeliveryService
 {
     private const string AdminPolicy = "SharedAdmin";
     private const string DonorPolicy = "RescueLinkDonor";
@@ -125,23 +132,9 @@ public sealed class DeliveryService(
     public async Task<DeliveryResponse> ConfirmPickupAsync(Guid deliveryId, DeliveryPickupRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default)
     {
         EnsureId(deliveryId, nameof(deliveryId)); ArgumentNullException.ThrowIfNull(request);
-        await RequireAnyActorPolicyAsync(trustedActorUserId, [DonorPolicy, VolunteerPolicy], cancellationToken);
-        ValidateWholeRequest(request);
-        var delivery = await RequiredDeliveryAsync(deliveryId, cancellationToken);
-        var assignment = await repository.GetActiveAssignmentAsync(deliveryId, cancellationToken)
-            ?? throw new InvalidOperationException("Pickup requires an accepted assignment.");
-        await RequireSupportedDonorAssignmentAsync(delivery, assignment, trustedActorUserId, cancellationToken);
-        var expectedStatus = delivery.Status;
-        var expectedUpdatedAt = ValidateExpectedTimestamp(delivery.UpdatedAtUtc);
-        var timestamp = NextUtcTimestamp(expectedUpdatedAt);
-        ConfirmPickup(delivery, request,
-            new TrustedAssignmentActor(trustedActorUserId, delivery.Id, assignment.Id, RouteEligible: true), timestamp);
-        var changedIds = request.Items!.Select(x => x.DeliveryItemId!.Value).ToHashSet();
-        var changedItems = delivery.Items.Where(x => changedIds.Contains(x.Id)).ToArray();
-        await repository.SavePickupAtomicallyAsync(delivery.Id, changedItems, timestamp, delivery.StatusHistory.Last(),
-            expectedStatus, expectedUpdatedAt, cancellationToken);
-        audit.Record("RescueLink.Delivery", "pickup_recorded", trustedActorUserId.ToString("D"), delivery.Id.ToString("D"));
-        return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+        await RequireAuthenticatedActorAsync(trustedActorUserId, cancellationToken);
+        throw new NotSupportedException(
+            "Legacy pickup recording is disabled. Use the server-issued pickup credential verification route.");
     }
 
     public async Task<DeliveryResponse> UpdateDeliveryStatusAsync(Guid deliveryId, UpdateDeliveryStatusRequest request, Guid trustedActorUserId, CancellationToken cancellationToken = default)
@@ -163,6 +156,196 @@ public sealed class DeliveryService(
             expectedStatus, expectedUpdatedAt, cancellationToken);
         audit.Record("RescueLink.Delivery", "delivery_status_advanced", trustedActorUserId.ToString("D"), delivery.Id.ToString("D"));
         return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+    }
+
+    public async Task<PickupCredentialResponse> IssuePickupCredentialAsync(Guid deliveryId, Guid trustedDonorUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId));
+        await RequireActorAsync(trustedDonorUserId, DonorPolicy, cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+        var delivery = await db.ReliefDeliveries.Include(x => x.Assignments).Include(x => x.Items)
+            .SingleOrDefaultAsync(x => x.Id == deliveryId, cancellationToken)
+            ?? throw new KeyNotFoundException("Delivery was not found.");
+        var assignment = delivery.Assignments.SingleOrDefault(x =>
+            x.Status == DeliveryAssignmentStatus.Accepted
+            && x.AssignedActorUserId == trustedDonorUserId
+            && x.ActorType == DeliveryActorType.Donor)
+            ?? throw new UnauthorizedAccessException("The donor must have an accepted assignment for this delivery.");
+        if (delivery.Status != DeliveryStatus.Accepted)
+            throw new InvalidOperationException("Pickup credentials require an accepted delivery.");
+        if (delivery.DonationId is not Guid donationId)
+            throw new UnauthorizedAccessException("Pickup credentials require a source donation.");
+        var donation = await donations.GetByIdAsync(donationId, cancellationToken)
+            ?? throw new KeyNotFoundException("Source donation was not found.");
+        if (donation.DonorUserId != trustedDonorUserId)
+            throw new UnauthorizedAccessException("Only the verified source donor may issue pickup credentials.");
+
+        var now = CurrentUtcTimestamp();
+        var active = await db.PickupCredentials.Where(x =>
+            x.DeliveryId == deliveryId && x.Purpose == "pickup"
+            && x.ConsumedAtUtc == null).ToListAsync(cancellationToken);
+        if (active.Any(x => now < x.ReissueAvailableAtUtc))
+            throw new InvalidOperationException("Pickup credentials cannot be reissued during the cooldown.");
+        foreach (var previous in active)
+            previous.ConsumedAtUtc = now;
+
+        var qrToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var otp = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+        var expires = now.AddMinutes(5);
+        var credential = new PickupCredential
+        {
+            DeliveryId = deliveryId,
+            DonationId = donationId,
+            AssignmentId = assignment.Id,
+            IssuedToUserId = trustedDonorUserId,
+            Purpose = "pickup",
+            IssuedAtUtc = now,
+            ExpiresAtUtc = expires,
+            ReissueAvailableAtUtc = now.AddSeconds(60),
+            QrHash = ComputePickupHash(deliveryId, "qr", qrToken),
+            OtpHash = ComputePickupHash(deliveryId, "otp", otp)
+        };
+        db.PickupCredentials.Add(credential);
+        await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+
+        audit.Record("RescueLink.Delivery", "pickup_credentials_issued", trustedDonorUserId.ToString("D"), deliveryId.ToString("D"));
+        return new PickupCredentialResponse
+        {
+            DeliveryId = deliveryId,
+            QrPayload = $"RESCUELINK:PICKUP:{deliveryId:D}:{qrToken}",
+            Otp = otp,
+            ExpiresAtUtc = expires
+        };
+    }
+
+    public async Task<DeliveryResponse> VerifyPickupCredentialAsync(Guid deliveryId, VerifyPickupCredentialRequest request, Guid trustedVolunteerUserId, CancellationToken cancellationToken = default)
+    {
+        EnsureId(deliveryId, nameof(deliveryId));
+        ArgumentNullException.ThrowIfNull(request);
+        Validate(request);
+        ValidateWholeRequest(request.Items is null
+            ? new DeliveryPickupRequest { Items = [] }
+            : new DeliveryPickupRequest { Items = request.Items });
+        await RequireAuthenticatedActorAsync(trustedVolunteerUserId, cancellationToken);
+        if (!await IsAuthorizedAsync(VolunteerPolicy))
+            throw new UnauthorizedAccessException("An authorized volunteer is required.");
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+        var delivery = await db.ReliefDeliveries.Include(x => x.Assignments).Include(x => x.Items).Include(x => x.StatusHistory)
+            .SingleOrDefaultAsync(x => x.Id == deliveryId, cancellationToken)
+            ?? throw new KeyNotFoundException("Delivery was not found.");
+        var assignment = delivery.Assignments.SingleOrDefault(x =>
+            x.Status == DeliveryAssignmentStatus.Accepted
+            && x.AssignedActorUserId == trustedVolunteerUserId
+            && x.ActorType == DeliveryActorType.Volunteer)
+            ?? throw new UnauthorizedAccessException("The acting volunteer is not the accepted assigned volunteer.");
+        if (delivery.Status != DeliveryStatus.Accepted)
+            throw new InvalidOperationException("Pickup is only allowed after assignment acceptance.");
+
+        var credential = await db.PickupCredentials.Where(x =>
+            x.DeliveryId == deliveryId && x.Purpose == "pickup"
+            && x.AssignmentId == assignment.Id
+            && x.ConsumedAtUtc == null)
+            .OrderByDescending(x => x.IssuedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new UnauthorizedAccessException("No active pickup credential exists.");
+        var now = CurrentUtcTimestamp();
+        if (now >= credential.ExpiresAtUtc)
+            throw new ValidationException("The pickup credential has expired.");
+        if (credential.FailedAttempts >= 5)
+            throw new ValidationException("The pickup credential is locked after failed attempts.");
+
+        var credentialType = request.CredentialType.Trim().ToLowerInvariant();
+        var credentialValue = request.Credential.Trim();
+        var matches = credentialType == "qr"
+            ? FixedTimeEqual(ComputePickupHash(deliveryId, "qr", ExtractQrCredentialToken(credentialValue)), credential.QrHash)
+            : FixedTimeEqual(ComputePickupHash(deliveryId, "otp", credentialValue), credential.OtpHash);
+        if (!matches)
+        {
+            credential.FailedAttempts++;
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+            throw new ValidationException("Invalid pickup credential.");
+        }
+
+        var entries = request.Items ?? [];
+        if (entries.Any(x => x.DeliveryItemId is null || x.PickedUpQuantity <= 0))
+            throw new ValidationException("Invalid pickup quantities.");
+        foreach (var entry in entries)
+        {
+            var item = delivery.Items.SingleOrDefault(x => x.Id == entry.DeliveryItemId)
+                ?? throw new ValidationException("Unknown delivery item.");
+            if (item.PickedUpQuantity != 0 || entry.PickedUpQuantity > item.PlannedQuantity)
+                throw new ValidationException("Pickup quantities are invalid or already recorded.");
+            item.PickedUpQuantity = entry.PickedUpQuantity;
+        }
+        credential.ConsumedAtUtc = now;
+        credential.FailedAttempts = 0;
+        delivery.PickedUpAtUtc = now;
+        delivery.Status = DeliveryStatus.PickedUp;
+        delivery.UpdatedAtUtc = now;
+        delivery.StatusHistory.Add(new DeliveryStatusHistory
+        {
+            Id = Guid.NewGuid(),
+            DeliveryId = deliveryId,
+            PreviousStatus = DeliveryStatus.Accepted,
+            NewStatus = DeliveryStatus.PickedUp,
+            ActorUserId = trustedVolunteerUserId,
+            TimestampUtc = now
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        audit.Record("RescueLink.Delivery", "pickup_verified", trustedVolunteerUserId.ToString("D"), deliveryId.ToString("D"));
+        return ToResponse(await RequiredDeliveryAsync(deliveryId, cancellationToken));
+    }
+
+    private byte[] ComputePickupHash(Guid deliveryId, string credentialType, string credential)
+    {
+        var keyText = otpOptions.Value.HashingKey;
+        var key = DecodeOtpKey(keyText);
+        try
+        {
+            var domain = Encoding.ASCII.GetBytes($"Aran.Pickup.{credentialType}.v1");
+            var message = new byte[domain.Length + 16 + Encoding.UTF8.GetByteCount(credential)];
+            domain.CopyTo(message, 0);
+            deliveryId.TryWriteBytes(message.AsSpan(domain.Length, 16));
+            Encoding.UTF8.GetBytes(credential, 0, credential.Length, message, domain.Length + 16);
+            return HMACSHA256.HashData(key, message);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static byte[] DecodeOtpKey(string configuredKey)
+    {
+        if (string.IsNullOrWhiteSpace(configuredKey))
+            throw new InvalidOperationException("Otp:HashingKey is missing.");
+        var key = Convert.FromBase64String(configuredKey);
+        if (key.Length < 32)
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw new InvalidOperationException("Otp:HashingKey must contain at least 32 bytes.");
+        }
+        return key;
+    }
+
+    private static bool FixedTimeEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+        left.Length == 32 && right.Length == 32 && CryptographicOperations.FixedTimeEquals(left, right);
+
+    private static string ExtractQrCredentialToken(string credential)
+    {
+        const string prefix = "RESCUELINK:PICKUP:";
+        if (credential.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var separator = credential.LastIndexOf(':');
+            if (separator >= 0 && separator + 1 < credential.Length)
+                return credential[(separator + 1)..];
+        }
+        return credential;
     }
 
     public async Task<DeliveryResponse> ConfirmDeliveryReceiptAsync(Guid deliveryId, ConfirmDeliveryRequest request, Guid trustedReceivingActorUserId, CancellationToken cancellationToken = default)

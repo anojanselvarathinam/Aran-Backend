@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Aran.Api.Controllers;
 using Aran.Api.DTOs.Authentication;
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 
@@ -63,6 +64,18 @@ public sealed class LoginService : ILoginService
                 userRole.Role.RoleCode,
                 userRole.Role.Scope))
             .ToArray();
+
+        var hasPendingProviderApplication = await _dbContext.RoleApplications
+            .AsNoTracking()
+            .AnyAsync(application =>
+                application.UserId == user.UserId &&
+                application.Role.RoleCode == "service_provider" &&
+                application.Status == RoleApplicationStatus.Pending,
+                cancellationToken);
+        if (hasPendingProviderApplication)
+        {
+            return LoginResult.Failed();
+        }
 
         if (roles.Length == 0 || (adminPath && !roles.Any(role => role.RoleCode == "admin" && role.Scope == "shared")))
         {

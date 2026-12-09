@@ -19,8 +19,8 @@ public interface IReliefRequestService
     };
 
     string? ValidateSubmission(ReliefRequestCreateDto dto);
-    ReliefRequest CreateRequest(ReliefRequestCreateDto dto, string ownerId, DateTimeOffset now);
-    string? ApplyCorrection(ReliefRequest entity, ReliefRequestCorrectionDto dto, string actorId, DateTimeOffset now);
+    ReliefRequest CreateRequest(ReliefRequestCreateDto dto, string? ownerId, Guid? ownerGuestId, DateTimeOffset now);
+    string? ApplyCorrection(ReliefRequest entity, ReliefRequestCorrectionDto dto, string? actorId, Guid? actorGuestId, DateTimeOffset now);
 }
 
 public sealed class ReliefRequestService : IReliefRequestService
@@ -46,11 +46,16 @@ public sealed class ReliefRequestService : IReliefRequestService
         return null;
     }
 
-    public ReliefRequest CreateRequest(ReliefRequestCreateDto dto, string ownerId, DateTimeOffset now)
+    public ReliefRequest CreateRequest(ReliefRequestCreateDto dto, string? ownerId, Guid? ownerGuestId, DateTimeOffset now)
     {
+        if ((ownerId is null) == (ownerGuestId is null))
+            throw new ArgumentException("Exactly one Relief request owner is required.");
+
+        var ownerKey = ownerId ?? ownerGuestId!.Value.ToString("D");
         var e = new ReliefRequest
         {
             OwnerId = ownerId,
+            OwnerGuestId = ownerGuestId,
             AffectedPersonCount = dto.AffectedPersonCount,
             Urgency = dto.Urgency,
             LocationDescription = dto.LocationDescription,
@@ -73,7 +78,7 @@ public sealed class ReliefRequestService : IReliefRequestService
         e.StatusHistory.Add(new ReliefRequestStatusHistory
         {
             NewStatus = ReliefRequestStatus.Submitted,
-            ChangedBy = ownerId,
+            ChangedBy = ownerKey,
             Note = "Request submitted",
             ChangedAt = now
         });
@@ -81,9 +86,12 @@ public sealed class ReliefRequestService : IReliefRequestService
         return e;
     }
 
-    public string? ApplyCorrection(ReliefRequest entity, ReliefRequestCorrectionDto dto, string actorId, DateTimeOffset now)
+    public string? ApplyCorrection(ReliefRequest entity, ReliefRequestCorrectionDto dto, string? actorId, Guid? actorGuestId, DateTimeOffset now)
     {
-        if (entity.OwnerId != actorId)
+        var isOwner =
+            (actorId is not null && entity.OwnerId == actorId && entity.OwnerGuestId is null) ||
+            (actorGuestId is not null && entity.OwnerGuestId == actorGuestId && entity.OwnerId is null);
+        if (!isOwner)
             return "forbidden";
         if (entity.Status is not (ReliefRequestStatus.Submitted or ReliefRequestStatus.UnderReview))
             return "conflict";

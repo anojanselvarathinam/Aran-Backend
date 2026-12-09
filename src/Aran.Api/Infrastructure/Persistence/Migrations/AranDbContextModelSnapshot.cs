@@ -243,6 +243,15 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("guest_id");
 
+                    b.Property<DateTime?>("AgreementAcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("agreement_accepted_at_utc");
+
+                    b.Property<string>("AgreementVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("agreement_version");
+
                     b.Property<DateTime?>("ConvertedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("converted_at_utc");
@@ -4042,6 +4051,72 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.PickupCredential", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DonationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("IssuedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("IssuedToUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("OtpHash")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<byte[]>("QrHash")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("ReissueAvailableAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssignmentId");
+
+                    b.HasIndex("DonationId");
+
+                    b.HasIndex("IssuedToUserId");
+
+                    b.HasIndex("DeliveryId", "Purpose", "ConsumedAtUtc");
+
+                    b.ToTable("PickupCredentials", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PickupCredentials_FailedAttempts", "\"FailedAttempts\" BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("CK_PickupCredentials_Hashes", "octet_length(\"QrHash\") = 32 AND octet_length(\"OtpHash\") = 32");
+
+                            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" = 'pickup'");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4252,8 +4327,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<double?>("Longitude")
                         .HasColumnType("double precision");
 
+                    b.Property<Guid?>("OwnerGuestId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("OwnerId")
-                        .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
@@ -4268,11 +4345,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("OwnerGuestId", "CreatedAt");
+
                     b.HasIndex("OwnerId", "CreatedAt");
 
                     b.HasIndex("Status", "Urgency", "CreatedAt");
 
-                    b.ToTable("ReliefRequests");
+                    b.ToTable("ReliefRequests", t =>
+                        {
+                            t.HasCheckConstraint("CK_ReliefRequests_ExactlyOneOwner", "(\"OwnerId\" IS NOT NULL AND \"OwnerGuestId\" IS NULL) OR (\"OwnerId\" IS NULL AND \"OwnerGuestId\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequestItem", b =>
@@ -5855,6 +5937,33 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasConstraintName("FK_InventoryTransfers_SourceHub_Item");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.PickupCredential", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.DeliveryAssignment", null)
+                        .WithMany()
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", null)
+                        .WithMany()
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Donations.Donation", null)
+                        .WithMany()
+                        .HasForeignKey("DonationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("IssuedToUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefDelivery", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
@@ -5900,6 +6009,14 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasPrincipalKey("Id", "SourceReliefHubId", "DestinationReliefHubId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("FK_ReliefDeliveries_InventoryTransfer_Hubs");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.GuestAccount", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerGuestId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Relief.ReliefRequestItem", b =>
@@ -5970,35 +6087,6 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Shelter");
-                });
-
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
-                {
-                    b.Navigation("RefreshTokens");
-                });
-
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.Role", b =>
-                {
-                    b.Navigation("UserRoles");
-                });
-
-            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.User", b =>
-                {
-                    b.Navigation("Credential");
-
-                    b.Navigation("Profile");
-
-                    b.Navigation("UserRoles");
-                });
-
-            modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
-                {
-                    b.Navigation("Categories");
-                });
-
-            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.Quotation", b =>
-                {
-                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Sos.EmergencyContact", b =>
@@ -6072,6 +6160,11 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Providers.Provider", b =>
                 {
                     b.Navigation("Categories");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Quotations.Quotation", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation", b =>

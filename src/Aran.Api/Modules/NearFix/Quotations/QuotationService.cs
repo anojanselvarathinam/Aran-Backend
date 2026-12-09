@@ -27,12 +27,17 @@ public sealed class QuotationService(AranDbContext db, IHttpContextAccessor cont
             throw new QuotationProblem(403, "Only the assigned provider may submit a quotation.");
         if (booking.Status != BookingStatuses.Accepted)
             throw new QuotationProblem(409, "A quotation can only be submitted for an accepted booking.");
-        if (await db.Quotations.AnyAsync(x => x.BookingId == bookingId, ct))
-            throw new QuotationProblem(409, "A quotation has already been submitted for this booking.");
         var job = await db.Jobs.SingleOrDefaultAsync(x => x.BookingId == bookingId, ct)
             ?? throw new QuotationProblem(409, "The accepted booking has no authoritative job.");
         if (job.Status is not (JobStatuses.Pending or JobStatuses.InProgress))
             throw new QuotationProblem(409, "The job is not eligible for quotation.");
+        var existing = await db.Quotations.Include(x => x.Items)
+            .SingleOrDefaultAsync(x => x.BookingId == bookingId, ct);
+        if (existing is not null && existing.Status != QuotationStatuses.Rejected)
+            throw new QuotationProblem(409,
+                existing.Status == QuotationStatuses.AwaitingApproval
+                    ? "A quotation is already awaiting customer approval."
+                    : "An approved quotation can only be changed through a separately approved revision workflow.");
 
         if (request.Items is not { Length: > 0 })
             throw new QuotationProblem(400, "At least one quotation item is required.");
@@ -66,29 +71,41 @@ public sealed class QuotationService(AranDbContext db, IHttpContextAccessor cont
             });
         }
         var customerTotal = totals.Values.Sum();
-        var quotation = new Quotation
+        var quotation = existing ?? new Quotation
         {
             QuotationId = Guid.NewGuid(),
             BookingId = bookingId,
             JobId = job.JobId,
             ProviderId = booking.ProviderId,
             CustomerUserId = booking.CustomerUserId,
-            Status = QuotationStatuses.AwaitingApproval,
-            LabourTotalLkr = totals[QuotationItemTypes.Labour],
-            MaterialsTotalLkr = totals[QuotationItemTypes.Materials],
-            InspectionTotalLkr = totals[QuotationItemTypes.Inspection],
-            TravelTotalLkr = totals[QuotationItemTypes.Travel],
-            CustomerTotalLkr = customerTotal,
             SubmittedByUserId = actor,
-            SubmittedAtUtc = now,
-            UpdatedAtUtc = now
+            SubmittedAtUtc = now
         };
+        if (existing is not null)
+        {
+            db.Set<QuotationItem>().RemoveRange(existing.Items);
+            existing.Items.Clear();
+            existing.Revision++;
+            existing.DecidedByUserId = null;
+            existing.DecidedAtUtc = null;
+            existing.RejectionReason = null;
+        }
+        quotation.Status = QuotationStatuses.AwaitingApproval;
+        quotation.LabourTotalLkr = totals[QuotationItemTypes.Labour];
+        quotation.MaterialsTotalLkr = totals[QuotationItemTypes.Materials];
+        quotation.InspectionTotalLkr = totals[QuotationItemTypes.Inspection];
+        quotation.TravelTotalLkr = totals[QuotationItemTypes.Travel];
+        quotation.CustomerTotalLkr = customerTotal;
+        quotation.SubmittedByUserId = actor;
+        quotation.SubmittedAtUtc = now;
+        quotation.UpdatedAtUtc = now;
         foreach (var item in items)
         {
             item.QuotationId = quotation.QuotationId;
             quotation.Items.Add(item);
         }
-        db.Quotations.Add(quotation);
+        if (existing is null)
+            db.Quotations.Add(quotation);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return await ResponseAsync(quotation.QuotationId, ct);

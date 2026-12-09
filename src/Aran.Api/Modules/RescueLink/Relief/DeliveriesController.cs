@@ -12,7 +12,6 @@ namespace Aran.Api.Modules.RescueLink.Relief;
 /// trusted volunteer, hub-staff, and receiving integrations are approved. The isolated test host
 /// opts this controller into MVC discovery explicitly.
 /// </summary>
-[NonController]
 [ApiController]
 [Route("api/rescuelink")]
 [DeliveryApiException]
@@ -95,6 +94,24 @@ public sealed class DeliveriesController(IDeliveryService deliveries) : Controll
     {
         if (TryGetActorId() is not Guid actorId) return Unauthorized();
         return Ok(await deliveries.ConfirmPickupAsync(id, request, actorId, cancellationToken));
+    }
+
+    [Authorize(Policy = "RescueLinkDonor")]
+    [HttpPost("deliveries/{id:guid}/pickup/credential")]
+    public async Task<ActionResult<PickupCredentialResponse>> IssuePickupCredential(
+        [FromRoute] Guid id, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.IssuePickupCredentialAsync(id, actorId, cancellationToken));
+    }
+
+    [Authorize(Policy = "RescueLinkVolunteer")]
+    [HttpPost("deliveries/{id:guid}/pickup/verify")]
+    public async Task<ActionResult<DeliveryResponse>> VerifyPickupCredential(
+        [FromRoute] Guid id, [FromBody] VerifyPickupCredentialRequest request, CancellationToken cancellationToken)
+    {
+        if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        return Ok(await deliveries.VerifyPickupCredentialAsync(id, request, actorId, cancellationToken));
     }
 
     /// <summary>Advances only the status transitions allowed by delivery workflow rules.</summary>

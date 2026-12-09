@@ -191,7 +191,17 @@ public sealed class InventoryApiTests : IClassFixture<RescueLinkWebApplicationFa
     private string Token(Guid subject, params string[] roles)
     {
         using var scope = _factory.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>().CreateAccessToken(subject, roles);
+        var issuer = scope.ServiceProvider.GetRequiredService<IRescueLinkTestTokenIssuer>();
+        var isAdmin = roles.Any(r => r.Equals("admin", StringComparison.OrdinalIgnoreCase));
+        if (isAdmin)
+        {
+            var sid = Guid.NewGuid();
+            _factory.EnsureAdminPrincipal(subject, sid);
+            return issuer.CreateAccessToken(subject, roles, adminSessionId: sid);
+        }
+        var msid = Guid.NewGuid();
+        _factory.EnsureMobilePrincipal(subject, msid, roles);
+        return issuer.CreateAccessToken(subject, roles, mobileSessionId: msid);
     }
 
     private static object HubRequest() => new

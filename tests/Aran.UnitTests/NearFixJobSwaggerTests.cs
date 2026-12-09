@@ -29,7 +29,7 @@ public sealed class NearFixJobSwaggerTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
-        Assert.Equal(222, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        Assert.Equal(232, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         foreach (var (route, method) in new[]
         {
             ("disasters", "get"), ("disasters/{id}", "get"), ("preparedness", "get"),

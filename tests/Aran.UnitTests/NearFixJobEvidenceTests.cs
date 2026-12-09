@@ -123,14 +123,14 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
-    public async Task ApprovedStartTimingDefaultsAreFiveAndTenMinutes()
+    public async Task ApprovedStartTimingDefaultsAreTenAndFifteenMinutes()
     {
         var job = await AcceptedJobAsync();
         Actor(_providerUser);
         var start = await JobService().StartAsync(job.JobId, default);
         var request = await _db.StartWorkRequests.SingleAsync(x => x.RequestId == start.ActiveStartRequestId);
-        Assert.Equal(request.CreatedAtUtc.AddMinutes(5), request.ReminderAtUtc);
-        Assert.Equal(request.CreatedAtUtc.AddMinutes(10), request.ExpiresAtUtc);
+        Assert.Equal(request.CreatedAtUtc.AddMinutes(10), request.ReminderAtUtc);
+        Assert.Equal(request.CreatedAtUtc.AddMinutes(15), request.ExpiresAtUtc);
         Assert.Equal(30, new NearFixLifecycleOptions().ServiceReminderBeforeMinutes);
         Assert.True(new NearFixLifecycleOptions().Enabled);
     }
@@ -213,12 +213,12 @@ public sealed partial class NearFixBookingTests
                 new NotificationService(_db, clock, _http), clock,
                 Options.Create(new NearFixLifecycleOptions())).ProcessBatchAsync(default);
         }
-        await Process(now.AddMinutes(5));
-        await Process(now.AddMinutes(5));
+        await Process(now.AddMinutes(10));
+        await Process(now.AddMinutes(10));
         Assert.Equal(1, await _db.Notifications.CountAsync(x => x.NotificationType ==
             NotificationType.NearFixStartReminder && x.UserId == _customer));
-        await Process(now.AddMinutes(10));
-        await Process(now.AddMinutes(10));
+        await Process(now.AddMinutes(15));
+        await Process(now.AddMinutes(15));
         Assert.Equal(StartWorkRequestStatuses.Expired,
             (await _db.StartWorkRequests.SingleAsync(x => x.RequestId == start.ActiveStartRequestId)).Status);
         Actor(_customer);

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 namespace Aran.IntegrationTests;
 
@@ -53,6 +54,10 @@ public sealed class RescueLinkPostgresWebApplicationFactory : WebApplicationFact
 
         builder.ConfigureTestServices(services =>
         {
+            services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                options.Events.OnTokenValidated = context => Task.CompletedTask;
+            });
             // Claim-based handler succeeds RoleScopeRequirement when auth tables are absent.
             services.AddSingleton<IAuthorizationHandler, TestRoleScopeAuthorizationHandler>();
 

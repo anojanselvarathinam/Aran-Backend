@@ -100,6 +100,7 @@ public class AranDbContext : DbContext
     public DbSet<DeliveryItem> DeliveryItems => Set<DeliveryItem>();
     public DbSet<DeliveryStatusHistory> DeliveryStatusHistory => Set<DeliveryStatusHistory>();
     public DbSet<DeliveryConfirmation> DeliveryConfirmations => Set<DeliveryConfirmation>();
+    public DbSet<PickupCredential> PickupCredentials => Set<PickupCredential>();
     public DbSet<RequestScreeningResult> RequestScreeningResults => Set<RequestScreeningResult>();
     public DbSet<RequestScreeningFlag> RequestScreeningFlags => Set<RequestScreeningFlag>();
     public DbSet<RequestScreeningReview> RequestScreeningReviews => Set<RequestScreeningReview>();
@@ -397,6 +398,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new DeliveryItemConfiguration());
         modelBuilder.ApplyConfiguration(new DeliveryStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new DeliveryConfirmationConfiguration());
+        modelBuilder.ApplyConfiguration(new PickupCredentialConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningResultConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningFlagConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningReviewConfiguration());
@@ -454,13 +456,18 @@ public class AranDbContext : DbContext
         guidance.HasIndex(x => x.ShelterId).IsUnique();
 
         var relief = modelBuilder.Entity<ReliefRequest>();
-        relief.Property(x => x.OwnerId).HasMaxLength(200).IsRequired();
+        relief.Property(x => x.OwnerId).HasMaxLength(200);
         relief.Property(x => x.LocationDescription).HasMaxLength(1000).IsRequired();
         relief.Property(x => x.AdminNotes).HasMaxLength(2000);
         relief.Property(x => x.Urgency).HasConversion<int>();
         relief.Property(x => x.Status).HasConversion<int>();
         relief.HasIndex(x => new { x.OwnerId, x.CreatedAt });
+        relief.HasIndex(x => new { x.OwnerGuestId, x.CreatedAt });
         relief.HasIndex(x => new { x.Status, x.Urgency, x.CreatedAt });
+        relief.HasOne<GuestAccount>().WithMany().HasForeignKey(x => x.OwnerGuestId).OnDelete(DeleteBehavior.Restrict);
+        relief.ToTable(t => t.HasCheckConstraint(
+            "CK_ReliefRequests_ExactlyOneOwner",
+            "(\"OwnerId\" IS NOT NULL AND \"OwnerGuestId\" IS NULL) OR (\"OwnerId\" IS NULL AND \"OwnerGuestId\" IS NOT NULL)"));
         relief.HasMany(x => x.Items).WithOne(x => x.ReliefRequest).HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Cascade);
         relief.HasMany(x => x.StatusHistory).WithOne(x => x.ReliefRequest).HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Cascade);
 

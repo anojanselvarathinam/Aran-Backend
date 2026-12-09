@@ -15,7 +15,7 @@ public sealed class DonationLogisticsModelMappingTests
     }
 
     [Fact]
-    public void Model_RegistersAllSeventeenDonationLogisticsEntities()
+    public void Model_RegistersAllDonationLogisticsEntities()
     {
         var model = CreateModel();
         var names = new[]
@@ -23,7 +23,8 @@ public sealed class DonationLogisticsModelMappingTests
             "Donation", "DonationItem", "DonationStatusHistory",
             "ReliefHub", "InventoryItem", "InventoryReceipt", "InventoryAllocation", "InventoryTransfer", "InventoryTransaction",
             "ReliefDelivery", "DeliveryAssignment", "DeliveryItem", "DeliveryStatusHistory", "DeliveryConfirmation",
-            "RequestScreeningResult", "RequestScreeningFlag", "RequestScreeningReview"
+            "RequestScreeningResult", "RequestScreeningFlag", "RequestScreeningReview",
+            "PickupCredential"
         };
 
         foreach (var name in names)
@@ -38,7 +39,7 @@ public sealed class DonationLogisticsModelMappingTests
             "Aran.Api.Modules.RescueLink.Donations" or "Aran.Api.Modules.RescueLink.Relief" &&
             x.ClrType.Name is not "ReliefRequest" and not "ReliefRequestItem" and not "ReliefRequestStatusHistory").ToList();
 
-        Assert.Equal(17, entities.Count);
+        Assert.Equal(18, entities.Count);
         Assert.All(entities, entity => Assert.NotNull(entity.FindPrimaryKey()));
         Assert.Equal(entities.Count, entities.Select(x => (x.GetSchema(), x.GetTableName())).Distinct().Count());
     }

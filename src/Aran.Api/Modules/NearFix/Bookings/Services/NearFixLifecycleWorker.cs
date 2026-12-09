@@ -47,6 +47,11 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
             .OrderBy(x => x.WorkCompletedAtUtc).Select(x => x.JobId).Take(batch).ToArrayAsync(ct);
         foreach (var id in completionIds) await ProcessCompletionAsync(id, ct);
 
+        var arrivalIds = await db.ArrivalReports.AsNoTracking()
+            .Where(x => x.ReportedAtUtc <= now.AddHours(-1))
+            .OrderBy(x => x.ReportedAtUtc).Select(x => x.ReportId).Take(batch).ToArrayAsync(ct);
+        foreach (var id in arrivalIds) await ProcessArrivalFollowUpAsync(id, ct);
+
         if (options.Value.ServiceReminderBeforeMinutes is int minutes and > 0 and <= 1440)
         {
             var scheduled = await db.Bookings.AsNoTracking()
@@ -134,6 +139,48 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
                 && x.NotificationType == NotificationType.NearFixServiceReminder && x.ReferenceId == id, ct))
                 notifications.Stage(new(recipient, NotificationType.NearFixServiceReminder, id), ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+    }
+
+    private async Task ProcessArrivalFollowUpAsync(Guid reportId, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var report = await db.ArrivalReports
+            .Include(x => x.Job).ThenInclude(x => x.Booking).ThenInclude(x => x.Provider)
+            .SingleOrDefaultAsync(x => x.ReportId == reportId, ct);
+        if (report is null) return;
+        _ = await providers.LockAsync(report.Job.ProviderId, ct);
+        await db.Entry(report).ReloadAsync(ct);
+
+        var job = report.Job;
+        if (job.Status is not (JobStatuses.Pending or JobStatuses.InProgress)
+            || job.Booking.Status != BookingStatuses.Accepted
+            || job.Status == JobStatuses.Cancelled
+            || await db.StartWorkRequests.AnyAsync(x =>
+                x.JobId == job.JobId &&
+                (x.Status == StartWorkRequestStatuses.Pending ||
+                 x.Status == StartWorkRequestStatuses.Approved), ct))
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+
+        var providerUserId = job.Booking.Provider.UserId;
+        var eventId = report.ReportId;
+        var existing = await db.Notifications.AsNoTracking().AnyAsync(x =>
+            x.UserId == providerUserId &&
+            x.NotificationType == NotificationType.NearFixStartReminder &&
+            x.EventId == eventId, ct);
+        if (!existing)
+        {
+            notifications.Stage(new(
+                providerUserId,
+                NotificationType.NearFixStartReminder,
+                job.JobId,
+                eventId), ct);
+        }
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     private async Task ProcessCompletionAsync(Guid id, CancellationToken ct)

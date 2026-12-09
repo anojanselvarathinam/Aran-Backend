@@ -8,7 +8,8 @@ public enum ReliefRequestStatus { Submitted, UnderReview, Approved, PartiallyFul
 public class ReliefRequest
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    [Required, MaxLength(200)] public required string OwnerId { get; set; }
+    [MaxLength(200)] public string? OwnerId { get; set; }
+    public Guid? OwnerGuestId { get; set; }
     [Range(1, 100000)] public int AffectedPersonCount { get; set; }
     public ReliefUrgency Urgency { get; set; }
     [Required, MaxLength(1000)] public required string LocationDescription { get; set; }

@@ -27,7 +27,7 @@ public record ReliefStatusHistoryAdminResponseDto(
 /// <summary>Owner-facing relief request; omits AdminNotes and internal history fields.</summary>
 public record ReliefRequestUserResponseDto(
     Guid Id,
-    string OwnerId,
+    string? OwnerId,
     int AffectedPersonCount,
     ReliefUrgency Urgency,
     string LocationDescription,
@@ -42,7 +42,7 @@ public record ReliefRequestUserResponseDto(
 /// <summary>Admin-facing relief request including review notes and full history.</summary>
 public record ReliefRequestAdminResponseDto(
     Guid Id,
-    string OwnerId,
+    string? OwnerId,
     int AffectedPersonCount,
     ReliefUrgency Urgency,
     string LocationDescription,

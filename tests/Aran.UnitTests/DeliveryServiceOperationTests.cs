@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Reflection;
+using Aran.Api.Configuration;
 using Aran.Api.Infrastructure.Auditing;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Aran.UnitTests;
 
@@ -146,27 +148,15 @@ public sealed class DeliveryServiceOperationTests : IDisposable
     }
 
     [Fact]
-    public async Task PickupAndStatusUpdates_EnforceAssignmentAndTransitionSequence()
+    public async Task LegacyPickupIsDisabledAndRequiresCredentialVerification()
     {
         var delivery = await CreateAssignedDeliveryAsync();
         Actor(_donorId);
         await Service().RespondToAssignmentAsync(delivery.Id, new DeliveryAcceptanceRequest { Accept = true }, _donorId);
-        var itemId = delivery.Items.Single().Id;
-        var picked = await Service().ConfirmPickupAsync(delivery.Id, new DeliveryPickupRequest
-        {
-            Items = [new DeliveryPickupItemRequest { DeliveryItemId = itemId, PickedUpQuantity = 8m }]
-        }, _donorId);
-        Assert.Equal(DeliveryStatus.PickedUp, picked.Status);
-        Assert.Equal(8m, picked.Items.Single().PickedUpQuantity);
-
-        var transit = await Service().UpdateDeliveryStatusAsync(delivery.Id,
-            new UpdateDeliveryStatusRequest { Status = DeliveryStatus.InTransit }, _donorId);
-        Assert.Equal(DeliveryStatus.InTransit, transit.Status);
-        var awaiting = await Service().UpdateDeliveryStatusAsync(delivery.Id,
-            new UpdateDeliveryStatusRequest { Status = DeliveryStatus.AwaitingConfirmation }, _donorId);
-        Assert.Equal(DeliveryStatus.AwaitingConfirmation, awaiting.Status);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Service().ConfirmPickupAsync(delivery.Id,
-            new DeliveryPickupRequest { Items = [new DeliveryPickupItemRequest { DeliveryItemId = itemId, PickedUpQuantity = 1m }] }, _donorId));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Service().ConfirmPickupAsync(delivery.Id,
+            new DeliveryPickupRequest { Items = [new DeliveryPickupItemRequest { DeliveryItemId = delivery.Items.Single().Id, PickedUpQuantity = 8m }] }, _donorId));
+        var unchanged = await _repository.GetByIdAsync(delivery.Id);
+        Assert.Equal(DeliveryStatus.Accepted, unchanged!.Status);
     }
 
     [Fact]
@@ -202,24 +192,16 @@ public sealed class DeliveryServiceOperationTests : IDisposable
     {
         var delivery = await CreateAssignedDeliveryAsync();
         Actor(_donorId);
-        var service = Service(RacingDeliveryRepository.Wrap(_repository, _db));
-        await service.RespondToAssignmentAsync(delivery.Id, new DeliveryAcceptanceRequest { Accept = true }, _donorId);
-        var itemId = delivery.Items.Single().Id;
-        await service.ConfirmPickupAsync(delivery.Id, new DeliveryPickupRequest
-        {
-            Items = [new DeliveryPickupItemRequest { DeliveryItemId = itemId, PickedUpQuantity = 8m }]
-        }, _donorId);
-        var before = (await _repository.GetByIdAsync(delivery.Id))!;
-
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.UpdateDeliveryStatusAsync(delivery.Id,
-            new UpdateDeliveryStatusRequest { Status = DeliveryStatus.InTransit }, _donorId));
-        var after = (await _repository.GetByIdAsync(delivery.Id))!;
-        Assert.Equal(before.Status, after.Status);
-        Assert.Empty(await _repository.GetStatusHistoryAsync(delivery.Id).ContinueWith(t => t.Result.Where(x => x.NewStatus == DeliveryStatus.InTransit)));
+        await Service().RespondToAssignmentAsync(delivery.Id, new DeliveryAcceptanceRequest { Accept = true }, _donorId);
+        await Assert.ThrowsAsync<NotSupportedException>(() => Service().ConfirmPickupAsync(delivery.Id,
+            new DeliveryPickupRequest { Items = [new DeliveryPickupItemRequest { DeliveryItemId = delivery.Items.Single().Id, PickedUpQuantity = 8m }] }, _donorId));
+        var after = await _repository.GetByIdAsync(delivery.Id);
+        Assert.Equal(DeliveryStatus.Accepted, after!.Status);
     }
 
     private DeliveryService Service(IDeliveryRepository? repository = null) => new(repository ?? _repository,
-        _donations, _db, _http, _authorization, _audit, _clock);
+        _donations, _db, _http, _authorization, _audit, _clock,
+        Options.Create(new OtpOptions { HashingKey = Convert.ToBase64String(new byte[32]) }));
 
     private async Task<DeliveryResponse> CreateAssignedDeliveryAsync()
     {
