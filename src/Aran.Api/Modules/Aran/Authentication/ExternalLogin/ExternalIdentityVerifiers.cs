@@ -41,8 +41,13 @@ public interface IExternalIdentityVerifier
     Task<ExternalIdentity?> VerifyAsync(string token, CancellationToken ct);
 }
 
-/// <summary>Validates Google ID tokens against Google's published signing keys.</summary>
-public sealed class GoogleIdTokenVerifier(IOptions<ExternalLoginOptions> options) : IExternalIdentityVerifier
+/// <summary>
+/// Validates Google sign-in tokens. An ID token (a JWT, used by Android/iOS) is checked against
+/// Google's published signing keys. An access token (used by the web app) is checked with
+/// Google's tokeninfo endpoint, which reports the client it was issued to.
+/// </summary>
+public sealed class GoogleIdTokenVerifier(HttpClient http, IOptions<ExternalLoginOptions> options)
+    : IExternalIdentityVerifier
 {
     private static readonly ConfigurationManager<OpenIdConnectConfiguration> Discovery = new(
         "https://accounts.google.com/.well-known/openid-configuration",
@@ -55,6 +60,9 @@ public sealed class GoogleIdTokenVerifier(IOptions<ExternalLoginOptions> options
     {
         var audiences = options.Value.GoogleClientIds.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
         if (audiences.Length == 0) throw new ExternalLoginNotConfiguredException("Google");
+
+        // A JWT has two dots; Google access tokens ("ya29...") do not.
+        if (token.Count(c => c == '.') != 2) return await VerifyAccessTokenAsync(token, audiences, ct);
 
         var config = await Discovery.GetConfigurationAsync(ct);
         var result = await new JsonWebTokenHandler().ValidateTokenAsync(token, new TokenValidationParameters
@@ -76,6 +84,43 @@ public sealed class GoogleIdTokenVerifier(IOptions<ExternalLoginOptions> options
         var name = claims.TryGetValue("name", out var n) ? n?.ToString() : null;
         return new ExternalIdentity("google", subject, email, verified, name);
     }
+
+    private async Task<ExternalIdentity?> VerifyAccessTokenAsync(string token, string[] audiences, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(
+            $"https://oauth2.googleapis.com/tokeninfo?access_token={Uri.EscapeDataString(token)}", ct);
+        if (!response.IsSuccessStatusCode) return null;
+        var info = await response.Content.ReadFromJsonAsync<TokenInfo>(ct);
+        if (info is null || string.IsNullOrWhiteSpace(info.Sub)) return null;
+        // The token must have been issued to one of our own Google clients.
+        if (!audiences.Contains(info.Aud ?? "", StringComparer.Ordinal)
+            && !audiences.Contains(info.Azp ?? "", StringComparer.Ordinal)) return null;
+        if (!int.TryParse(info.ExpiresIn, out var seconds) || seconds <= 0) return null;
+
+        string? name = null;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://openidconnect.googleapis.com/v1/userinfo");
+            request.Headers.Authorization = new("Bearer", token);
+            using var profile = await http.SendAsync(request, ct);
+            if (profile.IsSuccessStatusCode)
+                name = (await profile.Content.ReadFromJsonAsync<UserInfo>(ct))?.Name;
+        }
+        catch (HttpRequestException) { /* the display name is optional */ }
+
+        return new ExternalIdentity("google", info.Sub, info.Email,
+            string.Equals(info.EmailVerified, "true", StringComparison.OrdinalIgnoreCase), name);
+    }
+
+    private sealed record UserInfo([property: JsonPropertyName("name")] string? Name);
+
+    private sealed record TokenInfo(
+        [property: JsonPropertyName("sub")] string? Sub,
+        [property: JsonPropertyName("aud")] string? Aud,
+        [property: JsonPropertyName("azp")] string? Azp,
+        [property: JsonPropertyName("email")] string? Email,
+        [property: JsonPropertyName("email_verified")] string? EmailVerified,
+        [property: JsonPropertyName("expires_in")] string? ExpiresIn);
 }
 
 /// <summary>
