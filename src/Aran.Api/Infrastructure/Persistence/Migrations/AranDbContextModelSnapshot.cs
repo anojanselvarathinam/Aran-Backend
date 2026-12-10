@@ -3270,6 +3270,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("DonorUserId");
 
+                    b.Property<Guid?>("ReliefRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefRequestId");
+
                     b.Property<string>("ReviewReason")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -3290,6 +3294,9 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DonorUserId")
                         .HasDatabaseName("IX_Donations_DonorUserId");
+
+                    b.HasIndex("ReliefRequestId")
+                        .HasDatabaseName("IX_Donations_ReliefRequestId");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("IX_Donations_Status");
@@ -4113,7 +4120,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_PickupCredentials_Hashes", "octet_length(\"QrHash\") = 32 AND octet_length(\"OtpHash\") = 32");
 
-                            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" = 'pickup'");
+                            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" IN ('pickup', 'delivery')");
                         });
                 });
 
@@ -4136,6 +4143,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("CreatedByActorUserId");
 
+                    b.Property<DateTime?>("DestinationArrivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("DestinationArrivedAtUtc");
+
                     b.Property<Guid?>("DestinationReliefHubId")
                         .HasColumnType("uuid")
                         .HasColumnName("DestinationReliefHubId");
@@ -4155,6 +4166,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("PickedUpAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("PickedUpAtUtc");
+
+                    b.Property<DateTime?>("PickupArrivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("PickupArrivedAtUtc");
 
                     b.Property<Guid?>("ReliefRequestId")
                         .HasColumnType("uuid")
@@ -4209,7 +4224,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_ReliefDeliveries_DifferentHubs", "\"SourceReliefHubId\" IS NULL OR \"DestinationReliefHubId\" IS NULL OR \"SourceReliefHubId\" <> \"DestinationReliefHubId\"");
 
-                            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 3");
+                            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 4");
 
                             t.HasCheckConstraint("CK_ReliefDeliveries_Status", "\"Status\" BETWEEN 0 AND 8");
 
@@ -5020,6 +5035,45 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("sos_request_history", "public");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsOnline")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("LastSeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime?>("OnlineSinceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId")
+                        .HasName("PK_VolunteerPresence");
+
+                    b.HasIndex("IsOnline")
+                        .HasDatabaseName("IX_VolunteerPresence_IsOnline");
+
+                    b.ToTable("VolunteerPresence", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_VolunteerPresence_CoordinatesTogether", "(\"Latitude\" IS NULL) = (\"Longitude\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_VolunteerPresence_Latitude", "\"Latitude\" IS NULL OR \"Latitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("CK_VolunteerPresence_Longitude", "\"Longitude\" IS NULL OR \"Longitude\" BETWEEN -180 AND 180");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
@@ -5683,6 +5737,12 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_Donations_Users_DonorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_Donations_ReliefRequests_ReliefRequestId");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationItem", b =>
@@ -6136,6 +6196,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("SosRequest");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_VolunteerPresence_Users_UserId");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>

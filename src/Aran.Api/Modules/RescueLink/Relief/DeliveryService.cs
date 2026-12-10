@@ -167,11 +167,16 @@ public sealed class DeliveryService(
         var delivery = await db.ReliefDeliveries.Include(x => x.Assignments).Include(x => x.Items)
             .SingleOrDefaultAsync(x => x.Id == deliveryId, cancellationToken)
             ?? throw new KeyNotFoundException("Delivery was not found.");
-        var assignment = delivery.Assignments.SingleOrDefault(x =>
-            x.Status == DeliveryAssignmentStatus.Accepted
-            && x.AssignedActorUserId == trustedDonorUserId
-            && x.ActorType == DeliveryActorType.Donor)
-            ?? throw new UnauthorizedAccessException("The donor must have an accepted assignment for this delivery.");
+        // Volunteer tasks hold a single active (volunteer) assignment; the donor is proven by donation ownership below.
+        var assignment = delivery.RouteType == DeliveryRouteType.DonorToRecipient
+            ? delivery.Assignments.SingleOrDefault(x =>
+                x.Status == DeliveryAssignmentStatus.Accepted && x.ActorType == DeliveryActorType.Volunteer)
+                ?? throw new InvalidOperationException("A volunteer must accept this task before a pickup code can be issued.")
+            : delivery.Assignments.SingleOrDefault(x =>
+                x.Status == DeliveryAssignmentStatus.Accepted
+                && x.AssignedActorUserId == trustedDonorUserId
+                && x.ActorType == DeliveryActorType.Donor)
+                ?? throw new UnauthorizedAccessException("The donor must have an accepted assignment for this delivery.");
         if (delivery.Status != DeliveryStatus.Accepted)
             throw new InvalidOperationException("Pickup credentials require an accepted delivery.");
         if (delivery.DonationId is not Guid donationId)
@@ -281,12 +286,17 @@ public sealed class DeliveryService(
                 throw new ValidationException("Pickup quantities are invalid or already recorded.");
             item.PickedUpQuantity = entry.PickedUpQuantity;
         }
+        if (entries.Count == 0 && delivery.RouteType == DeliveryRouteType.DonorToRecipient)
+            foreach (var item in delivery.Items.Where(x => x.PickedUpQuantity == 0))
+                item.PickedUpQuantity = item.PlannedQuantity; // "I collected all items"
         credential.ConsumedAtUtc = now;
         credential.FailedAttempts = 0;
         delivery.PickedUpAtUtc = now;
         delivery.Status = DeliveryStatus.PickedUp;
         delivery.UpdatedAtUtc = now;
-        delivery.StatusHistory.Add(new DeliveryStatusHistory
+        // Add through the DbSet: a keyed entity added to a tracked navigation is treated as Modified,
+        // which the append-only history guard rejects.
+        db.DeliveryStatusHistory.Add(new DeliveryStatusHistory
         {
             Id = Guid.NewGuid(),
             DeliveryId = deliveryId,

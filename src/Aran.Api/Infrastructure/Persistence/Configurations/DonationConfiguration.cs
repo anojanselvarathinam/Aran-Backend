@@ -1,5 +1,6 @@
 using Aran.Api.Infrastructure.Persistence.Entities;
 using Aran.Api.Modules.RescueLink.Donations;
+using Aran.Api.Modules.RescueLink.Relief;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -28,6 +29,7 @@ public sealed class DonationConfiguration : IEntityTypeConfiguration<Donation>
         b.Property(x => x.CollectionLatitude).HasColumnName(nameof(Donation.CollectionLatitude)).HasPrecision(31, 28);
         b.Property(x => x.CollectionLongitude).HasColumnName(nameof(Donation.CollectionLongitude)).HasPrecision(31, 28);
         b.Property(x => x.DeliveryMethod).HasColumnName(nameof(Donation.DeliveryMethod)).HasConversion<int>().IsRequired();
+        b.Property(x => x.ReliefRequestId).HasColumnName(nameof(Donation.ReliefRequestId)).HasColumnType("uuid");
         b.Property(x => x.Status).HasColumnName(nameof(Donation.Status)).HasConversion<int>().IsRequired().IsConcurrencyToken();
         b.Property(x => x.ReviewReason).HasColumnName(nameof(Donation.ReviewReason)).HasMaxLength(1000);
         b.Property(x => x.CreatedAtUtc).HasColumnName(nameof(Donation.CreatedAtUtc)).HasColumnType("timestamp with time zone").IsRequired();
@@ -35,6 +37,8 @@ public sealed class DonationConfiguration : IEntityTypeConfiguration<Donation>
         b.HasOne<User>().WithMany().HasForeignKey(x => x.DonorUserId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_Donations_Users_DonorUserId");
         b.HasMany(x => x.Items).WithOne().HasForeignKey(x => x.DonationId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_DonationItems_Donations_DonationId");
         b.HasMany(x => x.StatusHistory).WithOne().HasForeignKey(x => x.DonationId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_DonationStatusHistory_Donations_DonationId");
+        b.HasOne<ReliefRequest>().WithMany().HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_Donations_ReliefRequests_ReliefRequestId");
+        b.HasIndex(x => x.ReliefRequestId).HasDatabaseName("IX_Donations_ReliefRequestId");
         b.HasIndex(x => x.DonorUserId).HasDatabaseName("IX_Donations_DonorUserId");
         b.HasIndex(x => x.Status).HasDatabaseName("IX_Donations_Status");
         b.HasIndex(x => new { x.DonorUserId, x.CreatedAtUtc }).HasDatabaseName("IX_Donations_DonorUserId_CreatedAtUtc");

@@ -101,6 +101,7 @@ public class AranDbContext : DbContext
     public DbSet<DeliveryStatusHistory> DeliveryStatusHistory => Set<DeliveryStatusHistory>();
     public DbSet<DeliveryConfirmation> DeliveryConfirmations => Set<DeliveryConfirmation>();
     public DbSet<PickupCredential> PickupCredentials => Set<PickupCredential>();
+    public DbSet<Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence> VolunteerPresence => Set<Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence>();
     public DbSet<RequestScreeningResult> RequestScreeningResults => Set<RequestScreeningResult>();
     public DbSet<RequestScreeningFlag> RequestScreeningFlags => Set<RequestScreeningFlag>();
     public DbSet<RequestScreeningReview> RequestScreeningReviews => Set<RequestScreeningReview>();
@@ -399,6 +400,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new DeliveryStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new DeliveryConfirmationConfiguration());
         modelBuilder.ApplyConfiguration(new PickupCredentialConfiguration());
+        modelBuilder.ApplyConfiguration(new VolunteerPresenceConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningResultConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningFlagConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningReviewConfiguration());

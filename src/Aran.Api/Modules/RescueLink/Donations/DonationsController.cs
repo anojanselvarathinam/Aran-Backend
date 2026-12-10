@@ -15,7 +15,9 @@ namespace Aran.Api.Modules.RescueLink.Donations;
 [ApiController]
 [Route("api/rescuelink")]
 [DonationApiException]
-public sealed class DonationsController(IDonationService donations) : ControllerBase
+public sealed class DonationsController(
+    IDonationService donations,
+    Aran.Api.Modules.RescueLink.Volunteers.VolunteerTaskService? volunteerTasks = null) : ControllerBase
 {
     /// <summary>Creates a free donation for the authenticated RescueLink donor.</summary>
     [Authorize(Policy = "RescueLinkDonor")]
@@ -29,7 +31,12 @@ public sealed class DonationsController(IDonationService donations) : Controller
         [FromBody] CreateDonationRequest request, CancellationToken cancellationToken)
     {
         if (TryGetActorId() is not Guid actorId) return Unauthorized();
+        if (volunteerTasks is not null)
+            await volunteerTasks.ValidateReliefNeedAsync(request.ReliefRequestId, cancellationToken);
         var response = await donations.CreateDonationAsync(request, actorId, cancellationToken);
+        // A volunteer-collection donation given to a relief need becomes an open volunteer task.
+        if (volunteerTasks is not null)
+            await volunteerTasks.CreateTaskForDonationAsync(response.Id, cancellationToken);
         return CreatedAtAction(nameof(GetDonation), new { id = response.Id }, response);
     }
 
