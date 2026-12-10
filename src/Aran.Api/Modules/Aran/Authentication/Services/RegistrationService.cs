@@ -1,0 +1,258 @@
+
+using Aran.Api.Controllers;
+using Aran.Api.DTOs.Authentication;
+using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Infrastructure.Persistence.Entities;
+using Aran.Api.Infrastructure.Security;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
+using Aran.Api.Configuration;
+
+namespace Aran.Api.Services;
+
+public sealed class RegistrationService : IRegistrationService
+{
+    private static readonly IReadOnlyDictionary<string, string> PublicRoles =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["normal_user"] = "pending",
+            ["service_provider"] = "pending"
+        };
+
+    // Actual Supabase PostgreSQL unique constraint name
+    private const string NormalizedLoginUniqueConstraint =
+        "users_normalized_login_identifier_key";
+
+    private readonly AranDbContext _dbContext;
+    private readonly PasswordHashingService _passwordHashingService;
+    private readonly IEmailOtpService _otpService;
+    private readonly IEmailSender _emailSender;
+    private readonly ILogger<RegistrationService> _logger;
+
+    public RegistrationService(
+        AranDbContext dbContext,
+        PasswordHashingService passwordHashingService,
+        IEmailOtpService otpService,
+        IEmailSender emailSender,
+        ILogger<RegistrationService> logger)
+    {
+        _dbContext = dbContext;
+        _passwordHashingService = passwordHashingService;
+        _otpService = otpService;
+        _emailSender = emailSender;
+        _logger = logger;
+    }
+
+    public async Task<RegistrationResult> RegisterAsync(
+        RegisterRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!PublicRoles.TryGetValue(request.Role, out var accountStatus))
+        {
+            return new RegistrationResult(
+                RegistrationResultKind.InvalidRole);
+        }
+
+        var mobile = NormalizeMobile(request.MobileNumber);
+        if (mobile is null || !request.AcceptTerms || !request.AcceptPrivacy)
+            return new RegistrationResult(RegistrationResultKind.InvalidInput);
+
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+
+        var alreadyRegistered = await _dbContext.Users
+            .AsNoTracking()
+            .AnyAsync(
+                user => user.NormalizedLoginIdentifier == normalizedEmail,
+                cancellationToken);
+
+        if (alreadyRegistered)
+        {
+            return new RegistrationResult(
+                RegistrationResultKind.Conflict);
+        }
+
+        var assignedRoleCode = request.Role == "service_provider" ? "normal_user" : request.Role;
+        var role = await _dbContext.Roles
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                existingRole => existingRole.RoleCode == assignedRoleCode &&
+                    (assignedRoleCode != "normal_user" || existingRole.Scope == "shared"),
+                cancellationToken);
+
+        if (role is null)
+        {
+            return new RegistrationResult(
+                RegistrationResultKind.RoleUnavailable);
+        }
+
+        var passwordHash =
+            _passwordHashingService.HashPassword(request.Password);
+
+        await using var transaction =
+            await _dbContext.Database.BeginTransactionAsync(
+                cancellationToken);
+
+        var user = new User
+        {
+            LoginIdentifier = request.Email,
+            NormalizedLoginIdentifier = normalizedEmail,
+            AccountStatus = accountStatus
+        };
+
+        user.Credential = new UserCredential
+        {
+            User = user,
+            PasswordHash = passwordHash,
+            PasswordChangedAt = DateTimeOffset.UtcNow
+        };
+
+        user.Profile = new UserProfile
+        {
+            User = user,
+            DisplayName = request.DisplayName,
+            MobileNumber = mobile,
+            TermsAcceptedAtUtc = DateTimeOffset.UtcNow,
+            PrivacyAcceptedAtUtc = DateTimeOffset.UtcNow
+        };
+
+        user.UserRoles.Add(new UserRole
+        {
+            User = user,
+            RoleId = role.RoleId
+        });
+
+        _dbContext.Users.Add(user);
+
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception)
+            when (IsNormalizedIdentifierConflict(exception))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+
+            return new RegistrationResult(
+                RegistrationResultKind.Conflict);
+        }
+
+        try { await ResendOtpAsync(request.Email, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { _logger.LogWarning("Registration OTP delivery failed; resend remains available."); }
+
+        return new RegistrationResult(
+            RegistrationResultKind.Created,
+            new RegisterResponse(
+                user.UserId,
+                request.Role,
+                accountStatus,
+                true));
+    }
+
+    public async Task ResendOtpAsync(string email, CancellationToken cancellationToken)
+    {
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        GeneratedEmailOtp? generated = null;
+        Guid userId;
+        string recipient;
+        await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
+        {
+            var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.NormalizedLoginIdentifier == normalizedEmail, cancellationToken);
+            if (user is null || user.AccountStatus != "pending") return;
+            await LockUserAsync(user.UserId, transaction, cancellationToken);
+            var challenge = await _dbContext.RegistrationOtpChallenges.SingleOrDefaultAsync(x => x.UserId == user.UserId, cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            if (challenge?.ConsumedAt is not null ||
+                challenge is not null && !OtpRetryPolicy.CanResend(now, challenge.CreatedAt,
+                    challenge.SentAt, _otpService.ResendCooldown)) return;
+            generated = _otpService.GenerateRegistration(user.UserId);
+            if (challenge is null)
+            {
+                challenge = new RegistrationOtpChallenge { UserId = user.UserId, OtpHash = generated.OtpHash.ToArray(),
+                    CreatedAt = now, ExpiresAt = generated.ExpiresAtUtc };
+                _dbContext.RegistrationOtpChallenges.Add(challenge);
+            }
+            else
+            {
+                challenge.OtpHash = generated.OtpHash.ToArray();
+                challenge.CreatedAt = now;
+                challenge.ExpiresAt = generated.ExpiresAtUtc;
+                challenge.SentAt = null;
+            }
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            userId = user.UserId;
+            recipient = user.LoginIdentifier;
+        }
+        try
+        {
+            await _emailSender.SendEmailAsync(recipient, "Your Aran registration code",
+                $"Your Aran registration code is {generated!.OtpCode}. It expires in five minutes.", cancellationToken);
+            await _dbContext.RegistrationOtpChallenges.Where(x => x.UserId == userId && x.OtpHash == generated.OtpHash && x.SentAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAt, DateTimeOffset.UtcNow)
+                    .SetProperty(x => x.FailedAttempts, 0), cancellationToken);
+        }
+        finally { CryptographicOperations.ZeroMemory(generated!.OtpHash); }
+    }
+
+    public async Task<bool> VerifyOtpAsync(string email, string otp, CancellationToken cancellationToken)
+    {
+        if (!Regex.IsMatch(otp ?? "", "^[0-9]{6}$")) return false;
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.NormalizedLoginIdentifier == normalizedEmail, cancellationToken);
+        if (user is null || user.AccountStatus != "pending") return false;
+        await LockUserAsync(user.UserId, transaction, cancellationToken);
+        var challenge = await _dbContext.RegistrationOtpChallenges.SingleOrDefaultAsync(x => x.UserId == user.UserId, cancellationToken);
+        if (challenge is null || challenge.SentAt is null || challenge.ConsumedAt is not null ||
+            challenge.ExpiresAt <= DateTimeOffset.UtcNow || challenge.FailedAttempts >= _otpService.MaximumFailedAttempts) return false;
+        if (!_otpService.VerifyRegistration(user.UserId, otp!, challenge.OtpHash))
+        {
+            challenge.FailedAttempts++;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return false;
+        }
+        challenge.ConsumedAt = DateTimeOffset.UtcNow;
+        var roleCodes = await _dbContext.UserRoles.Where(x => x.UserId == user.UserId)
+            .Select(x => x.Role.RoleCode).ToArrayAsync(cancellationToken);
+        if (roleCodes.Contains("normal_user") || roleCodes.Contains("donor") || roleCodes.Contains("service_provider"))
+            user.AccountStatus = "active";
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    public static string? NormalizeMobile(string? value)
+    {
+        if (value is null) return null;
+        var input = value.Trim().Replace(" ", "").Replace("-", "");
+        if (input.StartsWith("0", StringComparison.Ordinal) && input.Length == 10) input = "+94" + input[1..];
+        else if (input.StartsWith("94", StringComparison.Ordinal) && input.Length == 11) input = "+" + input;
+        return Regex.IsMatch(input, "^\\+947[0-9]{8}$") ? input : null;
+    }
+
+    private async Task LockUserAsync(Guid userId, IDbContextTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (!_dbContext.Database.IsNpgsql()) return;
+        var connection = _dbContext.Database.GetDbConnection();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction.GetDbTransaction();
+        command.CommandText = "SELECT user_id FROM public.users WHERE user_id = @id FOR UPDATE";
+        command.Parameters.Add(new NpgsqlParameter("id", userId));
+        await command.ExecuteScalarAsync(cancellationToken);
+    }
+
+    private static bool IsNormalizedIdentifierConflict(
+        DbUpdateException exception)
+    {
+        return exception.GetBaseException() is PostgresException postgresException &&
+               postgresException.SqlState == PostgresErrorCodes.UniqueViolation &&
+               postgresException.ConstraintName == NormalizedLoginUniqueConstraint;
+    }
+}

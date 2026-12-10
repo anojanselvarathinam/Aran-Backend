@@ -1,0 +1,7 @@
+﻿ARAN-SOS-002 database preflight review
+
+This is the generated SQL for the pending migration 20261202163506_RescueLinkDisasterRelief, from CompleteRecoveryMobileSessionsAndProviderApplications through that target. It creates the Disaster Relief tables, indexes, foreign keys, and migration-history entry. It was inspected as additive: no DROP, DELETE, or TRUNCATE operations were present.
+
+This script is for review only and has not been executed. The live database history is noncontiguous: AddGuestAndProviderIdentityPersistence is applied while RescueLinkDisasterRelief is pending. Do not rerun the Guest migration. Review and apply this Disaster Relief script before the separate existing RescueLink SOS pending script, only after the required exact migration approval and confirmation of a suitable verified backup.
+
+No backup artifact was found locally, and managed Supabase backup status was not verified. No migrations have been applied by this task.

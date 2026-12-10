@@ -1,0 +1,34 @@
+NEARFIX BOOKING - PREPARED, NOT DEPLOYED
+
+Migration: 20261128200713_AddNearFixBookings
+Predecessor: 20261128190230_AddNearFixProviderAvailability
+Tables: nearfix.bookings, nearfix.booking_messages, nearfix.booking_status_history.
+No existing table is altered or dropped by Up. Down drops only these three tables
+and is destructive to Booking records; it is for review, not shared deployment.
+
+Booking rows reference existing public.users, nearfix.providers and
+nearfix.services. Messages and history reference bookings and public.users.
+All foreign-key deletes are restrictive. The partial unique provider index for
+status Accepted is the database backstop for one active booking across all
+services. Acceptance uses a serializable transaction and provider-row lock;
+cancellation changes Accepted to Cancelled under the same lock. Provider
+Availability resolves Busy from the accepted booking through IProviderJobState.
+
+Up requires the existing postgres BYPASSRLS backend owner and the prerequisite
+migration history entry. It enables RLS on the three new tables, revokes direct
+table access, verifies ownership and absence of policies, and checks effective
+table and column privileges of Supabase client roles. The trusted backend uses
+the existing owner connection. There are no public direct-access policies.
+Private customer coordinates and messages are returned only to persisted,
+authorized booking participants through no-store API responses.
+
+Pending requests expire on server-side access after 24 hours; acceptance also
+enforces expiration independently of any worker. There is no new worker.
+Messages may be sent only while Pending or Accepted; terminal conversations
+remain readable. This policy needs team confirmation before deployment.
+
+The generated Up and Down SQL scripts are review artifacts. No migration has
+been applied to Supabase. SQLite application tests and offline migration
+inspection do not prove PostgreSQL concurrency, RLS or constraint enforcement.
+Before deployment, reconcile all prior shared migration history and run
+isolated PostgreSQL tests for concurrent acceptance, RLS and privileges.

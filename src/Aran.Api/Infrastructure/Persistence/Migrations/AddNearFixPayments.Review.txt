@@ -1,0 +1,35 @@
+NearFix payment migration review (20261130110303_AddNearFixPayments)
+
+PREPARED ONLY. Generated SQL is AddNearFixPayments.Up.sql. No shared database was contacted or changed.
+
+The additive migration creates job_financial_amounts, commission_rate_versions,
+job_payments and commission_allocations. It seeds the progressive 10/15/20 rate
+version. One payment per job and one allocation per debt/card pair are enforced.
+Cash debt is derived from immutable paid cash commission less immutable allocations.
+Serializable application transactions protect simultaneous card deductions.
+Simulated card allocations are reported separately from actual commission collection.
+They reduce only the simulated remaining balance; real cash commission liability
+remains outstanding until an actual authorized settlement workflow exists.
+
+New tables enable RLS and revoke PUBLIC access. The deployment owner and role
+privileges must be reviewed in an isolated PostgreSQL environment before use.
+Historical rate versions, approved amounts and allocations reject UPDATE/DELETE;
+payments permit only the one cash confirmation transition. The Down migration
+raises an exception to prevent accidental destruction of financial history.
+
+Activation blockers:
+- No authorized labour amount entry workflow has been approved. The payment APIs
+  require a previously approved job_financial_amounts row and expose no endpoint
+  for customers or providers to create it.
+- Road distance has not been integrated or verified. Transport payable is zero;
+  existing rate and consent metadata are preserved without billing from it.
+- Bank account storage is withheld because durable encryption and key management
+  are absent from the current backend.
+- Product policy must decide whether a rate change applies to jobs already
+  completed but unpaid. Current implementation snapshots the active rate when a
+  payment is created.
+- Simulated card outcomes are limited to Development/Test host environments.
+  Production card payment needs a real gateway design before enabling it.
+
+PostgreSQL execution, RLS ownership, and concurrency behavior require an isolated
+database integration test before deployment.
