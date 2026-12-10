@@ -272,7 +272,10 @@ public sealed class DeliveryService(
             credential.FailedAttempts++;
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            throw new ValidationException("Invalid pickup credential.");
+            var attemptsLeft = Math.Max(0, 5 - credential.FailedAttempts);
+            throw new ValidationException(attemptsLeft > 0
+                ? $"Invalid pickup credential. {attemptsLeft} {(attemptsLeft == 1 ? "try" : "tries")} left."
+                : "Invalid pickup credential. The code is now locked; ask the donor for a new code.");
         }
 
         var entries = request.Items ?? [];
