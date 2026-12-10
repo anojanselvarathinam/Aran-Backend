@@ -127,16 +127,16 @@ public sealed class GuestAndProviderIdentityMigrationTests
         using var db = new AranDbContextFactory().CreateDbContext([]);
         const string start = "20261128200713_AddNearFixBookings";
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(40, migrations.Length);
+        Assert.Equal(41, migrations.Length);
         Assert.Equal(11, Array.IndexOf(migrations, start) + 1);
         var expected = migrations.Skip(11).ToArray();
-        Assert.Equal(29, expected.Length);
-        Assert.Equal("20261210081536_AddIdentityFacePhoto", expected[^1]);
-        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261210081536_AddIdentityFacePhoto");
+        Assert.Equal(30, expected.Length);
+        Assert.Equal("20261210094158_AddUserExternalLogins", expected[^1]);
+        var sql = db.GetService<IMigrator>().GenerateScript(start, "20261210094158_AddUserExternalLogins");
         var actual = System.Text.RegularExpressions.Regex.Matches(sql, "VALUES \\('([0-9]{14}_[^']+)'",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant).Select(x => x.Groups[1].Value);
         Assert.Equal(expected, actual);
-        Assert.Equal(29, sql.Split("START TRANSACTION;").Length - 1);
-        Assert.Equal(29, sql.Split("COMMIT;").Length - 1);
+        Assert.Equal(30, sql.Split("START TRANSACTION;").Length - 1);
+        Assert.Equal(30, sql.Split("COMMIT;").Length - 1);
     }
 }

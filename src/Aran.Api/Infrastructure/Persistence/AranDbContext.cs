@@ -71,6 +71,7 @@ public class AranDbContext : DbContext
     public DbSet<MobileSession> MobileSessions => Set<MobileSession>();
     public DbSet<MobileRefreshToken> MobileRefreshTokens => Set<MobileRefreshToken>();
     public DbSet<AdminSessionRefreshToken> AdminSessionRefreshTokens => Set<AdminSessionRefreshToken>();
+    public DbSet<UserExternalLogin> UserExternalLogins => Set<UserExternalLogin>();
 
     // RescueLink Entities
     public DbSet<DisasterInformation> Disasters => Set<DisasterInformation>();
@@ -244,6 +245,7 @@ public class AranDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
         MobileAuthenticationConfiguration.Configure(modelBuilder);
+        ExternalLoginConfiguration.Configure(modelBuilder);
         GuestConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
         modelBuilder.ApplyConfiguration(new NotificationConfiguration());
