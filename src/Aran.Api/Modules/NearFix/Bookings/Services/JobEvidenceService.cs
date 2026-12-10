@@ -53,6 +53,8 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
             Latitude = latitude, Longitude = longitude,
             ReportedAtUtc = clock.GetUtcNow().UtcDateTime };
         db.ArrivalReports.Add(report);
+        // The customer must confirm the arrival before work can start.
+        Notify(job.Booking.CustomerUserId, NotificationType.NearFixStartRequested, job.JobId, ct, report.ReportId);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(report);
     }
