@@ -5,6 +5,10 @@ using System.Text.Json;
 using Aran.Api.Infrastructure.Security;
 using Aran.Api.Modules.NearFix.Providers;
 using Microsoft.Extensions.DependencyInjection;
+using Aran.Api.Infrastructure.Persistence;
+using DisasterEntity = Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation;
+using DisasterVerification = Aran.Api.Modules.RescueLink.DisasterInformation.Models.VerificationStatus;
+using DisasterPublication = Aran.Api.Modules.RescueLink.DisasterInformation.Models.PublicationStatus;
 
 namespace Aran.IntegrationTests;
 
@@ -431,5 +435,88 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
         Assert.Contains("unavailableDatasets", dashBody);
 
         Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/rescuelink/admin/reports/relief")).StatusCode);
+    }
+
+    [Fact]
+    public async Task AdminDisasterRead_RequiresAdmin()
+    {
+        var id = Guid.NewGuid();
+        var user = Client(Token(Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee7")));
+        foreach (var route in new[] { "/api/rescuelink/admin/disasters", $"/api/rescuelink/admin/disasters/{id}" })
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync(route)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(route)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task AdminDisasterRead_ReturnsEveryStateWhilePublicStaysRestricted()
+    {
+        var category = $"AdminRead-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var draft = SeedDisaster(category, DisasterVerification.Pending, DisasterPublication.Draft, null, null);
+        var expired = SeedDisaster(category, DisasterVerification.Verified, DisasterPublication.Published, now.AddDays(-2), now.AddHours(-1));
+        var archived = SeedDisaster(category, DisasterVerification.Rejected, DisasterPublication.Archived, null, null);
+        var active = SeedDisaster(category, DisasterVerification.Verified, DisasterPublication.Published, now.AddHours(-1), now.AddDays(1));
+        SeedDisaster($"Other-{Guid.NewGuid():N}", DisasterVerification.Verified, DisasterPublication.Published, now, null);
+
+        var admin = Client(Token(AdminId, "admin"));
+        var listResponse = await admin.GetAsync($"/api/rescuelink/admin/disasters?category={category}");
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        using var listDoc = JsonDocument.Parse(await listResponse.Content.ReadAsStringAsync());
+        var rows = listDoc.RootElement.EnumerateArray().ToList();
+        Assert.Equal(
+            new[] { draft, expired, archived, active }.OrderBy(x => x),
+            rows.Select(r => r.GetProperty("id").GetGuid()).OrderBy(x => x));
+        Assert.All(rows, r =>
+        {
+            Assert.Equal(category, r.GetProperty("category").GetString());
+            Assert.Equal(JsonValueKind.Number, r.GetProperty("verificationStatus").ValueKind);
+            Assert.Equal(JsonValueKind.Number, r.GetProperty("publicationStatus").ValueKind);
+        });
+
+        var unfiltered = await admin.GetAsync("/api/rescuelink/admin/disasters");
+        using var unfilteredDoc = JsonDocument.Parse(await unfiltered.Content.ReadAsStringAsync());
+        Assert.Contains(unfilteredDoc.RootElement.EnumerateArray(), r => r.GetProperty("id").GetGuid() == draft);
+
+        var draftDetail = await admin.GetAsync($"/api/rescuelink/admin/disasters/{draft}");
+        Assert.Equal(HttpStatusCode.OK, draftDetail.StatusCode);
+        using (var doc = JsonDocument.Parse(await draftDetail.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal((int)DisasterVerification.Pending, doc.RootElement.GetProperty("verificationStatus").GetInt32());
+            Assert.Equal((int)DisasterPublication.Draft, doc.RootElement.GetProperty("publicationStatus").GetInt32());
+        }
+
+        var expiredDetail = await admin.GetAsync($"/api/rescuelink/admin/disasters/{expired}");
+        Assert.Equal(HttpStatusCode.OK, expiredDetail.StatusCode);
+        using (var doc = JsonDocument.Parse(await expiredDetail.Content.ReadAsStringAsync()))
+            Assert.True(doc.RootElement.GetProperty("expiresAt").GetDateTimeOffset() < DateTimeOffset.UtcNow);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/rescuelink/admin/disasters/{Guid.NewGuid()}")).StatusCode);
+
+        // Public visibility is unchanged: only verified, published, unexpired records.
+        var publicList = await Client().GetAsync($"/api/rescuelink/disasters?category={category}");
+        using var publicDoc = JsonDocument.Parse(await publicList.Content.ReadAsStringAsync());
+        Assert.Equal(new[] { active }, publicDoc.RootElement.EnumerateArray().Select(r => r.GetProperty("id").GetGuid()));
+        foreach (var hidden in new[] { draft, expired, archived })
+            Assert.Equal(HttpStatusCode.NotFound, (await Client().GetAsync($"/api/rescuelink/disasters/{hidden}")).StatusCode);
+    }
+
+    private Guid SeedDisaster(string category, DisasterVerification verification, DisasterPublication publication,
+        DateTimeOffset? publishedAt, DateTimeOffset? expiresAt)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        var entity = new DisasterEntity
+        {
+            TitleEnglish = "Seeded", TitleSinhala = "s", TitleTamil = "t",
+            ContentEnglish = "c", ContentSinhala = "c", ContentTamil = "c",
+            Category = category, SourceAttribution = "Test source",
+            VerificationStatus = verification, PublicationStatus = publication,
+            PublishedAt = publishedAt, ExpiresAt = expiresAt,
+        };
+        db.Disasters.Add(entity);
+        db.SaveChanges();
+        return entity.Id;
     }
 }
