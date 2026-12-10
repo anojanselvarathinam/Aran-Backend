@@ -39,6 +39,12 @@ internal static class NotificationContent
         NotificationType.NearFixComplaintUnderReview => (NotificationModule.NearFix, "Complaint under review", "An Admin started reviewing your NearFix complaint."),
         NotificationType.NearFixComplaintResolved => (NotificationModule.NearFix, "Complaint resolved", "Your NearFix complaint has a resolution. Open the application to review it."),
         NotificationType.NearFixComplaintRejected => (NotificationModule.NearFix, "Complaint rejected", "Your NearFix complaint has a decision. Open the application to review it."),
+        NotificationType.NearFixBookingResponseReminder => (NotificationModule.NearFix, "Booking awaiting reply", "A customer booking request is still waiting for your response."),
+        NotificationType.NearFixBookingNoResponse => (NotificationModule.NearFix, "No reply from provider", "Your provider has not replied yet. Open the booking to resend the request or close it."),
+        NotificationType.NearFixJobFollowUp => (NotificationModule.NearFix, "Job follow-up", "Work started eight hours ago. If the job is still continuing no action is needed; otherwise report a problem from the job."),
+        NotificationType.NearFixCancellationRequested => (NotificationModule.NearFix, "Cancellation request", "A cancellation request for a NearFix booking is waiting for Admin review."),
+        NotificationType.NearFixCancellationApproved => (NotificationModule.NearFix, "Cancellation approved", "An Admin approved the cancellation request. The booking is cancelled."),
+        NotificationType.NearFixCancellationRejected => (NotificationModule.NearFix, "Cancellation rejected", "An Admin rejected the cancellation request. The booking stays active."),
         _ => throw new ValidationException("Notification type is not supported.")
     };
 }

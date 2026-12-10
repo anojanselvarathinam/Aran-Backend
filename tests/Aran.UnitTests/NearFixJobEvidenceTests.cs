@@ -230,7 +230,7 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
-    public async Task CompletionTimeoutEscalatesOnceAtThirtyMinutesWithoutClosingJob()
+    public async Task CompletionTimeoutEscalatesOnceAtTenMinutesWithoutClosingJob()
     {
         var admin = await AdminAsync();
         var job = await StartedJobAsync();
@@ -244,10 +244,10 @@ public sealed partial class NearFixBookingTests
                 new NotificationService(_db, clock, _http), clock,
                 Options.Create(new NearFixLifecycleOptions())).ProcessBatchAsync(default);
         }
-        await Process(completedAt.AddMinutes(30).AddTicks(-1));
+        await Process(completedAt.AddMinutes(10).AddTicks(-1));
         Assert.Empty(await _db.CompletionReviews.ToArrayAsync());
-        await Process(completedAt.AddMinutes(30));
-        await Process(completedAt.AddMinutes(31));
+        await Process(completedAt.AddMinutes(10));
+        await Process(completedAt.AddMinutes(11));
         Assert.Single(await _db.CompletionReviews.ToArrayAsync());
         Assert.Equal(1, await _db.Notifications.CountAsync(x => x.UserId == admin
             && x.NotificationType == NotificationType.NearFixCompletionReviewDue));

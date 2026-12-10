@@ -53,10 +53,10 @@ public sealed partial class NearFixBookingTests
 
     [Theory]
     [InlineData(BookingTypes.Advance, 2880, 120, 105)]
-    [InlineData(BookingTypes.SameDay, 20, 20, 15)]
-    [InlineData(BookingTypes.Instant, 0, 5, 4)]
+    [InlineData(BookingTypes.SameDay, 20, 20, 10)]
+    [InlineData(BookingTypes.Instant, 0, 5, null)]
     public async Task AcceptanceStoresSriLankaBookingTypeAndCappedDeadline(
-        string type, int preferredMinutes, int deadlineMinutes, int reminderMinutes)
+        string type, int preferredMinutes, int deadlineMinutes, int? reminderMinutes)
     {
         var now = new DateTimeOffset(2026, 12, 1, 2, 30, 0, TimeSpan.Zero);
         var clock = new FixedClock(now);
@@ -75,7 +75,98 @@ public sealed partial class NearFixBookingTests
         var accepted = await bookings.AcceptAsync(booking.BookingId, default);
         Assert.Equal(type, accepted.BookingType);
         Assert.Equal(now.UtcDateTime.AddMinutes(deadlineMinutes), accepted.CancellationDeadlineAtUtc);
-        Assert.Equal(now.UtcDateTime.AddMinutes(reminderMinutes), accepted.CancellationReminderAtUtc);
+        Assert.Equal(reminderMinutes is int lead ? now.UtcDateTime.AddMinutes(lead) : null,
+            accepted.CancellationReminderAtUtc);
+    }
+
+    [Fact]
+    public async Task BookingMoreThanFortyEightHoursAheadIsRejected()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 2, 30, 0, TimeSpan.Zero);
+        var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now), new JobLifecycle(_db));
+        Actor(_customer);
+        var problem = await Assert.ThrowsAsync<BookingProblem>(() => bookings.CreateAsync(new BookingWriteRequest
+        {
+            ProviderId = _provider, ServiceId = _service, WorkDescription = "Repair sink",
+            CustomerLatitude = 0, CustomerLongitude = 0,
+            PreferredAtUtc = now.UtcDateTime.AddHours(48).AddMinutes(1),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion
+        }, default));
+        Assert.Equal(400, problem.Status);
+    }
+
+    [Fact]
+    public async Task UnansweredNextDayRequestRemindsNotifiesAndClosesAtNinetyMinutes()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 2, 30, 0, TimeSpan.Zero);
+        var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now), new JobLifecycle(_db));
+        Actor(_customer);
+        var booking = await bookings.CreateAsync(new BookingWriteRequest
+        {
+            ProviderId = _provider, ServiceId = _service, WorkDescription = "Repair sink",
+            CustomerLatitude = 0, CustomerLongitude = 0, BookingType = BookingTypes.Advance,
+            PreferredAtUtc = now.UtcDateTime.AddHours(30),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion
+        }, default);
+        async Task Process(int minutes)
+        {
+            var clock = new FixedClock(now.AddMinutes(minutes));
+            await new NearFixLifecycleProcessor(_db, new ProviderAvailabilityStore(_db),
+                new NotificationService(_db, clock, _http), clock,
+                Options.Create(new NearFixLifecycleOptions())).ProcessBatchAsync(default);
+        }
+        int Count(NotificationType type) => _db.Notifications.Count(x => x.NotificationType == type
+            && x.ReferenceId == booking.BookingId);
+        await Process(59);
+        Assert.Equal(0, Count(NotificationType.NearFixBookingResponseReminder));
+        await Process(60);
+        await Process(61);
+        Assert.Equal(1, Count(NotificationType.NearFixBookingResponseReminder));
+        Assert.Equal(0, Count(NotificationType.NearFixBookingNoResponse));
+        await Process(75);
+        await Process(76);
+        Assert.Equal(1, Count(NotificationType.NearFixBookingNoResponse));
+        _db.ChangeTracker.Clear();
+        Assert.Equal(BookingStatuses.Pending, (await _db.Bookings.SingleAsync()).Status);
+
+        // Customer resends once: the 90-minute window restarts from the resend.
+        var resendAt = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now.AddMinutes(80)), new JobLifecycle(_db));
+        var resent = await resendAt.ResendAsync(booking.BookingId, default);
+        Assert.Equal(1, resent.ResendCount);
+        Assert.False(resent.CanResend);
+        await Process(80 + 89);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(BookingStatuses.Pending, (await _db.Bookings.SingleAsync()).Status);
+        await Process(80 + 90);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(BookingStatuses.Expired, (await _db.Bookings.SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData(BookingTypes.Instant, 5)]
+    [InlineData(BookingTypes.SameDay, 15)]
+    public async Task UnansweredInstantAndSameDayRequestsClose(string type, int minutes)
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 2, 30, 0, TimeSpan.Zero);
+        var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now), new JobLifecycle(_db));
+        Actor(_customer);
+        var booking = await bookings.CreateAsync(new BookingWriteRequest
+        {
+            ProviderId = _provider, ServiceId = _service, WorkDescription = "Repair sink",
+            CustomerLatitude = 0, CustomerLongitude = 0, BookingType = type,
+            PreferredAtUtc = type == BookingTypes.Instant ? null : now.UtcDateTime.AddMinutes(120),
+            VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion
+        }, default);
+        var before = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now.AddMinutes(minutes).AddSeconds(-1)), new JobLifecycle(_db));
+        Assert.Equal(BookingStatuses.Pending, (await before.ReadAsync(booking.BookingId, false, default)).Status);
+        var after = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, new FixedClock(now.AddMinutes(minutes)), new JobLifecycle(_db));
+        Assert.Equal(BookingStatuses.Expired, (await after.ReadAsync(booking.BookingId, false, default)).Status);
     }
 
     [Fact]
@@ -124,19 +215,50 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
-    public async Task CancellationAfterDeadlineRequiresReasonButDoesNotChargeWithoutArrival()
+    public async Task CancellationAfterDeadlineNeedsAdminApprovalAndDoesNotChargeWithoutArrival()
     {
         var job = await AcceptedJobAsync();
         var deadline = (await _db.Bookings.SingleAsync()).CancellationDeadlineAtUtc!.Value;
         var later = new FixedClock(new DateTimeOffset(deadline.AddMinutes(1), TimeSpan.Zero));
         var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
-            new BookingJobState(_db), _http, later, new JobLifecycle(_db));
+            new BookingJobState(_db), _http, later, new JobLifecycle(_db),
+            new NotificationService(_db, later, _http), new AuditLogService(_db, later));
         Actor(_customer);
-        Assert.Equal(400, (await Assert.ThrowsAsync<BookingProblem>(() =>
-            bookings.CancelAsync(job.BookingId, null, default))).Status);
-        var cancelled = await bookings.CancelAsync(job.BookingId, "Plans changed", default);
-        Assert.False(cancelled.TransportChargeEligible);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.CancelAsync(job.BookingId, "Plans changed", default))).Status);
+
+        // The request alone does not cancel; the booking and job stay active.
+        var request = await bookings.RequestCancellationAsync(job.BookingId, false, "Plans changed", default);
+        Assert.Equal(CancellationRequestStatuses.Pending, request.Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.RequestCancellationAsync(job.BookingId, false, "Plans changed again", default))).Status);
+        Assert.Equal(BookingStatuses.Accepted, (await _db.Bookings.SingleAsync()).Status);
+        Assert.Equal(JobStatuses.Pending, (await _db.Jobs.SingleAsync()).Status);
+
+        // Only an Admin can decide it.
+        Assert.Equal(403, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.DecideCancellationAsync(request.RequestId, true, "Approved", default))).Status);
+        var admin = Guid.NewGuid();
+        var role = Guid.NewGuid();
+        _db.Roles.Add(new Aran.Api.Infrastructure.Persistence.Entities.Role
+            { RoleId = role, RoleCode = "admin", Scope = "shared" });
+        _db.Users.Add(new Aran.Api.Infrastructure.Persistence.Entities.User { UserId = admin,
+            LoginIdentifier = $"{admin}@example.test", NormalizedLoginIdentifier = $"{admin}@example.test",
+            AccountStatus = "active" });
+        _db.UserRoles.Add(new Aran.Api.Infrastructure.Persistence.Entities.UserRole
+            { UserId = admin, RoleId = role });
+        await _db.SaveChangesAsync();
+        Actor(admin);
+        Assert.Single((await bookings.AdminCancellationRequestsAsync(
+            CancellationRequestStatuses.Pending, 1, 20, default)).Items);
+        var approved = await bookings.DecideCancellationAsync(request.RequestId, true, "Customer reason accepted", default);
+        Assert.Equal(CancellationRequestStatuses.Approved, approved.Status);
+        var booking = await _db.Bookings.SingleAsync();
+        Assert.Equal(BookingStatuses.Cancelled, booking.Status);
+        Assert.False(booking.TransportChargeEligible);
         Assert.Equal(JobStatuses.Cancelled, (await _db.Jobs.SingleAsync()).Status);
+        Assert.Equal(409, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.DecideCancellationAsync(request.RequestId, false, "Too late", default))).Status);
     }
 
     [Fact]
@@ -203,7 +325,7 @@ public sealed partial class NearFixBookingTests
         Actor(_customer);
         var input = new BookingWriteRequest { ProviderId = _provider, ServiceId = _service,
             WorkDescription = "Repair sink", CustomerLatitude = 0, CustomerLongitude = 0,
-            PreferredAtUtc = DateTime.UtcNow.AddDays(2), TransportRateConsentVersion = first.Version,
+            PreferredAtUtc = DateTime.UtcNow.AddHours(30), TransportRateConsentVersion = first.Version,
             VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _servicePriceVersion };
         var booking = await _bookings.CreateAsync(input, default);
         Actor(admin);

@@ -37,6 +37,7 @@ public class AranDbContext : DbContext
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
     public DbSet<BookingStatusHistory> BookingStatusHistory => Set<BookingStatusHistory>();
+    public DbSet<BookingCancellationCase> BookingCancellationRequests => Set<BookingCancellationCase>();
     public DbSet<Job> Jobs => Set<Job>();
     public DbSet<JobStatusHistory> JobStatusHistory => Set<JobStatusHistory>();
     public DbSet<ArrivalReport> ArrivalReports => Set<ArrivalReport>();
@@ -271,6 +272,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new BookingConfiguration());
         modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());
         modelBuilder.ApplyConfiguration(new BookingStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingCancellationCaseConfiguration());
         modelBuilder.ApplyConfiguration(new JobConfiguration());
         modelBuilder.ApplyConfiguration(new JobStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new ArrivalReportConfiguration());

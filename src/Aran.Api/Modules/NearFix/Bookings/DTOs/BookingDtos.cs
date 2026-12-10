@@ -32,6 +32,24 @@ public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid P
     public string? ServiceName { get; init; }
     public string? ProviderName { get; init; }
     public string? CustomerName { get; init; }
+    /// <summary>When a pending request closes if the provider does not answer.</summary>
+    public DateTime? ResponseDeadlineAtUtc { get; init; }
+    /// <summary>Set once the customer was told the provider has not replied (next-day bookings).</summary>
+    public DateTime? NoResponseNoticeSentAtUtc { get; init; }
+    public int ResendCount { get; init; }
+    public bool CanResend { get; init; }
+}
+
+public sealed record CancellationRequestResponse(Guid RequestId, Guid BookingId, string RequesterRole,
+    string Reason, string Status, string? AdminNote, DateTime CreatedAtUtc, DateTime? DecidedAtUtc);
+public sealed record AdminCancellationRequestItem(CancellationRequestResponse Request, string BookingType,
+    string BookingStatus, string? JobStatus, DateTime PreferredAtUtc, DateTime? CancellationDeadlineAtUtc,
+    bool ArrivalVerified, string? CustomerName, string? ProviderName, string? ServiceName);
+public sealed record CancellationRequestPage(AdminCancellationRequestItem[] Items, int Page, int PageSize,
+    long TotalCount);
+public sealed class CancellationDecisionRequest
+{
+    [Required, StringLength(1000, MinimumLength = 3)] public string? Note { get; init; }
 }
 
 public sealed record BookingPage(BookingResponse[] Items, int Page, int PageSize);
