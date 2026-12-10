@@ -701,6 +701,25 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("back_uploaded_at_utc");
 
+                    b.Property<string>("FaceContentType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("face_content_type");
+
+                    b.Property<string>("FaceSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("face_sha256");
+
+                    b.Property<string>("FaceStorageKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("face_storage_key");
+
+                    b.Property<DateTime?>("FaceUploadedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("face_uploaded_at_utc");
+
                     b.Property<string>("FrontContentType")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)")

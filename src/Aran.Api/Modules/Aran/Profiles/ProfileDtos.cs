@@ -6,6 +6,8 @@ namespace Aran.Api.DTOs;
 public sealed record ProfileResponse(string DisplayName, string? ProfileImageUrl,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
+public sealed record ProfileContactResponse(string Email);
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class UpdateProfileRequest : IValidatableObject
 {

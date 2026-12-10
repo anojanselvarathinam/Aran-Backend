@@ -14,6 +14,11 @@ public sealed class ProviderIdentityCase
     public string? BackContentType { get; set; }
     public DateTime? FrontUploadedAtUtc { get; set; }
     public DateTime? BackUploadedAtUtc { get; set; }
+    // Optional live face photo (volunteer applications).
+    public string? FaceStorageKey { get; set; }
+    public string? FaceSha256 { get; set; }
+    public string? FaceContentType { get; set; }
+    public DateTime? FaceUploadedAtUtc { get; set; }
     public ProviderIdentityStatus Status { get; set; } = ProviderIdentityStatus.Draft;
     public Guid? ReviewedBy { get; set; }
     public DateTime? ReviewedAtUtc { get; set; }

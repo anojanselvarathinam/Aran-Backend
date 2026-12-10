@@ -49,7 +49,7 @@ public sealed class RoleApplicationsController(IRoleApplicationService applicati
     public Task<ProviderIdentityResponse> Identity(Guid id, CancellationToken cancellationToken)
         => identity.GetMineAsync(id, cancellationToken);
 
-    [HttpPut("{id:guid}/identity/{side:regex(^(front|back)$)}")]
+    [HttpPut("{id:guid}/identity/{side:regex(^(front|back|face)$)}")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(20 * 1024 * 1024 + 1024)]
     public Task<ProviderIdentityResponse> UploadIdentity(Guid id, string side, [FromForm] IFormFile file, CancellationToken cancellationToken)
