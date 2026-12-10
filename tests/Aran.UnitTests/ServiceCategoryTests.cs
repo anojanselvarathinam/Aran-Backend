@@ -1,6 +1,11 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
@@ -53,11 +58,17 @@ public sealed class ServiceCategoryTests : IDisposable
             .ConfigureServices(services =>
             {
                 services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
+                services.AddAuthentication(TestAdminAuthHandler.SchemeName)
+                    .AddScheme<AuthenticationSchemeOptions, TestAdminAuthHandler>(TestAdminAuthHandler.SchemeName, null);
+                services.AddAuthorization(options => options.AddPolicy("SharedAdmin", policy =>
+                    policy.RequireAuthenticatedUser().RequireRole("admin")));
                 services.AddControllers().AddApplicationPart(typeof(ServiceCategoriesController).Assembly);
             })
             .Configure(app =>
             {
                 app.UseRouting();
+                app.UseAuthentication();
+                app.UseAuthorization();
                 app.UseEndpoints(endpoints => endpoints.MapControllers());
             })).Start();
         _client = _host.GetTestClient();
@@ -129,7 +140,7 @@ public sealed class ServiceCategoryTests : IDisposable
     [InlineData("POST", "")]
     [InlineData("PUT", "/00000000-0000-0000-0000-000000000001")]
     [InlineData("PATCH", "/00000000-0000-0000-0000-000000000001/status")]
-    public async Task WritesRemainBlocked(string method, string suffix)
+    public async Task WritesRequireAdministrator(string method, string suffix)
     {
         var original = await Seed("Existing", true);
         using var request = new HttpRequestMessage(new HttpMethod(method), Route + suffix)
@@ -139,7 +150,7 @@ public sealed class ServiceCategoryTests : IDisposable
         // Untrusted headers must never grant administrator access.
         request.Headers.Add("X-Role", "Admin");
         var response = await _client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         using var db = new AranDbContext(_options);
         var remaining = await db.ServiceCategories.SingleAsync();
         Assert.Equal(original.CategoryId, remaining.CategoryId);
@@ -150,10 +161,41 @@ public sealed class ServiceCategoryTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("/00000000-0000-0000-0000-000000000001")]
-    public async Task InactiveManagementRemainsBlocked(string suffix)
+    public async Task InactiveManagementRequiresAdministrator(string suffix)
     {
         var response = await _client.GetAsync(Route + suffix + "?includeInactive=true");
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AdministratorCanCreateUpdateDeactivateAndListInactive()
+    {
+        using var create = AdminRequest(HttpMethod.Post, Route, new { name = " Plumbing ", description = "Pipes" });
+        var created = await _client.SendAsync(create);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var category = (await created.Content.ReadFromJsonAsync<ServiceCategoryResponse>())!;
+        Assert.Equal("Plumbing", category.Name);
+
+        using var update = AdminRequest(HttpMethod.Put, $"{Route}/{category.CategoryId}", new { name = "Plumbing Repairs" });
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(update)).StatusCode);
+
+        using var deactivate = AdminRequest(HttpMethod.Patch, $"{Route}/{category.CategoryId}/status", new { isActive = false });
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(deactivate)).StatusCode);
+
+        Assert.Empty((await _client.GetFromJsonAsync<List<ServiceCategoryResponse>>(Route))!);
+        using var listInactive = AdminRequest(HttpMethod.Get, Route + "?includeInactive=true", null);
+        var all = await (await _client.SendAsync(listInactive)).Content.ReadFromJsonAsync<List<ServiceCategoryResponse>>();
+        var only = Assert.Single(all!);
+        Assert.Equal("Plumbing Repairs", only.Name);
+        Assert.False(only.IsActive);
+    }
+
+    private static HttpRequestMessage AdminRequest(HttpMethod method, string url, object? body)
+    {
+        var request = new HttpRequestMessage(method, url);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        request.Headers.Add(TestAdminAuthHandler.Header, "admin");
+        return request;
     }
 
     [Theory]
@@ -503,5 +545,25 @@ public sealed class ServiceCategoryTests : IDisposable
         _client.Dispose();
         _host.Dispose();
         _connection.Dispose();
+    }
+}
+
+// Test-only scheme: authenticates an admin principal only when the test marker header is present.
+internal sealed class TestAdminAuthHandler(
+    IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    public const string SchemeName = "TestAdmin";
+    public const string Header = "X-Test-Admin";
+
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        if (!Request.Headers.TryGetValue(Header, out var value) || value != "admin")
+        {
+            return Task.FromResult(AuthenticateResult.NoResult());
+        }
+
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Role, "admin")], SchemeName);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
     }
 }

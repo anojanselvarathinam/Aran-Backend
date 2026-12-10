@@ -1002,7 +1002,10 @@ public sealed class RoleApplicationTests : IDisposable
         var stored = await db.Providers.SingleAsync();
         Assert.Equal(_owner, stored.UserId);
         Assert.Equal(ProviderVerificationStatus.Verified, stored.VerificationStatus);
-        Assert.Null(stored.ServiceRadiusKm);
+        // The registered district becomes the service centre with the default radius, so customers can book.
+        Assert.Equal(ProviderServiceAreaDefaults.DefaultServiceRadiusKm, stored.ServiceRadiusKm);
+        Assert.NotNull(stored.Latitude);
+        Assert.NotNull(stored.Longitude);
         Assert.Single(await db.ProviderCategories.ToArrayAsync());
         Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.EntityId == stored.ProviderId);
     }

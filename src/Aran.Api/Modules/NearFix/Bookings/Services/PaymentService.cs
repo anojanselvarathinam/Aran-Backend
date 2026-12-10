@@ -74,15 +74,14 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
     private static PaymentView View(Job job, JobFinancialAmount? amount, JobPayment? payment,
         Quotation? quotation = null)
         => new(job.JobId, payment?.Method, payment?.Status, payment?.IsSimulated ?? false,
-            quotation?.LabourTotalLkr ?? amount?.LabourLkr,
-            quotation?.TravelTotalLkr ?? 0m,
-            quotation?.CustomerTotalLkr ?? amount?.LabourLkr,
+            payment?.LabourLkr ?? Amounts(job, amount, quotation)?.Labour,
+            payment?.TransportLkr ?? Amounts(job, amount, quotation)?.Transport ?? 0m,
+            payment?.TotalLkr ?? Amounts(job, amount, quotation)?.Total,
             payment?.Status == "Paid" ? payment.CommissionLkr : null,
             payment?.PreviousCommissionDeductedLkr ?? 0m, payment?.NetCardEarningsLkr ?? 0m,
             payment?.CommissionVersionId, payment?.PaidAtUtc,
             job.Status != JobStatuses.Completed ? "Job is not completed."
-            : quotation is null ? "An approved quotation is required."
-            : amount is null ? "Quotation financial amounts are unavailable."
+            : Amounts(job, amount, quotation) is null ? "An approved price is required."
             : null, payment?.PaymentId);
 
     public async Task<PaymentView> ReadAsync(Guid id, CancellationToken ct)
@@ -104,22 +103,26 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.PaymentId).ToArrayAsync(ct);
     }
 
-    private async Task<(JobFinancialAmount Amount, CommissionRateVersion Rate, Quotation Quotation)> ReadyAsync(Job job, CancellationToken ct)
+    private async Task<(JobFinancialAmount Amount, CommissionRateVersion Rate, Quotation? Quotation)> ReadyAsync(Job job, CancellationToken ct)
     {
         if (job.Status != JobStatuses.Completed) throw new JobProblem(409, "Only completed jobs can be paid.");
         if (await db.JobPayments.AnyAsync(x => x.JobId == job.JobId && x.Status != "Failed", ct))
             throw new JobProblem(409, "Job already has an unresolved or paid payment.");
         var quotation = await db.Quotations.SingleOrDefaultAsync(x => x.JobId == job.JobId
-            && x.Status == QuotationStatuses.Approved, ct)
-            ?? throw new JobProblem(409, "An approved quotation is required before payment.");
-        var amount = new JobFinancialAmount
-        {
-            JobId = job.JobId,
-            LabourLkr = quotation.LabourTotalLkr,
-            ApprovedByUserId = quotation.DecidedByUserId ?? Guid.Empty,
-            ApprovedAtUtc = quotation.DecidedAtUtc ?? clock.GetUtcNow().UtcDateTime,
-            LabourPriceVersionId = job.Booking.LabourPriceVersionId
-        };
+            && x.Status == QuotationStatuses.Approved, ct);
+        // Fixed-price jobs (no quotation) are paid at the labour price agreed when booking.
+        var amount = quotation is null
+            ? await db.JobFinancialAmounts.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == job.JobId, ct)
+            : new JobFinancialAmount
+            {
+                JobId = job.JobId,
+                LabourLkr = quotation.LabourTotalLkr,
+                ApprovedByUserId = quotation.DecidedByUserId ?? Guid.Empty,
+                ApprovedAtUtc = quotation.DecidedAtUtc ?? clock.GetUtcNow().UtcDateTime,
+                LabourPriceVersionId = job.Booking.LabourPriceVersionId
+            };
+        if (amount is null || Amounts(job, amount, quotation) is not { Labour: > 0 })
+            throw new JobProblem(409, "An approved price is required before payment.");
         var rate = await db.CommissionRateVersions.OrderByDescending(x => x.EffectiveAtUtc)
             .ThenByDescending(x => x.VersionId).FirstAsync(ct);
         return (amount, rate, quotation);
@@ -255,13 +258,31 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             notifications.Stage(new(payment.CustomerUserId, NotificationType.NearFixPaymentRecorded, payment.JobId), ct);
     }
 
-    private JobPayment NewPayment(Job job, JobFinancialAmount amount, Quotation quotation,
+    private JobPayment NewPayment(Job job, JobFinancialAmount amount, Quotation? quotation,
         CommissionRateVersion rate, string method, string status, bool simulated)
-        => new() { PaymentId = Guid.NewGuid(), JobId = job.JobId, ProviderId = job.ProviderId,
+    {
+        var (labour, transport, total) = Amounts(job, amount, quotation)!.Value;
+        return new() { PaymentId = Guid.NewGuid(), JobId = job.JobId, ProviderId = job.ProviderId,
             CustomerUserId = job.Booking.CustomerUserId, CommissionVersionId = rate.VersionId,
-            Method = method, Status = status, IsSimulated = simulated, LabourLkr = amount.LabourLkr,
-            TransportLkr = quotation.TravelTotalLkr, TotalLkr = quotation.CustomerTotalLkr,
+            Method = method, Status = status, IsSimulated = simulated, LabourLkr = labour,
+            TransportLkr = transport, TotalLkr = total,
             CreatedAtUtc = clock.GetUtcNow().UtcDateTime };
+    }
+
+    /// <summary>
+    /// The amount the customer pays. An approved quotation is authoritative: everything except travel
+    /// (labour, materials, inspection) is the service amount, so total = service + transport as the
+    /// payment table requires. Without a quotation the fixed labour price agreed at booking applies.
+    /// </summary>
+    private static (decimal Labour, decimal Transport, decimal Total)? Amounts(Job job,
+        JobFinancialAmount? amount, Quotation? quotation)
+    {
+        if (quotation is not null)
+            return (quotation.CustomerTotalLkr - quotation.TravelTotalLkr, quotation.TravelTotalLkr, quotation.CustomerTotalLkr);
+        if (amount is null) return null;
+        var transport = job.Booking?.AgreedTransportChargeLkr ?? 0m;
+        return (amount.LabourLkr, transport, amount.LabourLkr + transport);
+    }
 
     private static CommissionRates ToRates(CommissionRateVersion x)
         => new(x.FirstRatePercent, x.SecondRatePercent, x.RemainingRatePercent,

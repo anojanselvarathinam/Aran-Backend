@@ -9,10 +9,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.RescueLink.Donations;
 
 /// <summary>
-/// Donation endpoints. [NonController] keeps them out of production routing until the
-/// donation schema is approved and deployed; isolated API tests explicitly opt in.
+/// Donation endpoints. The donation schema (migration 20261205093329) is deployed, so these
+/// routes are enabled in production.
 /// </summary>
-[NonController]
 [ApiController]
 [Route("api/rescuelink")]
 [DonationApiException]

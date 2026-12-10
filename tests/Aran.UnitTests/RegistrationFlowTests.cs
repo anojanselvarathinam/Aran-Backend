@@ -229,12 +229,16 @@ public sealed class RegistrationFlowTests : IDisposable
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
-        Assert.Equal(LoginResultKind.AuthenticationFailed, (await new LoginService(_db, _passwords)
+        // The pending applicant can still sign in (to finish NIC upload / see pending status),
+        // but receives no provider role until an Admin approves the application.
+        var pendingLogin = await new LoginService(_db, _passwords)
             .LoginAsync(new LoginRequest
             {
                 Email = "provider@example.com",
                 Password = "ValidPassword123!"
-            }, default)).Kind);
+            }, default);
+        Assert.Equal(LoginResultKind.Authenticated, pendingLogin.Kind);
+        Assert.DoesNotContain(pendingLogin.Roles!, role => role.RoleCode == "service_provider");
     }
 
     [Fact]

@@ -143,6 +143,7 @@ public static class DependencyInjection
         services.AddScoped<RoleManagementService>();
         services.AddScoped<IRoleCatalog>(provider => provider.GetRequiredService<RoleManagementService>());
         services.AddScoped<IRoleManagementService>(provider => provider.GetRequiredService<RoleManagementService>());
+        services.AddScoped<IDonorSelfActivation>(provider => provider.GetRequiredService<RoleManagementService>());
         return services;
     }
     public static IServiceCollection AddServiceDiscoveryServices(this IServiceCollection services)

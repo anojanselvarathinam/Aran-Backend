@@ -9,10 +9,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Aran.Api.Modules.RescueLink.Relief;
 
 /// <summary>
-/// Inventory routes use the shared RescueLink administration policy. Production discovery stays
-/// disabled until the approved schema is deployed; isolated API tests opt in explicitly.
+/// Inventory routes use the shared RescueLink administration policy. The hub/inventory schema
+/// (migration 20261205093329) is deployed, so these routes are enabled in production.
 /// </summary>
-[NonController]
 [ApiController]
 [Route("api/rescuelink")]
 [InventoryApiException]

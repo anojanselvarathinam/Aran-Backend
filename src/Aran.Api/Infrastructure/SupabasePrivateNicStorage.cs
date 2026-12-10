@@ -15,12 +15,15 @@ public sealed class SupabasePrivateNicStorage(HttpClient http, IConfiguration co
         var origin = configuration["ProviderIdentity:Storage:Url"];
         var secret = configuration["ProviderIdentity:Storage:SecretKey"];
         if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps || uri.AbsolutePath != "/" ||
+            uri.Scheme != Uri.UriSchemeHttps ||
             !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) ||
             !string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrWhiteSpace(secret))
             throw new PrivateNicStorageUnavailableException();
 
-        var request = new HttpRequestMessage(method, new Uri(uri, path));
+        // Only the project origin is used: a configured REST path such as "/rest/v1/" (the
+        // usual Supabase project URL copy) must not disable storage, so it is ignored here.
+        var projectOrigin = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
+        var request = new HttpRequestMessage(method, new Uri(projectOrigin, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
         request.Headers.TryAddWithoutValidation("apikey", secret);
         return request;

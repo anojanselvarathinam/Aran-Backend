@@ -59,7 +59,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var actor = await ActorAsync(providerView, ct);
         var booking = await OwnedAsync(id, actor, providerView, ct);
         await ExpireIfDueAsync(booking, ct);
-        return ToResponse(booking);
+        return (await WithNamesAsync([ToResponse(booking)], ct))[0];
     }
 
     public async Task<BookingPage> ListAsync(bool providerView, int page, int pageSize, string? status, CancellationToken ct)
@@ -73,7 +73,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (status is not null) query = query.Where(x => x.Status == status);
         var rows = await query.AsNoTracking().OrderByDescending(x => x.CreatedAtUtc)
             .ThenByDescending(x => x.BookingId).Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
-        return new(rows.Select(ToResponse).ToArray(), page, pageSize);
+        return new(await WithNamesAsync(rows.Select(ToResponse).ToArray(), ct), page, pageSize);
     }
 
     public async Task<BookingDashboard> DashboardAsync(bool providerView, CancellationToken ct)
@@ -528,6 +528,27 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
             throw new BookingProblem(400, "Invalid status filter.");
     }
 
+
+    // Resolves display names for read/list responses in three set-based queries (no N+1).
+    private async Task<BookingResponse[]> WithNamesAsync(IReadOnlyCollection<BookingResponse> items, CancellationToken ct)
+    {
+        if (items.Count == 0) return [];
+        var providerIds = items.Select(x => x.ProviderId).Distinct().ToArray();
+        var serviceIds = items.Select(x => x.ServiceId).Distinct().ToArray();
+        var customerIds = items.Select(x => x.CustomerUserId).Distinct().ToArray();
+        var providers = await db.Providers.AsNoTracking().Where(x => providerIds.Contains(x.ProviderId))
+            .ToDictionaryAsync(x => x.ProviderId, x => x.DisplayName, ct);
+        var services = await db.Services.AsNoTracking().Where(x => serviceIds.Contains(x.ServiceId))
+            .ToDictionaryAsync(x => x.ServiceId, x => x.Name, ct);
+        var customers = await db.UserProfiles.AsNoTracking().Where(x => customerIds.Contains(x.UserId))
+            .ToDictionaryAsync(x => x.UserId, x => x.DisplayName, ct);
+        return items.Select(x => x with
+        {
+            ProviderName = providers.GetValueOrDefault(x.ProviderId),
+            ServiceName = services.GetValueOrDefault(x.ServiceId),
+            CustomerName = customers.GetValueOrDefault(x.CustomerUserId)
+        }).ToArray();
+    }
     private static BookingResponse ToResponse(Booking x) => new BookingResponse(x.BookingId, x.CustomerUserId, x.ProviderId,
         x.ServiceId, x.WorkDescription, x.CustomerLatitude, x.CustomerLongitude, x.PreferredAtUtc,
         x.Status, x.Reason, x.CreatedAtUtc, x.UpdatedAtUtc, x.AcceptedAtUtc, x.RejectedAtUtc,

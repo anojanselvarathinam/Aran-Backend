@@ -28,6 +28,10 @@ public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid P
 {
     public decimal? AgreedLabourChargeLkr { get; init; }
     public Guid? LabourPriceVersionId { get; init; }
+    /// <summary>Display names resolved for read/list responses so clients need no extra lookups.</summary>
+    public string? ServiceName { get; init; }
+    public string? ProviderName { get; init; }
+    public string? CustomerName { get; init; }
 }
 
 public sealed record BookingPage(BookingResponse[] Items, int Page, int PageSize);
