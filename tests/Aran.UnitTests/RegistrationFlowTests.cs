@@ -156,10 +156,24 @@ public sealed class RegistrationFlowTests : IDisposable
     public async Task DuplicateEmailAndAdminRoleRejected()
     {
         await _service.RegisterAsync(Request(), default);
-        Assert.Equal(RegistrationResultKind.Conflict, (await _service.RegisterAsync(Request("NEW@example.com"), default)).Kind);
+        var otherPassword = Request("NEW@example.com");
+        otherPassword = new RegisterRequest { Email = otherPassword.Email, Password = "DifferentPassword9!",
+            DisplayName = otherPassword.DisplayName, Role = otherPassword.Role, MobileNumber = otherPassword.MobileNumber,
+            AcceptTerms = true, AcceptPrivacy = true };
+        Assert.Equal(RegistrationResultKind.Conflict, (await _service.RegisterAsync(otherPassword, default)).Kind);
         var admin = new RegisterRequest { Email = "admin@example.com", Password = "ValidPassword123!",
             DisplayName = "Admin", Role = "admin", MobileNumber = "0771234567", AcceptTerms = true, AcceptPrivacy = true };
         Assert.Equal(RegistrationResultKind.InvalidRole, (await _service.RegisterAsync(admin, default)).Kind);
+    }
+
+    [Fact]
+    public async Task UnverifiedAccountCanRegisterAgainWithSamePassword()
+    {
+        var first = await _service.RegisterAsync(Request(), default);
+        var again = await _service.RegisterAsync(Request("NEW@example.com"), default);
+        Assert.Equal(RegistrationResultKind.Created, again.Kind);
+        Assert.Equal(first.Response!.UserId, again.Response!.UserId);
+        Assert.True(again.Response.VerificationRequired);
     }
 
     [Theory]
