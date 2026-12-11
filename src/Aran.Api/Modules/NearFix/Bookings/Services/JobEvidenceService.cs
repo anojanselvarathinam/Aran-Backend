@@ -91,11 +91,9 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
         report.DecidedAtUtc = clock.GetUtcNow().UtcDateTime;
         report.DisputeReason = confirm ? null : reason;
         job.Booking.ArrivalVerified = confirm;
-        // The app's customer action is "Confirm & Start Job". Work may only start on a
-        // customer-approved quotation; without one the arrival is recorded and the job stays
-        // Pending until the quotation is approved (QuotationService starts it then).
-        if (confirm && job.Status == JobStatuses.Pending && await db.Quotations.AnyAsync(x => x.JobId == id
-                && x.Status == Aran.Api.Modules.NearFix.Quotations.QuotationStatuses.Approved, ct))
+        // The app's customer action is "Confirm & Start Job": the customer's confirmation
+        // of the provider's Start Job starts the work.
+        if (confirm && job.Status == JobStatuses.Pending)
             await lifecycle.StartWithCustomerConsentAsync(job, actor, report.DecidedAtUtc.Value, ct);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(report);
