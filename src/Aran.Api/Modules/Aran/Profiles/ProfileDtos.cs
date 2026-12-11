@@ -6,7 +6,8 @@ namespace Aran.Api.DTOs;
 public sealed record ProfileResponse(string DisplayName, string? ProfileImageUrl,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
-public sealed record ProfileContactResponse(string Email);
+/// <summary>The signed-in user's own sign-in email and registered mobile number.</summary>
+public sealed record ProfileContactResponse(string Email, string? MobileNumber = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class UpdateProfileRequest : IValidatableObject
@@ -21,10 +22,19 @@ public sealed class UpdateProfileRequest : IValidatableObject
         init => _displayName = value?.Trim() ?? string.Empty;
     }
 
+    /// <summary>
+    /// Optional Sri Lankan mobile number (same rule as registration).
+    /// Left out or null keeps the saved number.
+    /// </summary>
+    [StringLength(20)]
+    public string? MobileNumber { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (DisplayName.Any(char.IsControl))
             yield return new ValidationResult("Display name must not contain control characters.", [nameof(DisplayName)]);
+        if (MobileNumber is not null && Aran.Api.Services.RegistrationService.NormalizeMobile(MobileNumber) is null)
+            yield return new ValidationResult("Enter a valid Sri Lankan mobile number.", [nameof(MobileNumber)]);
     }
 }
 
