@@ -406,7 +406,7 @@ if (app.Environment.IsDevelopment())
         IConfiguration configuration,
         CancellationToken cancellationToken) =>
     {
-        var recipientEmail = configuration["Smtp:Username"];
+        var recipientEmail = configuration["Email:TestRecipient"] ?? configuration["Smtp:Username"];
         if (string.IsNullOrWhiteSpace(recipientEmail))
         {
             return Results.Problem(
