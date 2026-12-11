@@ -41,6 +41,26 @@ public class SheltersController(AranDbContext db, IShelterService shelters) : Co
             guidance.Select(ShelterResponseMapper.ToListItem).ToList()));
     }
 
+    // Admin reads return verified, unverified, available and full shelters; public reads above stay restricted.
+    [Authorize(Policy = "Admin"), HttpGet("admin/shelters")]
+    public async Task<IActionResult> AdminList(CancellationToken ct)
+    {
+        var list = await db.Shelters.AsNoTracking()
+            .Include(x => x.EvacuationGuidance)
+            .OrderBy(x => x.Name).ThenBy(x => x.Id)
+            .ToListAsync(ct);
+        return Ok(list.Select(ShelterResponseMapper.ToAdminDto).ToList());
+    }
+
+    [Authorize(Policy = "Admin"), HttpGet("admin/shelters/{id:guid}")]
+    public async Task<IActionResult> AdminGet(Guid id, CancellationToken ct)
+    {
+        var x = await db.Shelters.AsNoTracking()
+            .Include(x => x.EvacuationGuidance)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
+        return x is null ? NotFound() : Ok(ShelterResponseMapper.ToAdminDto(x));
+    }
+
     [Authorize(Policy = "Admin"), HttpPost("admin/shelters")]
     public async Task<IActionResult> Create(ShelterDto dto, CancellationToken ct)
     {
