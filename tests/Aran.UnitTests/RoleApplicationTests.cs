@@ -531,6 +531,35 @@ public sealed class RoleApplicationTests : IDisposable
     }
 
     [Fact]
+    public async Task AdminListAndDetailIncludeApplicantRegisteredDetailsButApplicantViewDoesNot()
+    {
+        using (var db = new AranDbContext(_options))
+        {
+            db.UserProfiles.Add(new UserProfile { UserId = _owner, DisplayName = "Registered Provider", MobileNumber = "+94771234567" });
+            await db.SaveChangesAsync();
+        }
+        var item = await Create(role: "service_provider");
+        var withoutProfile = await Create(_other);
+        Authorize(_admin, "admin");
+        var page = (await _client.GetFromJsonAsync<RoleApplicationPage<AdminRoleApplicationResponse>>(AdminRoute + "?status=Pending"))!;
+        var listed = page.Items.Single(x => x.ApplicationId == item.ApplicationId);
+        Assert.Equal("Registered Provider", listed.ApplicantName);
+        Assert.Equal("+94771234567", listed.ApplicantMobile);
+        Assert.Equal(_owner + "@private.test", listed.ApplicantEmail);
+        var other = page.Items.Single(x => x.ApplicationId == withoutProfile.ApplicationId);
+        Assert.Null(other.ApplicantName);
+        Assert.Null(other.ApplicantMobile);
+        var detail = (await _client.GetFromJsonAsync<AdminRoleApplicationResponse>($"{AdminRoute}/{item.ApplicationId}"))!;
+        Assert.Equal("Registered Provider", detail.ApplicantName);
+        Assert.Equal("+94771234567", detail.ApplicantMobile);
+        Authorize(_owner);
+        var own = await (await _client.GetAsync($"{Route}/{item.ApplicationId}")).Content.ReadAsStringAsync();
+        Assert.DoesNotContain("+94771234567", own);
+        Assert.DoesNotContain("applicantName", own);
+        Assert.DoesNotContain("@private.test", own);
+    }
+
+    [Fact]
     public async Task AssignmentFailureRollsBackReviewAndDoesNotExposeDatabaseDetails()
     {
         var id = (await Create()).ApplicationId;
