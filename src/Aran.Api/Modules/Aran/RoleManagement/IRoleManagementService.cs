@@ -14,5 +14,11 @@ public interface IRoleManagementService
     Task RemoveAsync(Guid userId, Guid roleId, CancellationToken cancellationToken = default);
 }
 
+public interface IDonorSelfActivation
+{
+    // BRD: Donor is self-activated by an active normal user; no admin approval is required.
+    Task<AssignedRoleResponse> ActivateDonorAsync(CancellationToken cancellationToken = default);
+}
+
 public sealed class RoleManagementConflictException(string message) : Exception(message);
 public sealed class RoleManagementNotFoundException : Exception;

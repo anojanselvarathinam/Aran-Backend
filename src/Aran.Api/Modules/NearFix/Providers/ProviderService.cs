@@ -105,13 +105,21 @@ public sealed class ProviderService : IProviderService
             ? null
             : keyword.Trim().ToLowerInvariant();
 
+        // Category names use a nondeterministic (case-insensitive) collation, which PostgreSQL
+        // rejects in LIKE. The category table is small, so match names in memory and filter by id.
+        var keywordCategoryIds = normalizedKeyword == null
+            ? new List<Guid>()
+            : (await _dbContext.ServiceCategories.AsNoTracking().Where(category => category.IsActive)
+                    .Select(category => new { category.CategoryId, category.Name }).ToListAsync(cancellationToken))
+                .Where(category => category.Name.ToLowerInvariant().Contains(normalizedKeyword))
+                .Select(category => category.CategoryId).ToList();
+
         var query = PublicProviders()
             .Where(provider => categoryId == null || provider.Categories.Any(mapping =>
                 mapping.CategoryId == categoryId && mapping.ServiceCategory.IsActive))
             .Where(provider => normalizedKeyword == null
                 || provider.DisplayName.ToLower().Contains(normalizedKeyword)
-                || provider.Categories.Any(mapping => mapping.ServiceCategory.IsActive
-                    && mapping.ServiceCategory.Name.ToLower().Contains(normalizedKeyword)))
+                || provider.Categories.Any(mapping => keywordCategoryIds.Contains(mapping.CategoryId)))
             .Include(provider => provider.Categories)
                 .ThenInclude(mapping => mapping.ServiceCategory);
 

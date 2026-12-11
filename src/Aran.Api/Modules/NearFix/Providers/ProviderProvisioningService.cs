@@ -60,6 +60,7 @@ public sealed class ProviderProvisioningService(AranDbContext db, IHttpContextAc
             VerificationStatus = ProviderVerificationStatus.Verified, IsActive = true, IsAvailable = false,
             OfflineSinceUtc = now, InactivityCycleId = Guid.NewGuid(), CreatedAt = now, UpdatedAt = now
         };
+        ProviderServiceAreaDefaults.Apply(provider, application.ServiceArea);
         foreach (var category in categories)
             provider.Categories.Add(new ProviderCategory { ProviderId = provider.ProviderId, CategoryId = category.CategoryId });
         db.Providers.Add(provider);

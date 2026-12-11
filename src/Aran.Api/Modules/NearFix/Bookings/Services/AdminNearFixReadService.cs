@@ -46,7 +46,10 @@ public sealed record AdminJob(Guid JobId, Guid BookingId, Guid CustomerUserId, G
 public sealed record AdminPayment(Guid PaymentId, Guid JobId, Guid ProviderId, Guid CustomerUserId,
     string Method, string Status, bool IsSimulated, decimal LabourLkr, decimal TransportLkr,
     decimal TotalLkr, decimal CommissionLkr, decimal PreviousCommissionDeductedLkr,
-    decimal NetCardEarningsLkr, Guid CommissionVersionId, DateTime CreatedAtUtc, DateTime? PaidAtUtc);
+    decimal NetCardEarningsLkr, Guid CommissionVersionId, DateTime CreatedAtUtc, DateTime? PaidAtUtc,
+    string? ServiceName = null, string? CustomerName = null, string? ProviderName = null,
+    string? JobStatus = null, DateTime? CompletedAtUtc = null,
+    decimal? QuotedLabourLkr = null, decimal? QuotedMaterialsLkr = null);
 public sealed record AdminCommission(Guid PaymentId, Guid JobId, Guid ProviderId,
     Guid RateVersionId, DateTime PaidAtUtc, decimal CalculatedLkr, decimal DueLkr,
     decimal CollectedLkr, decimal RealOutstandingLkr, decimal SimulatedDeductedLkr);
@@ -318,7 +321,18 @@ public sealed class AdminNearFixReadService(AranDbContext db, IHttpContextAccess
             .Select(x => new AdminPayment(x.PaymentId, x.JobId, x.ProviderId, x.CustomerUserId,
                 x.Method, x.Status, x.IsSimulated, x.LabourLkr, x.TransportLkr, x.TotalLkr,
                 x.CommissionLkr, x.PreviousCommissionDeductedLkr, x.NetCardEarningsLkr,
-                x.CommissionVersionId, x.CreatedAtUtc, x.PaidAtUtc));
+                x.CommissionVersionId, x.CreatedAtUtc, x.PaidAtUtc,
+                x.Job.Booking.Service.Name,
+                db.Users.Where(u => u.UserId == x.CustomerUserId)
+                    .Select(u => u.Profile == null ? null : u.Profile.DisplayName).FirstOrDefault(),
+                x.Job.Booking.Provider.DisplayName,
+                x.Job.Status,
+                x.Job.ConfirmedAtUtc ?? x.Job.AdminVerifiedAtUtc,
+                // Labour vs materials as approved on the quotation (labour is the commission base).
+                db.Quotations.Where(qt => qt.JobId == x.JobId && qt.Status == "Approved")
+                    .Select(qt => (decimal?)qt.LabourTotalLkr).FirstOrDefault(),
+                db.Quotations.Where(qt => qt.JobId == x.JobId && qt.Status == "Approved")
+                    .Select(qt => (decimal?)(qt.MaterialsTotalLkr + qt.InspectionTotalLkr)).FirstOrDefault()));
         return await PageAsync(query, q, ct);
     }
 

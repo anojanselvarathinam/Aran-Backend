@@ -16,7 +16,7 @@ namespace Aran.Api.Modules.RescueLink.Sos;
 
 [ApiController, Route("api/rescuelink/sos"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme + ",Guest")]
-public sealed class SosController(AranDbContext db, GuestService guests, TimeProvider clock, IOptions<EmergencyReceiverOptions> receiverOptions, IAuditLogWriter audit) : ControllerBase
+public sealed class SosController(AranDbContext db, GuestService guests, TimeProvider clock, IOptions<EmergencyReceiverOptions> receiverOptions, IAuditLogWriter audit, ISosSmsSender smsSender) : ControllerBase
 {
     private Guid? UserId => Guid.TryParse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && User.HasClaim(c => c.Type == "msid") ? id : null;
     private Guid? GuestId => Guid.TryParse(User.FindFirstValue("guest_id"), out var id) ? id : null;
@@ -71,7 +71,8 @@ public sealed class SosController(AranDbContext db, GuestService guests, TimePro
                 var token = Request.Headers.Authorization.ToString();
                 token = token.StartsWith("Guest ", StringComparison.OrdinalIgnoreCase) ? token[6..] : "";
                 var result = await guests.AcceptAsync(token, dto.ClientRequestId.ToString("D"), "sos", hash, GuestRequestKind.Sos, Persist, ct);
-                var created = await db.SosRequests.AsNoTracking().Include(x => x.Recipients).SingleAsync(x => x.OwnerGuestId == guestId && x.ClientRequestId == dto.ClientRequestId, ct);
+                var created = await db.SosRequests.Include(x => x.Recipients).SingleAsync(x => x.OwnerGuestId == guestId && x.ClientRequestId == dto.ClientRequestId, ct);
+                if (!result.Replayed) await SendServerSmsAsync(created, ct);
                 return Ok(ToSubmitResponse(created, result.Replayed));
             }
 
@@ -82,6 +83,7 @@ public sealed class SosController(AranDbContext db, GuestService guests, TimePro
             db.SosRequestHistory.Add(new SosRequestHistory { SosRequestId = request.Id, EventType = "Submitted", NewValue = nameof(SosReviewStatus.AwaitingReview), ChangedBy = user.ToString("D"), ChangedAtUtc = now });
             audit.Stage(new(user, AuditModule.RescueLink, AuditAction.Created, AuditEntityType.SosRequest, request.Id), ct);
             await db.SaveChangesAsync(ct);
+            await SendServerSmsAsync(request, ct);
             return StatusCode(StatusCodes.Status201Created, ToSubmitResponse(request, false));
         }
         catch (GuestRequestException error)
@@ -148,6 +150,40 @@ public sealed class SosController(AranDbContext db, GuestService guests, TimePro
 
     private IQueryable<SosRequest> MineQuery() => db.SosRequests.AsNoTracking().Where(x =>
         (UserId != null && x.OwnerUserId == UserId) || (GuestId != null && x.OwnerGuestId == GuestId));
+
+    /// <summary>
+    /// Sends the SOS SMS from the server (Twilio) to the rescue-team receiver and the selected personal contacts.
+    /// An SMS failure never fails the SOS itself: the statuses record the outcome and the app falls back to the device SMS composer.
+    /// </summary>
+    private async Task SendServerSmsAsync(SosRequest request, CancellationToken ct)
+    {
+        if (!smsSender.IsConfigured) return;
+        var message = TwilioSosSmsSender.BuildMessage(request);
+        var changed = false;
+        var receiver = receiverOptions.Value.PhoneNumber;
+        if (!string.IsNullOrWhiteSpace(receiver))
+        {
+            var sent = await smsSender.SendAsync(NormalizeOptionalPhone(receiver)!, message, ct);
+            changed = RecordSms(request, "DemonstrationReceiver", request.DemonstrationSmsStatus, sent ? "SentByServer" : "ServerSendFailed");
+            request.DemonstrationSmsStatus = sent ? "SentByServer" : "ServerSendFailed";
+        }
+        if (request.Recipients.Count > 0)
+        {
+            var sentCount = 0;
+            foreach (var phone in request.Recipients.Select(x => x.PhoneNumber).Distinct())
+                if (await smsSender.SendAsync(phone, message, ct)) sentCount++;
+            var status = sentCount > 0 ? "SentByServer" : "ServerSendFailed";
+            changed = RecordSms(request, "PersonalContacts", request.PersonalSmsStatus, status);
+            request.PersonalSmsStatus = status;
+        }
+        if (changed) await db.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private bool RecordSms(SosRequest request, string target, string prior, string status)
+    {
+        db.SosRequestHistory.Add(new SosRequestHistory { SosRequestId = request.Id, EventType = "ServerSmsStatus", PreviousValue = prior, NewValue = status, ChangedBy = "system", Note = $"Twilio:{target}", ChangedAtUtc = Now });
+        return true;
+    }
 
     private SosRequest CreateRequest(SosSubmitDto dto, string hash, string owner, DateTimeOffset now, List<(Guid? Id, string Name, string Phone, string Type)> contacts)
     {

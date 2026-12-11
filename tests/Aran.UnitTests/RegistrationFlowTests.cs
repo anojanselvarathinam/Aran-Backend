@@ -156,10 +156,24 @@ public sealed class RegistrationFlowTests : IDisposable
     public async Task DuplicateEmailAndAdminRoleRejected()
     {
         await _service.RegisterAsync(Request(), default);
-        Assert.Equal(RegistrationResultKind.Conflict, (await _service.RegisterAsync(Request("NEW@example.com"), default)).Kind);
+        var otherPassword = Request("NEW@example.com");
+        otherPassword = new RegisterRequest { Email = otherPassword.Email, Password = "DifferentPassword9!",
+            DisplayName = otherPassword.DisplayName, Role = otherPassword.Role, MobileNumber = otherPassword.MobileNumber,
+            AcceptTerms = true, AcceptPrivacy = true };
+        Assert.Equal(RegistrationResultKind.Conflict, (await _service.RegisterAsync(otherPassword, default)).Kind);
         var admin = new RegisterRequest { Email = "admin@example.com", Password = "ValidPassword123!",
             DisplayName = "Admin", Role = "admin", MobileNumber = "0771234567", AcceptTerms = true, AcceptPrivacy = true };
         Assert.Equal(RegistrationResultKind.InvalidRole, (await _service.RegisterAsync(admin, default)).Kind);
+    }
+
+    [Fact]
+    public async Task UnverifiedAccountCanRegisterAgainWithSamePassword()
+    {
+        var first = await _service.RegisterAsync(Request(), default);
+        var again = await _service.RegisterAsync(Request("NEW@example.com"), default);
+        Assert.Equal(RegistrationResultKind.Created, again.Kind);
+        Assert.Equal(first.Response!.UserId, again.Response!.UserId);
+        Assert.True(again.Response.VerificationRequired);
     }
 
     [Theory]
@@ -229,12 +243,16 @@ public sealed class RegistrationFlowTests : IDisposable
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
-        Assert.Equal(LoginResultKind.AuthenticationFailed, (await new LoginService(_db, _passwords)
+        // The pending applicant can still sign in (to finish NIC upload / see pending status),
+        // but receives no provider role until an Admin approves the application.
+        var pendingLogin = await new LoginService(_db, _passwords)
             .LoginAsync(new LoginRequest
             {
                 Email = "provider@example.com",
                 Password = "ValidPassword123!"
-            }, default)).Kind);
+            }, default);
+        Assert.Equal(LoginResultKind.Authenticated, pendingLogin.Kind);
+        Assert.DoesNotContain(pendingLogin.Roles!, role => role.RoleCode == "service_provider");
     }
 
     [Fact]

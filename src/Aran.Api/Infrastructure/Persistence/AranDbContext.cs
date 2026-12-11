@@ -37,6 +37,7 @@ public class AranDbContext : DbContext
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
     public DbSet<BookingStatusHistory> BookingStatusHistory => Set<BookingStatusHistory>();
+    public DbSet<BookingCancellationCase> BookingCancellationRequests => Set<BookingCancellationCase>();
     public DbSet<Job> Jobs => Set<Job>();
     public DbSet<JobStatusHistory> JobStatusHistory => Set<JobStatusHistory>();
     public DbSet<ArrivalReport> ArrivalReports => Set<ArrivalReport>();
@@ -71,6 +72,7 @@ public class AranDbContext : DbContext
     public DbSet<MobileSession> MobileSessions => Set<MobileSession>();
     public DbSet<MobileRefreshToken> MobileRefreshTokens => Set<MobileRefreshToken>();
     public DbSet<AdminSessionRefreshToken> AdminSessionRefreshTokens => Set<AdminSessionRefreshToken>();
+    public DbSet<UserExternalLogin> UserExternalLogins => Set<UserExternalLogin>();
 
     // RescueLink Entities
     public DbSet<DisasterInformation> Disasters => Set<DisasterInformation>();
@@ -101,6 +103,7 @@ public class AranDbContext : DbContext
     public DbSet<DeliveryStatusHistory> DeliveryStatusHistory => Set<DeliveryStatusHistory>();
     public DbSet<DeliveryConfirmation> DeliveryConfirmations => Set<DeliveryConfirmation>();
     public DbSet<PickupCredential> PickupCredentials => Set<PickupCredential>();
+    public DbSet<Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence> VolunteerPresence => Set<Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence>();
     public DbSet<RequestScreeningResult> RequestScreeningResults => Set<RequestScreeningResult>();
     public DbSet<RequestScreeningFlag> RequestScreeningFlags => Set<RequestScreeningFlag>();
     public DbSet<RequestScreeningReview> RequestScreeningReviews => Set<RequestScreeningReview>();
@@ -243,6 +246,7 @@ public class AranDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
         MobileAuthenticationConfiguration.Configure(modelBuilder);
+        ExternalLoginConfiguration.Configure(modelBuilder);
         GuestConfiguration.Configure(modelBuilder);
         modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
         modelBuilder.ApplyConfiguration(new NotificationConfiguration());
@@ -268,6 +272,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new BookingConfiguration());
         modelBuilder.ApplyConfiguration(new BookingMessageConfiguration());
         modelBuilder.ApplyConfiguration(new BookingStatusHistoryConfiguration());
+        modelBuilder.ApplyConfiguration(new BookingCancellationCaseConfiguration());
         modelBuilder.ApplyConfiguration(new JobConfiguration());
         modelBuilder.ApplyConfiguration(new JobStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new ArrivalReportConfiguration());
@@ -399,6 +404,7 @@ public class AranDbContext : DbContext
         modelBuilder.ApplyConfiguration(new DeliveryStatusHistoryConfiguration());
         modelBuilder.ApplyConfiguration(new DeliveryConfirmationConfiguration());
         modelBuilder.ApplyConfiguration(new PickupCredentialConfiguration());
+        modelBuilder.ApplyConfiguration(new VolunteerPresenceConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningResultConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningFlagConfiguration());
         modelBuilder.ApplyConfiguration(new RequestScreeningReviewConfiguration());

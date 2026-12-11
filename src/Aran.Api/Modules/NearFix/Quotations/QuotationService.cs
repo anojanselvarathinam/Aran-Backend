@@ -13,7 +13,7 @@ public sealed class QuotationProblem(int status, string message) : Exception(mes
 }
 
 public sealed class QuotationService(AranDbContext db, IHttpContextAccessor context,
-    TimeProvider clock)
+    TimeProvider clock, Aran.Api.Modules.NearFix.Bookings.Services.JobLifecycle? lifecycle = null)
 {
     public async Task<QuotationResponse> CreateAsync(Guid bookingId,
         CreateQuotationRequest request, CancellationToken ct)
@@ -129,7 +129,7 @@ public sealed class QuotationService(AranDbContext db, IHttpContextAccessor cont
         var actor = await CustomerActorAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var quotation = await db.Quotations.Include(x => x.Items)
-            .Include(x => x.Job)
+            .Include(x => x.Job).Include(x => x.Booking)
             .SingleOrDefaultAsync(x => x.BookingId == bookingId, ct)
             ?? throw new QuotationProblem(404, "Quotation not found.");
         if (quotation.CustomerUserId != actor)
@@ -147,6 +147,11 @@ public sealed class QuotationService(AranDbContext db, IHttpContextAccessor cont
         quotation.DecidedAtUtc = now;
         quotation.UpdatedAtUtc = now;
         quotation.RejectionReason = approve ? null : reason!.Trim();
+        // The customer already confirmed the provider on site; approving the quote is the go-ahead,
+        // so the job starts here (the app has no separate Start Work request step).
+        if (approve && lifecycle is not null && quotation.Booking.ArrivalVerified
+            && quotation.Job.Status == JobStatuses.Pending)
+            await lifecycle.StartWithCustomerConsentAsync(quotation.Job, actor, now, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return ToResponse(quotation);

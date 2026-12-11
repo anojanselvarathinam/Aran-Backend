@@ -36,6 +36,19 @@ public sealed class CustomerBookingsController(BookingService service) : Control
     public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingCancellationRequest? request, CancellationToken ct)
         => Ok(await service.CancelAsync(id, request?.Reason, ct));
 
+    [HttpPatch("{id:guid}/resend"), Authorize(Policy = "SharedNormalUser")]
+    public async Task<ActionResult<BookingResponse>> Resend(Guid id, CancellationToken ct)
+        => Ok(await service.ResendAsync(id, ct));
+
+    [HttpPost("{id:guid}/cancellation-requests"), Authorize(Policy = "SharedNormalUser")]
+    public async Task<ActionResult<CancellationRequestResponse>> RequestCancellation(Guid id,
+        BookingReasonRequest request, CancellationToken ct)
+        => Ok(await service.RequestCancellationAsync(id, false, request.Reason, ct));
+
+    [HttpGet("{id:guid}/cancellation-requests")]
+    public async Task<ActionResult<CancellationRequestResponse[]>> CancellationRequests(Guid id, CancellationToken ct)
+        => Ok(await service.CancellationRequestsAsync(id, ct));
+
     [HttpGet("dashboard"), Authorize(Policy = "SharedNormalUser")]
     public async Task<ActionResult<BookingDashboard>> Dashboard(CancellationToken ct)
         => Ok(await service.DashboardAsync(false, ct));
@@ -91,6 +104,11 @@ public sealed class ProviderBookingsController(BookingService service) : Control
     public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingCancellationRequest request, CancellationToken ct)
         => Ok(await service.CancelAsync(id, request.Reason, ct));
 
+    [HttpPost("{id:guid}/cancellation-requests")]
+    public async Task<ActionResult<CancellationRequestResponse>> RequestCancellation(Guid id,
+        BookingReasonRequest request, CancellationToken ct)
+        => Ok(await service.RequestCancellationAsync(id, true, request.Reason, ct));
+
     [HttpGet("dashboard")]
     public async Task<ActionResult<BookingDashboard>> Dashboard(CancellationToken ct)
         => Ok(await service.DashboardAsync(true, ct));
@@ -117,4 +135,24 @@ public sealed class BookingExceptionAttribute : ExceptionFilterAttribute
             Detail = error is BookingProblem ? error.Message : null }) { StatusCode = status };
         context.ExceptionHandled = true;
     }
+}
+
+[ApiController, Route("api/admin/nearfix/cancellation-requests"), Authorize(Policy = "SharedAdmin"), BookingException]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class AdminCancellationRequestsController(BookingService service) : ControllerBase
+{
+    [HttpGet]
+    public async Task<ActionResult<CancellationRequestPage>> List(string? status = null, int page = 1,
+        int pageSize = 20, CancellationToken ct = default)
+        => Ok(await service.AdminCancellationRequestsAsync(status, page, pageSize, ct));
+
+    [HttpPatch("{id:guid}/approve")]
+    public async Task<ActionResult<CancellationRequestResponse>> Approve(Guid id,
+        CancellationDecisionRequest request, CancellationToken ct)
+        => Ok(await service.DecideCancellationAsync(id, true, request.Note, ct));
+
+    [HttpPatch("{id:guid}/reject")]
+    public async Task<ActionResult<CancellationRequestResponse>> Reject(Guid id,
+        CancellationDecisionRequest request, CancellationToken ct)
+        => Ok(await service.DecideCancellationAsync(id, false, request.Note, ct));
 }

@@ -6,7 +6,8 @@ public enum DeliveryRouteType
     DonorToHub,
     DonorToShelter,
     HubToHub,
-    HubToShelter
+    HubToShelter,
+    DonorToRecipient
 }
 
 // Provisional workflow values; confirm during integration.

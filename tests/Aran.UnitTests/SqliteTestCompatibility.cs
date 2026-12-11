@@ -36,6 +36,14 @@ internal static class SqliteTestCompatibility
         if (sql.Contains(donationQuantityCheck, StringComparison.Ordinal))
             return sql.Replace(donationQuantityCheck, sqliteDonationQuantityCheck, StringComparison.Ordinal);
 
+        // Same TEXT-versus-number issue for the decimal donation pickup coordinates.
+        const string donationLatitude = "CONSTRAINT \"CK_Donations_LatitudeRange\" CHECK (\"CollectionLatitude\" IS NULL OR \"CollectionLatitude\" BETWEEN -90 AND 90)";
+        const string donationLongitude = "CONSTRAINT \"CK_Donations_LongitudeRange\" CHECK (\"CollectionLongitude\" IS NULL OR \"CollectionLongitude\" BETWEEN -180 AND 180)";
+        if (sql.Contains(donationLatitude, StringComparison.Ordinal))
+            return sql
+                .Replace(donationLatitude, "CONSTRAINT \"CK_Donations_LatitudeRange\" CHECK (\"CollectionLatitude\" IS NULL OR CAST(\"CollectionLatitude\" AS NUMERIC) BETWEEN -90 AND 90)", StringComparison.Ordinal)
+                .Replace(donationLongitude, "CONSTRAINT \"CK_Donations_LongitudeRange\" CHECK (\"CollectionLongitude\" IS NULL OR CAST(\"CollectionLongitude\" AS NUMERIC) BETWEEN -180 AND 180)", StringComparison.Ordinal);
+
         const string inventoryBalances = "CONSTRAINT \"CK_InventoryItems_NonnegativeBalances\" CHECK (\"AvailableQuantity\" >= 0 AND \"ReservedQuantity\" >= 0 AND \"DistributedQuantity\" >= 0)";
         const string sqliteInventoryBalances = "CONSTRAINT \"CK_InventoryItems_NonnegativeBalances\" CHECK (CAST(\"AvailableQuantity\" AS NUMERIC) >= 0 AND CAST(\"ReservedQuantity\" AS NUMERIC) >= 0 AND CAST(\"DistributedQuantity\" AS NUMERIC) >= 0)";
         if (sql.Contains(inventoryBalances, StringComparison.Ordinal))

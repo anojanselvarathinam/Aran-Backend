@@ -122,6 +122,7 @@ public sealed class DonationService(
             CollectionLatitude = request.CollectionLatitude,
             CollectionLongitude = request.CollectionLongitude,
             DeliveryMethod = request.DeliveryMethod!.Value,
+            ReliefRequestId = request.ReliefRequestId,
             Status = DonationStatus.Pending,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
@@ -222,6 +223,7 @@ public sealed class DonationService(
             Id = donation.Id,
             Status = donation.Status,
             DeliveryMethod = donation.DeliveryMethod,
+            ReliefRequestId = donation.ReliefRequestId,
             Items = donation.Items.Select(item => new DonationItemResponse
             {
                 Id = item.Id,

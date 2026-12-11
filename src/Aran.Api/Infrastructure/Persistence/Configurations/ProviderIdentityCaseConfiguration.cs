@@ -22,6 +22,9 @@ public sealed class ProviderIdentityCaseConfiguration : IEntityTypeConfiguration
         builder.Property(x => x.BackSha256).HasMaxLength(64);
         builder.Property(x => x.FrontContentType).HasMaxLength(16);
         builder.Property(x => x.BackContentType).HasMaxLength(16);
+        builder.Property(x => x.FaceStorageKey).HasMaxLength(64);
+        builder.Property(x => x.FaceSha256).HasMaxLength(64);
+        builder.Property(x => x.FaceContentType).HasMaxLength(16);
         builder.Property(x => x.ReviewReason).HasMaxLength(1000);
         builder.Property(x => x.Version).IsConcurrencyToken();
         builder.HasIndex(x => x.UserId).HasDatabaseName("ix_provider_identity_owner");

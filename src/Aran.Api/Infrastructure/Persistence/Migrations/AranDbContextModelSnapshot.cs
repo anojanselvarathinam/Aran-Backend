@@ -179,7 +179,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_audit_logs_action", "action IN ('Created', 'Updated', 'Deleted', 'StatusChanged', 'RoleAssigned', 'RoleRemoved')");
 
-                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory', 'TransportSetting', 'JobResolution', 'CommissionSetting', 'NearFixComplaint', 'ServiceLabourCharge', 'SosRequest', 'EmergencyContact')");
+                            t.HasCheckConstraint("ck_audit_logs_entity_type", "entity_type IN ('User', 'Role', 'UserRole', 'UserProfile', 'Provider', 'ServiceCategory', 'TransportSetting', 'JobResolution', 'CommissionSetting', 'NearFixComplaint', 'ServiceLabourCharge', 'SosRequest', 'EmergencyContact', 'BookingCancellationRequest')");
 
                             t.HasCheckConstraint("ck_audit_logs_module", "module IN ('Shared', 'NearFix', 'RescueLink')");
                         });
@@ -587,7 +587,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_notifications_title_non_empty", "btrim(title) <> ''");
 
-                            t.HasCheckConstraint("ck_notifications_type_module", "(notification_type = 'AccountUpdated' AND module = 'Shared') OR (notification_type = 'ServiceUpdated' AND module = 'NearFix') OR (notification_type = 'RequestUpdated' AND module = 'RescueLink') OR (notification_type IN ('NearFixBookingRequested','NearFixBookingAccepted','NearFixBookingRejected','NearFixBookingCancelled','NearFixBookingExpired','NearFixCancellationDeadlineReminder','NearFixStartRequested','NearFixStartApproved','NearFixStartRejected','NearFixStartReminder','NearFixStartExpired','NearFixWorkCompleted','NearFixCompletionConfirmed','NearFixServiceReminder','NearFixCompletionRejected','NearFixCompletionReviewDue','NearFixIssueReported','NearFixWorkResumed','NearFixAdminVerifiedCompletion','NearFixJobTerminated','NearFixPaymentRecorded','NearFixRatingAvailable','NearFixRatingPublished','NearFixComplaintSubmitted','NearFixComplaintUnderReview','NearFixComplaintResolved','NearFixComplaintRejected') AND module = 'NearFix')");
+                            t.HasCheckConstraint("ck_notifications_type_module", "(notification_type = 'AccountUpdated' AND module = 'Shared') OR (notification_type = 'ServiceUpdated' AND module = 'NearFix') OR (notification_type = 'RequestUpdated' AND module = 'RescueLink') OR (notification_type IN ('NearFixBookingRequested','NearFixBookingAccepted','NearFixBookingRejected','NearFixBookingCancelled','NearFixBookingExpired','NearFixCancellationDeadlineReminder','NearFixStartRequested','NearFixStartApproved','NearFixStartRejected','NearFixStartReminder','NearFixStartExpired','NearFixWorkCompleted','NearFixCompletionConfirmed','NearFixServiceReminder','NearFixCompletionRejected','NearFixCompletionReviewDue','NearFixIssueReported','NearFixWorkResumed','NearFixAdminVerifiedCompletion','NearFixJobTerminated','NearFixPaymentRecorded','NearFixRatingAvailable','NearFixRatingPublished','NearFixComplaintSubmitted','NearFixComplaintUnderReview','NearFixComplaintResolved','NearFixComplaintRejected','NearFixBookingResponseReminder','NearFixBookingNoResponse','NearFixJobFollowUp','NearFixCancellationRequested','NearFixCancellationApproved','NearFixCancellationRejected') AND module = 'NearFix')");
                         });
                 });
 
@@ -700,6 +700,25 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("BackUploadedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("back_uploaded_at_utc");
+
+                    b.Property<string>("FaceContentType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("face_content_type");
+
+                    b.Property<string>("FaceSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("face_sha256");
+
+                    b.Property<string>("FaceStorageKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("face_storage_key");
+
+                    b.Property<DateTime?>("FaceUploadedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("face_uploaded_at_utc");
 
                     b.Property<string>("FrontContentType")
                         .HasMaxLength(16)
@@ -1064,6 +1083,56 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserExternalLogin", b =>
+                {
+                    b.Property<Guid>("ExternalLoginId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("external_login_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("email");
+
+                    b.Property<DateTimeOffset>("LastUsedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_used_at_utc");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("provider");
+
+                    b.Property<string>("ProviderUserId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("provider_user_id");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ExternalLoginId");
+
+                    b.HasIndex("Provider", "ProviderUserId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "Provider")
+                        .IsUnique();
+
+                    b.ToTable("user_external_logins", "public", t =>
+                        {
+                            t.HasCheckConstraint("external_login_provider", "provider IN ('google', 'facebook')");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserProfile", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -1281,6 +1350,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("labour_price_version_id");
 
+                    b.Property<DateTime?>("NoResponseNoticeSentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("no_response_notice_sent_at_utc");
+
                     b.Property<DateTime>("PreferredAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("preferred_at_utc");
@@ -1297,6 +1370,18 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("RejectedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("rejected_at_utc");
+
+                    b.Property<DateTime?>("RequestSentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("request_sent_at_utc");
+
+                    b.Property<int>("ResendCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("resend_count");
+
+                    b.Property<DateTime?>("ResponseReminderSentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("response_reminder_sent_at_utc");
 
                     b.Property<Guid>("ServiceId")
                         .HasColumnType("uuid")
@@ -1358,6 +1443,8 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_bookings_longitude", "customer_longitude BETWEEN -180 AND 180");
 
+                            t.HasCheckConstraint("ck_bookings_resend_count", "resend_count BETWEEN 0 AND 5");
+
                             t.HasCheckConstraint("ck_bookings_status", "status IN ('Pending','Accepted','Rejected','Cancelled','Expired','Terminated')");
 
                             t.HasCheckConstraint("ck_bookings_timestamps", "updated_at_utc >= created_at_utc AND preferred_at_utc > created_at_utc");
@@ -1365,6 +1452,87 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_bookings_transport", "(agreed_transport_rate_lkr_per_km IS NULL OR agreed_transport_rate_lkr_per_km >= 0) AND (agreed_distance_km IS NULL OR agreed_distance_km >= 0) AND (agreed_transport_charge_lkr IS NULL OR agreed_transport_charge_lkr >= 0) AND (NOT transport_charge_eligible OR arrival_verified)");
 
                             t.HasCheckConstraint("ck_bookings_type", "booking_type IN ('Legacy','Advance','SameDay','Instant')");
+                        });
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingCancellationCase", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<string>("AdminNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("admin_note");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("decided_at_utc");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decided_by_user_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("requested_by_user_id");
+
+                    b.Property<string>("RequesterRole")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("requester_role");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("RequestId")
+                        .HasName("pk_booking_cancellation_requests");
+
+                    b.HasIndex("BookingId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_booking_cancellation_requests_pending")
+                        .HasFilter("status = 'Pending'");
+
+                    b.HasIndex("DecidedByUserId");
+
+                    b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("Status", "CreatedAtUtc")
+                        .HasDatabaseName("ix_booking_cancellation_requests_queue");
+
+                    b.ToTable("booking_cancellation_requests", "nearfix", t =>
+                        {
+                            t.HasCheckConstraint("ck_booking_cancellation_requests_decision", "(status = 'Pending' AND decided_at_utc IS NULL AND decided_by_user_id IS NULL) OR (status IN ('Approved','Rejected') AND decided_at_utc IS NOT NULL AND decided_by_user_id IS NOT NULL AND admin_note IS NOT NULL AND length(trim(admin_note)) BETWEEN 3 AND 1000)");
+
+                            t.HasCheckConstraint("ck_booking_cancellation_requests_reason", "length(trim(reason)) BETWEEN 3 AND 1000");
+
+                            t.HasCheckConstraint("ck_booking_cancellation_requests_role", "requester_role IN ('Customer','Provider')");
+
+                            t.HasCheckConstraint("ck_booking_cancellation_requests_status", "status IN ('Pending','Approved','Rejected')");
                         });
                 });
 
@@ -3270,6 +3438,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("DonorUserId");
 
+                    b.Property<Guid?>("ReliefRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ReliefRequestId");
+
                     b.Property<string>("ReviewReason")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -3290,6 +3462,9 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DonorUserId")
                         .HasDatabaseName("IX_Donations_DonorUserId");
+
+                    b.HasIndex("ReliefRequestId")
+                        .HasDatabaseName("IX_Donations_ReliefRequestId");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("IX_Donations_Status");
@@ -4113,7 +4288,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_PickupCredentials_Hashes", "octet_length(\"QrHash\") = 32 AND octet_length(\"OtpHash\") = 32");
 
-                            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" = 'pickup'");
+                            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" IN ('pickup', 'delivery')");
                         });
                 });
 
@@ -4136,6 +4311,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("CreatedByActorUserId");
 
+                    b.Property<DateTime?>("DestinationArrivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("DestinationArrivedAtUtc");
+
                     b.Property<Guid?>("DestinationReliefHubId")
                         .HasColumnType("uuid")
                         .HasColumnName("DestinationReliefHubId");
@@ -4155,6 +4334,10 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("PickedUpAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("PickedUpAtUtc");
+
+                    b.Property<DateTime?>("PickupArrivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("PickupArrivedAtUtc");
 
                     b.Property<Guid?>("ReliefRequestId")
                         .HasColumnType("uuid")
@@ -4209,7 +4392,7 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_ReliefDeliveries_DifferentHubs", "\"SourceReliefHubId\" IS NULL OR \"DestinationReliefHubId\" IS NULL OR \"SourceReliefHubId\" <> \"DestinationReliefHubId\"");
 
-                            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 3");
+                            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 4");
 
                             t.HasCheckConstraint("CK_ReliefDeliveries_Status", "\"Status\" BETWEEN 0 AND 8");
 
@@ -5020,6 +5203,45 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("sos_request_history", "public");
                 });
 
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsOnline")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("LastSeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime?>("OnlineSinceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId")
+                        .HasName("PK_VolunteerPresence");
+
+                    b.HasIndex("IsOnline")
+                        .HasDatabaseName("IX_VolunteerPresence_IsOnline");
+
+                    b.ToTable("VolunteerPresence", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_VolunteerPresence_CoordinatesTogether", "(\"Latitude\" IS NULL) = (\"Longitude\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_VolunteerPresence_Latitude", "\"Latitude\" IS NULL OR \"Latitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("CK_VolunteerPresence_Longitude", "\"Longitude\" IS NULL OR \"Longitude\" BETWEEN -180 AND 180");
+                        });
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
@@ -5204,6 +5426,15 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserExternalLogin", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.UserProfile", b =>
                 {
                     b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", "User")
@@ -5279,6 +5510,28 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                     b.Navigation("Provider");
 
                     b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingCancellationCase", b =>
+                {
+                    b.HasOne("Aran.Api.Modules.NearFix.Bookings.Models.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("DecidedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("RequestedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.NearFix.Bookings.Models.BookingMessage", b =>
@@ -5683,6 +5936,12 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_Donations_Users_DonorUserId");
+
+                    b.HasOne("Aran.Api.Modules.RescueLink.Relief.ReliefRequest", null)
+                        .WithMany()
+                        .HasForeignKey("ReliefRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_Donations_ReliefRequests_ReliefRequestId");
                 });
 
             modelBuilder.Entity("Aran.Api.Modules.RescueLink.Donations.DonationItem", b =>
@@ -6136,6 +6395,16 @@ namespace Aran.Api.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("SosRequest");
+                });
+
+            modelBuilder.Entity("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", b =>
+                {
+                    b.HasOne("Aran.Api.Infrastructure.Persistence.Entities.User", null)
+                        .WithOne()
+                        .HasForeignKey("Aran.Api.Modules.RescueLink.Volunteers.VolunteerPresence", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("FK_VolunteerPresence_Users_UserId");
                 });
 
             modelBuilder.Entity("Aran.Api.Infrastructure.Persistence.Entities.AdminSession", b =>

@@ -119,7 +119,7 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
         var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", new BookingWriteRequest
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
-            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2),
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddHours(30),
             VisibleLabourChargeLkr = 5000m, LabourPriceVersionId = _labourPriceVersion
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -143,7 +143,7 @@ public sealed partial class NearFixBookingHttpTests : IDisposable
         {
             ProviderId = _provider, ServiceId = _service, WorkDescription = "Fix sink",
             CustomerLatitude = 0, CustomerLongitude = 0,
-            PreferredAtUtc = DateTime.UtcNow.AddDays(2), VisibleLabourChargeLkr = 5000m,
+            PreferredAtUtc = DateTime.UtcNow.AddHours(30), VisibleLabourChargeLkr = 5000m,
             LabourPriceVersionId = _labourPriceVersion
         });
         var booking = (await created.Content.ReadFromJsonAsync<BookingResponse>())!;

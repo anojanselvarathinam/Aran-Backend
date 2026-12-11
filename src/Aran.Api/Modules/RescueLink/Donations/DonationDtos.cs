@@ -25,6 +25,9 @@ public class CreateDonationRequest : IValidatableObject
     [Required, EnumDataType(typeof(DonationDeliveryMethod))]
     public DonationDeliveryMethod? DeliveryMethod { get; set; }
 
+    /// <summary>Approved relief need this donation is given to. Required for volunteer collection tasks.</summary>
+    public Guid? ReliefRequestId { get; set; }
+
     [Required, MinLength(1)]
     public List<DonationItemRequest>? Items { get; set; } = [];
 
@@ -142,6 +145,7 @@ public class DonationResponse
     public DonationStatus Status { get; set; }
 
     public DonationDeliveryMethod DeliveryMethod { get; set; }
+    public Guid? ReliefRequestId { get; set; }
 
     public IReadOnlyList<DonationItemResponse> Items { get; set; } = [];
 

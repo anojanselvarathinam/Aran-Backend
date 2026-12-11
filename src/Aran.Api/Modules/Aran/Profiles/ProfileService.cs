@@ -16,10 +16,12 @@ public sealed class ProfileService(AranDbContext db, TimeProvider clock, IHttpCo
         var owner = OwnerId();
         Validate(request);
         var now = clock.GetUtcNow();
+        var mobile = RegistrationService.NormalizeMobile(request.MobileNumber);
         // A single owner-scoped statement updates only the permitted fields. It does not
         // flush unrelated tracked changes and participates in any caller transaction.
         var count = await Owned(owner).ExecuteUpdateAsync(setters => setters
             .SetProperty(x => x.DisplayName, request.DisplayName)
+            .SetProperty(x => x.MobileNumber, x => mobile ?? x.MobileNumber)
             .SetProperty(x => x.UpdatedAt, now), cancellationToken);
         return count == 0 ? null : await ReadAsync(owner, cancellationToken);
     }

@@ -18,6 +18,13 @@ public sealed class RolesController(IRoleCatalog roles) : ControllerBase
     [HttpGet]
     public async Task<ActionResult<RoleResponse[]>> Get(CancellationToken cancellationToken)
         => Ok(await roles.GetAsync(cancellationToken));
+
+    // Self-activation of the RescueLink Donor role. The client must refresh its
+    // access token afterwards so the new role is included in its claims.
+    [HttpPost("donor/activate")]
+    public async Task<ActionResult<AssignedRoleResponse>> ActivateDonor(
+        [FromServices] IDonorSelfActivation donor, CancellationToken cancellationToken)
+        => Ok(await donor.ActivateDonorAsync(cancellationToken));
 }
 
 public sealed class RoleManagementExceptionAttribute : ExceptionFilterAttribute
