@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Providers;
 
 namespace Aran.Api.Modules.NearFix.ServiceDiscovery;
@@ -64,6 +65,7 @@ public sealed record ServiceDiscoveryProviderResponse(
 {
     public string Availability { get; init; } = "Unknown";
     public IReadOnlyList<ServiceDiscoveryLabourPrice> Services { get; init; } = [];
+    public RatingSummary? Rating { get; init; }
 }
 
 public sealed record ServiceDiscoveryLabourPrice(Guid ServiceId, string Name,

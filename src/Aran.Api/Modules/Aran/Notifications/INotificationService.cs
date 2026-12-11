@@ -22,4 +22,6 @@ public interface INotificationInbox
     // They participate in an existing caller transaction, if any, and do not synchronize tracked entities.
     Task<bool> MarkReadAsync(Guid id, CancellationToken cancellationToken = default);
     Task MarkAllReadAsync(CancellationToken cancellationToken = default);
+    // Deletes every notification owned by the signed-in user.
+    Task ClearAllAsync(CancellationToken cancellationToken = default);
 }
