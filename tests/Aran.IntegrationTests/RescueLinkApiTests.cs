@@ -9,6 +9,8 @@ using Aran.Api.Infrastructure.Persistence;
 using DisasterEntity = Aran.Api.Modules.RescueLink.DisasterInformation.Models.DisasterInformation;
 using DisasterVerification = Aran.Api.Modules.RescueLink.DisasterInformation.Models.VerificationStatus;
 using DisasterPublication = Aran.Api.Modules.RescueLink.DisasterInformation.Models.PublicationStatus;
+using ShelterEntity = Aran.Api.Modules.RescueLink.Shelters.Shelter;
+using GuidanceEntity = Aran.Api.Modules.RescueLink.Shelters.EvacuationGuidance;
 
 namespace Aran.IntegrationTests;
 
@@ -518,5 +520,86 @@ public class RescueLinkApiTests : IClassFixture<RescueLinkWebApplicationFactory>
         db.Disasters.Add(entity);
         db.SaveChanges();
         return entity.Id;
+    }
+
+    [Fact]
+    public async Task AdminShelterRead_RequiresAdmin()
+    {
+        var id = Guid.NewGuid();
+        var user = Client(Token(Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee8")));
+        foreach (var route in new[] { "/api/rescuelink/admin/shelters", $"/api/rescuelink/admin/shelters/{id}" })
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync(route)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(route)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task AdminShelterRead_ReturnsEveryShelterWhilePublicStaysRestricted()
+    {
+        var prefix = $"AdminRead-{Guid.NewGuid():N}";
+        var verifiedOpen = SeedShelter($"{prefix}-A verified open", isVerified: true, capacity: 100, available: 40);
+        var verifiedFull = SeedShelter($"{prefix}-B verified full", isVerified: true, capacity: 50, available: 0);
+        var unverifiedOpen = SeedShelter($"{prefix}-C unverified open", isVerified: false, capacity: 80, available: 80, withUnverifiedGuidance: true);
+        var unverifiedFull = SeedShelter($"{prefix}-D unverified full", isVerified: false, capacity: 30, available: 0);
+
+        var admin = Client(Token(AdminId, "admin"));
+        var listResponse = await admin.GetAsync("/api/rescuelink/admin/shelters");
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        using var listDoc = JsonDocument.Parse(await listResponse.Content.ReadAsStringAsync());
+        var all = listDoc.RootElement.EnumerateArray().ToList();
+        var mine = all.Where(r => r.GetProperty("name").GetString()!.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        // Seeded names share a prefix and differ by A-D, so this also checks the name order.
+        Assert.Equal(new[] { verifiedOpen, verifiedFull, unverifiedOpen, unverifiedFull }, mine.Select(r => r.GetProperty("id").GetGuid()));
+        Assert.Equal(new[] { true, true, false, false }, mine.Select(r => r.GetProperty("isVerified").GetBoolean()));
+        Assert.Equal(new[] { 40, 0, 80, 0 }, mine.Select(r => r.GetProperty("availablePlaces").GetInt32()));
+        var guidance = mine[2].GetProperty("evacuationGuidance");
+        Assert.Equal(JsonValueKind.Object, guidance.ValueKind);
+        Assert.False(guidance.GetProperty("isVerified").GetBoolean());
+
+        foreach (var id in new[] { unverifiedFull, verifiedFull })
+        {
+            var detail = await admin.GetAsync($"/api/rescuelink/admin/shelters/{id}");
+            Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+            using var doc = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
+            Assert.Equal(id, doc.RootElement.GetProperty("id").GetGuid());
+            Assert.Equal(0, doc.RootElement.GetProperty("availablePlaces").GetInt32());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/rescuelink/admin/shelters/{Guid.NewGuid()}")).StatusCode);
+
+        // Public visibility is unchanged: the list shows only verified shelters with places; detail only verified ones.
+        var publicList = await Client().GetAsync("/api/rescuelink/shelters");
+        using var publicDoc = JsonDocument.Parse(await publicList.Content.ReadAsStringAsync());
+        var publicIds = publicDoc.RootElement.EnumerateArray().Select(r => r.GetProperty("id").GetGuid()).ToHashSet();
+        Assert.Contains(verifiedOpen, publicIds);
+        Assert.DoesNotContain(verifiedFull, publicIds);
+        Assert.DoesNotContain(unverifiedOpen, publicIds);
+        Assert.DoesNotContain(unverifiedFull, publicIds);
+        Assert.False(publicDoc.RootElement.EnumerateArray().First().TryGetProperty("isVerified", out _));
+        Assert.Equal(HttpStatusCode.OK, (await Client().GetAsync($"/api/rescuelink/shelters/{verifiedFull}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client().GetAsync($"/api/rescuelink/shelters/{unverifiedOpen}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client().GetAsync($"/api/rescuelink/shelters/{unverifiedFull}")).StatusCode);
+    }
+
+    private Guid SeedShelter(string name, bool isVerified, int capacity, int available, bool withUnverifiedGuidance = false)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AranDbContext>();
+        var shelter = new ShelterEntity
+        {
+            Name = name, Address = "Test address", Latitude = 7, Longitude = 80,
+            Capacity = capacity, AvailablePlaces = available, SourceAttribution = "Test source", IsVerified = isVerified,
+        };
+        db.Shelters.Add(shelter);
+        if (withUnverifiedGuidance)
+        {
+            db.EvacuationGuidance.Add(new GuidanceEntity
+            {
+                ShelterId = shelter.Id, ContentEnglish = "Go north", ContentSinhala = "s", ContentTamil = "t",
+                SourceAttribution = "Test source", IsVerified = false,
+            });
+        }
+        db.SaveChanges();
+        return shelter.Id;
     }
 }
