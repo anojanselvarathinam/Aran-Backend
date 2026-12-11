@@ -62,6 +62,12 @@ public sealed class NotificationService(AranDbContext db, TimeProvider clock, IH
             .SetProperty(x => x.IsRead, true).SetProperty(x => x.ReadAt, (DateTime?)now), cancellationToken);
     }
 
+    public async Task ClearAllAsync(CancellationToken cancellationToken = default)
+    {
+        var recipient = RecipientId();
+        await db.Notifications.Where(x => x.UserId == recipient).ExecuteDeleteAsync(cancellationToken);
+    }
+
     private Guid RecipientId()
     {
         // Production JWT validation has MapInboundClaims=false. Fail closed on absent/ambiguous subjects.
