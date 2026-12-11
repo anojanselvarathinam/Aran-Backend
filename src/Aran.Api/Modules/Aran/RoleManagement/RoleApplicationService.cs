@@ -176,9 +176,8 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             if (application.Status != "Pending") throw new RoleApplicationConflictException("Only pending applications can be reviewed.");
             if (approve)
             {
-                if (application.RoleCode == "service_provider" && !await db.ProviderIdentityCases.AnyAsync(
-                    x => x.ApplicationId == id && x.Status == ProviderIdentityStatus.Approved, cancellationToken))
-                    throw new RoleApplicationConflictException("Provider identity approval is required before role approval.");
+                // Provider NIC review is optional: an Admin may approve a provider straight
+                // after registration, with or without submitted/approved NIC images.
                 if (application.RoleCode == "service_provider" && (application.Specialization is null || application.ExperienceYears is null
                     || application.ServiceArea is null || application.ProfessionalDescription is null))
                     throw new RoleApplicationConflictException("This legacy provider application lacks professional details; reject it with resubmission instructions.");
