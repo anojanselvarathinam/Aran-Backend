@@ -31,7 +31,8 @@ public sealed class ProviderIdentityNotFoundException : Exception;
 
 public sealed record ProviderIdentityResponse(Guid ApplicationId, string Status, bool FrontUploaded, bool BackUploaded,
     DateTime? FrontUploadedAtUtc, DateTime? BackUploadedAtUtc, DateTime? SubmittedAtUtc,
-    Guid? ReviewedBy, DateTime? ReviewedAtUtc, string? ReviewReason);
+    Guid? ReviewedBy, DateTime? ReviewedAtUtc, string? ReviewReason,
+    bool FaceUploaded = false, DateTime? FaceUploadedAtUtc = null);
 
 public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock, IHttpContextAccessor http,
     IAuthorizationService authorization, IPrivateNicStorage storage, IConfiguration configuration, IAuditLogWriter audit)
@@ -60,16 +61,21 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
         var application = await db.RoleApplications.AsNoTracking().Include(x => x.Role)
             .SingleOrDefaultAsync(x => x.ApplicationId == applicationId && x.UserId == id, ct)
             ?? throw new ProviderIdentityNotFoundException();
-        if (application.Role.RoleCode != "service_provider" || application.Role.Scope != "nearfix")
+        // Identity documents are used by NearFix provider and RescueLink volunteer applications.
+        if ((application.Role.RoleCode, application.Role.Scope) is not (("service_provider", "nearfix") or ("volunteer", "rescuelink")))
             throw new ProviderIdentityNotFoundException();
-        if (!await db.Users.AnyAsync(x => x.UserId == id && x.AccountStatus == "active", ct)
-            || !await db.RegistrationOtpChallenges.AnyAsync(x => x.UserId == id && x.ConsumedAt != null, ct))
+        if (!await db.Users.AnyAsync(x => x.UserId == id && x.AccountStatus == "active", ct))
+            throw new UnauthorizedAccessException("Active verified registration is required.");
+        // Providers must also have finished registration email OTP; volunteers apply from an active signed-in account.
+        if (application.Role.RoleCode == "service_provider"
+            && !await db.RegistrationOtpChallenges.AnyAsync(x => x.UserId == id && x.ConsumedAt != null, ct))
             throw new UnauthorizedAccessException("Active verified registration is required.");
         return application;
     }
     private static ProviderIdentityResponse Response(ProviderIdentityCase item) => new(item.ApplicationId, item.Status.ToString(),
         item.FrontStorageKey is not null, item.BackStorageKey is not null, item.FrontUploadedAtUtc, item.BackUploadedAtUtc,
-        item.SubmittedAtUtc, item.ReviewedBy, item.ReviewedAtUtc, item.ReviewReason);
+        item.SubmittedAtUtc, item.ReviewedBy, item.ReviewedAtUtc, item.ReviewReason,
+        item.FaceStorageKey is not null, item.FaceUploadedAtUtc);
     private async Task LockAsync(Guid applicationId, CancellationToken ct)
     {
         if (db.Database.IsNpgsql())
@@ -93,7 +99,7 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
 
     public async Task<ProviderIdentityResponse> UploadAsync(Guid id, string side, IFormFile file, CancellationToken ct)
     {
-        if (side is not ("front" or "back")) throw new ValidationException("Document side must be front or back.");
+        if (side is not ("front" or "back" or "face")) throw new ValidationException("Document side must be front, back or face.");
         if (MaximumBytes is < 1024 or > 20 * 1024 * 1024) throw new InvalidOperationException("ProviderIdentity:MaxImageBytes must be between 1 KB and 20 MB.");
         if (file is null || file.Length == 0 || file.Length > MaximumBytes) throw new ValidationException("The image is empty or exceeds the configured size limit.");
         await using var input = file.OpenReadStream();
@@ -107,18 +113,19 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await LockAsync(id, ct);
         var application = await ApplicantAsync(id, ct);
-        if (application.Status != RoleApplicationStatus.Pending) throw new ProviderIdentityConflictException("Only a pending provider application accepts documents.");
+        if (application.Status != RoleApplicationStatus.Pending) throw new ProviderIdentityConflictException("Only a pending application accepts documents.");
         var item = await CaseAsync(id, application.UserId, ct);
         if (item.Status is not (ProviderIdentityStatus.Draft or ProviderIdentityStatus.CorrectionRequired))
             throw new ProviderIdentityConflictException("A submitted identity case requires an Admin correction request before replacement.");
-        if (digest == (side == "front" ? item.BackSha256 : item.FrontSha256))
+        if (side != "face" && digest == (side == "front" ? item.BackSha256 : item.FrontSha256))
             throw new ValidationException("Front and back images must be different.");
-        var previousKey = side == "front" ? item.FrontStorageKey : item.BackStorageKey;
+        var previousKey = side switch { "front" => item.FrontStorageKey, "back" => item.BackStorageKey, _ => item.FaceStorageKey };
         await storage.PutAsync(key, bytes, contentType, ct);
         try
         {
             if (side == "front") { item.FrontStorageKey = key; item.FrontSha256 = digest; item.FrontContentType = contentType; item.FrontUploadedAtUtc = Now; }
-            else { item.BackStorageKey = key; item.BackSha256 = digest; item.BackContentType = contentType; item.BackUploadedAtUtc = Now; }
+            else if (side == "back") { item.BackStorageKey = key; item.BackSha256 = digest; item.BackContentType = contentType; item.BackUploadedAtUtc = Now; }
+            else { item.FaceStorageKey = key; item.FaceSha256 = digest; item.FaceContentType = contentType; item.FaceUploadedAtUtc = Now; }
             item.SubmittedAtUtc = null;
             item.ReviewedAtUtc = null; item.ReviewedBy = null; item.ReviewReason = null;
             item.Version++;
@@ -166,13 +173,17 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
 
     public async Task<(Stream Content, string ContentType)> OpenAsync(Guid id, string side, CancellationToken ct)
     {
-        if (side is not ("front" or "back")) throw new ProviderIdentityNotFoundException();
+        if (side is not ("front" or "back" or "face")) throw new ProviderIdentityNotFoundException();
         var admin = await AdminAsync(ct);
         var item = await db.ProviderIdentityCases.AsNoTracking().SingleOrDefaultAsync(x => x.ApplicationId == id, ct)
             ?? throw new ProviderIdentityNotFoundException();
         if (item.SubmittedAtUtc is null) throw new ProviderIdentityNotFoundException();
-        var key = side == "front" ? item.FrontStorageKey : item.BackStorageKey;
-        var type = side == "front" ? item.FrontContentType : item.BackContentType;
+        var (key, type) = side switch
+        {
+            "front" => (item.FrontStorageKey, item.FrontContentType),
+            "back" => (item.BackStorageKey, item.BackContentType),
+            _ => (item.FaceStorageKey, item.FaceContentType)
+        };
         if (key is null || type is null) throw new ProviderIdentityNotFoundException();
         var stream = await storage.OpenReadAsync(key, ct);
         try { await AuditAsync(admin, id, "DocumentViewed", ct); }

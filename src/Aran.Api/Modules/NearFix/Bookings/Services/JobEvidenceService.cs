@@ -53,6 +53,8 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
             Latitude = latitude, Longitude = longitude,
             ReportedAtUtc = clock.GetUtcNow().UtcDateTime };
         db.ArrivalReports.Add(report);
+        // The customer must confirm the arrival before work can start.
+        Notify(job.Booking.CustomerUserId, NotificationType.NearFixStartRequested, job.JobId, ct, report.ReportId);
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(report);
     }
@@ -162,7 +164,7 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
         if (job.Status != JobStatuses.AwaitingConfirmation)
             throw new JobProblem(409, "Job is not awaiting customer confirmation.");
         if (job.WorkCompletedAtUtc is not DateTime completedAt
-            || clock.GetUtcNow().UtcDateTime < completedAt.AddMinutes(30))
+            || clock.GetUtcNow().UtcDateTime < completedAt.Add(JobTimers.CompletionResponse))
             throw new JobProblem(409, "The customer response window is still open.");
         var existing = await db.CompletionReviews.Where(x => x.JobId == id
             && x.Source == CompletionReviewSources.NoConfirmation && x.CreatedAtUtc >= completedAt)
@@ -251,7 +253,7 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
             .OrderBy(x => x.CreatedAtUtc).ToArrayAsync(ct);
         return new(id, job.BookingId, job.Booking.CustomerUserId, job.Booking.Provider.UserId,
             job.Status, job.Booking.Status, job.WorkCompletedAtUtc,
-            job.Status == JobStatuses.AwaitingConfirmation ? job.WorkCompletedAtUtc?.AddMinutes(30) : null,
+            job.Status == JobStatuses.AwaitingConfirmation ? job.WorkCompletedAtUtc?.Add(JobTimers.CompletionResponse) : null,
             arrival is null ? null : new AdminArrivalEvidence(arrival.ReportId, arrival.Latitude,
                 arrival.Longitude, arrival.ReportedAtUtc, arrival.Status, arrival.DecidedAtUtc,
                 arrival.DisputeReason), reviews.Select(x => ToResponse(x, job.Status)).ToArray(),
@@ -291,7 +293,7 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
             throw new JobProblem(409, "No eligible dispute evidence exists.");
         if (job.Status == JobStatuses.AwaitingConfirmation
             && (job.WorkCompletedAtUtc is not DateTime completedAt
-                || now < completedAt.AddMinutes(30)
+                || now < completedAt.Add(JobTimers.CompletionResponse)
                 || !await db.CompletionReviews.AnyAsync(x => x.JobId == id
                     && x.Source == CompletionReviewSources.NoConfirmation
                     && x.CreatedAtUtc >= completedAt, ct)))

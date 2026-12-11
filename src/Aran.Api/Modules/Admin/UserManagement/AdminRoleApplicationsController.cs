@@ -31,7 +31,7 @@ public sealed class AdminRoleApplicationsController(IRoleApplicationReviewServic
     public Task<ProviderIdentityResponse> Identity(Guid id, CancellationToken cancellationToken)
         => identity.GetAdminAsync(id, cancellationToken);
 
-    [HttpGet("{id:guid}/identity/{side:regex(^(front|back)$)}")]
+    [HttpGet("{id:guid}/identity/{side:regex(^(front|back|face)$)}")]
     public async Task<IActionResult> IdentityImage(Guid id, string side, CancellationToken cancellationToken)
     {
         var image = await identity.OpenAsync(id, side, cancellationToken);

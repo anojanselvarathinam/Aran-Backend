@@ -30,6 +30,16 @@ public static class DependencyInjection
         services.AddScoped<IAdminSessionService, AdminSessionService>();
         services.AddScoped<PasswordRecoveryService>();
         services.AddScoped<MobileSessionService>();
+        services.AddOptions<Aran.Api.Services.ExternalLogin.ExternalLoginOptions>()
+            .BindConfiguration(Aran.Api.Services.ExternalLogin.ExternalLoginOptions.SectionName);
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddHttpClient<Aran.Api.Services.ExternalLogin.GoogleIdTokenVerifier>();
+        services.AddScoped<Aran.Api.Services.ExternalLogin.IExternalIdentityVerifier>(sp =>
+            sp.GetRequiredService<Aran.Api.Services.ExternalLogin.GoogleIdTokenVerifier>());
+        services.AddHttpClient<Aran.Api.Services.ExternalLogin.FacebookAccessTokenVerifier>();
+        services.AddScoped<Aran.Api.Services.ExternalLogin.IExternalIdentityVerifier>(sp =>
+            sp.GetRequiredService<Aran.Api.Services.ExternalLogin.FacebookAccessTokenVerifier>());
+        services.AddScoped<Aran.Api.Services.ExternalLogin.ExternalLoginService>();
         services.AddScoped<GuestService>();
         services.AddAuditLogServices();
         services.AddNotificationServices();

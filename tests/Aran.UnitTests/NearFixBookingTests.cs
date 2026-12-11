@@ -73,7 +73,7 @@ public sealed partial class NearFixBookingTests : IDisposable
     {
         var price = _db.Services.Single(x => x.ServiceId == (service ?? _service));
         return new() { ProviderId = _provider, ServiceId = price.ServiceId, WorkDescription = "Repair sink",
-            CustomerLatitude = latitude, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(2),
+            CustomerLatitude = latitude, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddHours(30),
             VisibleLabourChargeLkr = price.FixedLabourChargeLkr, LabourPriceVersionId = price.LabourPriceVersionId };
     }
 
@@ -82,7 +82,7 @@ public sealed partial class NearFixBookingTests : IDisposable
     {
         Actor(_customer);
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Colombo");
-        var localDate = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).Date.AddDays(2);
+        var localDate = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).Date.AddDays(1);
         var localServiceTime = DateTime.SpecifyKind(localDate.AddHours(10), DateTimeKind.Unspecified);
         var requestedUtc = TimeZoneInfo.ConvertTimeToUtc(localServiceTime, zone);
         var bit = 1 << (((int)localServiceTime.DayOfWeek + 6) % 7);
@@ -263,7 +263,7 @@ public sealed partial class NearFixBookingTests : IDisposable
         var edited = await _bookings.EditAsync(booking.BookingId, new BookingWriteRequest
         {
             ProviderId = _provider, ServiceId = _secondService, WorkDescription = "Fix taps",
-            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddDays(3),
+            CustomerLatitude = 0, CustomerLongitude = 0, PreferredAtUtc = DateTime.UtcNow.AddHours(30),
             VisibleLabourChargeLkr = 3000m, LabourPriceVersionId = _secondServicePriceVersion
         }, default);
         Assert.Equal(_secondService, edited.ServiceId);

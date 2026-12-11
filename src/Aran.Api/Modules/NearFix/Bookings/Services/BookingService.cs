@@ -17,7 +17,7 @@ public sealed class BookingProblem(int status, string message) : Exception(messa
 
 public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore providerStore,
     IProviderJobState jobs, IHttpContextAccessor context, TimeProvider clock, JobLifecycle jobLifecycle,
-    NotificationService? notifications = null)
+    NotificationService? notifications = null, AuditLogService? audit = null)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
 
@@ -160,15 +160,15 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         Transition(booking, BookingStatuses.Accepted, actor, null, now);
         var (window, reminder) = booking.BookingType switch
         {
-            BookingTypes.Advance => (TimeSpan.FromHours(2), TimeSpan.FromMinutes(15)),
-            BookingTypes.SameDay => (TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(5)),
-            _ => (TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1))
+            BookingTypes.Advance => (TimeSpan.FromHours(2), (TimeSpan?)TimeSpan.FromMinutes(15)),
+            BookingTypes.SameDay => (TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(10)),
+            _ => (TimeSpan.FromMinutes(5), null)
         };
         var deadline = now.Add(window);
         if (booking.BookingType != BookingTypes.Instant && deadline > booking.PreferredAtUtc)
             deadline = booking.PreferredAtUtc;
         booking.CancellationDeadlineAtUtc = deadline;
-        booking.CancellationReminderAtUtc = deadline.Subtract(reminder);
+        booking.CancellationReminderAtUtc = reminder is TimeSpan lead ? deadline.Subtract(lead) : null;
         await jobLifecycle.CreateAsync(booking, actor, now, ct);
         Notify(booking.CustomerUserId, NotificationType.NearFixBookingAccepted, booking.BookingId, ct);
         var others = await db.Bookings.Where(x => x.ProviderId == provider.ProviderId
@@ -225,31 +225,15 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (booking.Status != BookingStatuses.Accepted && !(customer && booking.Status == BookingStatuses.Pending))
             throw new BookingProblem(409, "Booking cannot be cancelled.");
         var now = Now;
+        if (booking.Status == BookingStatuses.Accepted && await NeedsAdminCancellationAsync(booking, now, ct))
+            throw new BookingProblem(409,
+                "The cancellation period has ended. Send a cancellation request with a reason for Admin review.");
         var mandatoryReason = assignedProvider || booking.ArrivalVerified
             || booking.Status == BookingStatuses.Accepted && booking.CancellationDeadlineAtUtc is null
             || booking.CancellationDeadlineAtUtc <= now;
         var cleanReason = mandatoryReason || reason is not null ? ValidateReason(reason) : null;
         if (booking.Status == BookingStatuses.Accepted)
-        {
-            var job = await db.Jobs.SingleOrDefaultAsync(x => x.BookingId == id, ct)
-                ?? throw new BookingProblem(409, "Accepted booking has no job.");
-            if (job.Status != JobStatuses.Pending)
-                throw new BookingProblem(409, "Work has started; normal cancellation is unavailable.");
-            jobLifecycle.Transition(job, JobStatuses.Pending, JobStatuses.Cancelled, actor, now);
-            var activeRequests = await db.StartWorkRequests.Where(x => x.JobId == job.JobId
-                && x.Status == StartWorkRequestStatuses.Pending).ToArrayAsync(ct);
-            foreach (var request in activeRequests)
-            {
-                request.Status = StartWorkRequestStatuses.Cancelled;
-                request.UpdatedAtUtc = now;
-                request.ResolvedByUserId = actor;
-                request.Reason = "Booking cancelled.";
-                db.StartWorkRequestHistory.Add(new StartWorkRequestHistory { HistoryId = Guid.NewGuid(),
-                    RequestId = request.RequestId, PreviousStatus = StartWorkRequestStatuses.Pending,
-                    NewStatus = StartWorkRequestStatuses.Cancelled, ActorUserId = actor,
-                    Reason = request.Reason, CreatedAtUtc = now });
-            }
-        }
+            await CancelAcceptedJobAsync(booking, actor, now, ct);
         Transition(booking, BookingStatuses.Cancelled, actor, cleanReason, now);
         booking.CancelledByUserId = actor;
         // Billing requires confirmed arrival and an approved one-way road distance.
@@ -260,6 +244,208 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(booking);
     }
+
+    /// <summary>
+    /// After the cancellation deadline, or once the provider has reported arrival, a booking can
+    /// only be cancelled through an Admin-reviewed request.
+    /// </summary>
+    private async Task<bool> NeedsAdminCancellationAsync(Booking booking, DateTime now, CancellationToken ct)
+    {
+        if (booking.CancellationDeadlineAtUtc is not DateTime deadline || deadline <= now
+            || booking.ArrivalVerified) return true;
+        return await db.ArrivalReports.AnyAsync(x => x.Job.BookingId == booking.BookingId
+            && x.Status != ArrivalStatuses.Disputed, ct);
+    }
+
+    private async Task CancelAcceptedJobAsync(Booking booking, Guid actor, DateTime now, CancellationToken ct)
+    {
+        var job = await db.Jobs.SingleOrDefaultAsync(x => x.BookingId == booking.BookingId, ct)
+            ?? throw new BookingProblem(409, "Accepted booking has no job.");
+        if (job.Status != JobStatuses.Pending)
+            throw new BookingProblem(409, "Work has started; normal cancellation is unavailable.");
+        jobLifecycle.Transition(job, JobStatuses.Pending, JobStatuses.Cancelled, actor, now);
+        var activeRequests = await db.StartWorkRequests.Where(x => x.JobId == job.JobId
+            && x.Status == StartWorkRequestStatuses.Pending).ToArrayAsync(ct);
+        foreach (var request in activeRequests)
+        {
+            request.Status = StartWorkRequestStatuses.Cancelled;
+            request.UpdatedAtUtc = now;
+            request.ResolvedByUserId = actor;
+            request.Reason = "Booking cancelled.";
+            db.StartWorkRequestHistory.Add(new StartWorkRequestHistory { HistoryId = Guid.NewGuid(),
+                RequestId = request.RequestId, PreviousStatus = StartWorkRequestStatuses.Pending,
+                NewStatus = StartWorkRequestStatuses.Cancelled, ActorUserId = actor,
+                Reason = request.Reason, CreatedAtUtc = now });
+        }
+    }
+
+    // ---- Provider no-response: customer Resend -------------------------------------------
+
+    /// <summary>
+    /// After the 75-minute no-response notice the customer may resend a next-day request once.
+    /// The provider's 90-minute response window restarts from the resend time.
+    /// </summary>
+    public async Task<BookingResponse> ResendAsync(Guid id, CancellationToken ct)
+    {
+        var actor = await ActorAsync(false, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await OwnedAsync(id, actor, false, ct);
+        var provider = await providerStore.LockAsync(booking.ProviderId, ct)
+            ?? throw new BookingProblem(409, "Provider is unavailable.");
+        await db.Entry(booking).ReloadAsync(ct);
+        var now = Now;
+        if (ExpireIfDue(booking, now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status != BookingStatuses.Pending || booking.BookingType != BookingTypes.Advance)
+            throw new BookingProblem(409, "Only a pending next-day booking can be resent.");
+        if (booking.NoResponseNoticeSentAtUtc is null)
+            throw new BookingProblem(409, "The provider still has time to respond.");
+        if (booking.ResendCount >= BookingResponseWindow.MaxResends)
+            throw new BookingProblem(409, "This booking request was already resent once.");
+        if (booking.PreferredAtUtc <= now.Add(BookingResponseWindow.Advance))
+            throw new BookingProblem(409, "The service time is too close to resend this request.");
+        await EnsureEligibleAsync(provider, actor, booking.ServiceId, booking.CustomerLatitude,
+            booking.CustomerLongitude, new DateTimeOffset(DateTime.SpecifyKind(booking.PreferredAtUtc, DateTimeKind.Utc)), ct);
+        booking.RequestSentAtUtc = now;
+        booking.ResponseReminderSentAtUtc = null;
+        booking.NoResponseNoticeSentAtUtc = null;
+        booking.ResendCount++;
+        booking.UpdatedAtUtc = now;
+        Record(booking, BookingStatuses.Pending, BookingStatuses.Pending, actor, "Customer resent the request.", now);
+        Notify(provider.UserId, NotificationType.NearFixBookingRequested, booking.BookingId, ct, Guid.NewGuid());
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
+    // ---- Cancellation requests after the deadline (Admin decides) ------------------------
+
+    public async Task<CancellationRequestResponse> RequestCancellationAsync(Guid id, bool providerView,
+        string? reason, CancellationToken ct)
+    {
+        var actor = await ActorAsync(providerView, ct);
+        var cleanReason = ValidateReason(reason);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var booking = await OwnedAsync(id, actor, providerView, ct);
+        var provider = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
+        var now = Now;
+        if (booking.Status != BookingStatuses.Accepted)
+            throw new BookingProblem(409, "Only an accepted booking needs a cancellation request.");
+        var jobStatus = await db.Jobs.Where(x => x.BookingId == id).Select(x => x.Status).SingleOrDefaultAsync(ct);
+        if (jobStatus != JobStatuses.Pending)
+            throw new BookingProblem(409, "Work has started. Report a problem from the job instead.");
+        if (!await NeedsAdminCancellationAsync(booking, now, ct))
+            throw new BookingProblem(409, "The booking can still be cancelled directly.");
+        if (await db.BookingCancellationRequests.AnyAsync(x => x.BookingId == id
+            && x.Status == CancellationRequestStatuses.Pending, ct))
+            throw new BookingProblem(409, "A cancellation request is already waiting for Admin review.");
+        var row = new BookingCancellationCase
+        {
+            RequestId = Guid.NewGuid(), BookingId = id, RequestedByUserId = actor,
+            RequesterRole = providerView ? CancellationRequestRoles.Provider : CancellationRequestRoles.Customer,
+            Reason = cleanReason, Status = CancellationRequestStatuses.Pending,
+            CreatedAtUtc = now, UpdatedAtUtc = now
+        };
+        db.BookingCancellationRequests.Add(row);
+        foreach (var admin in await ActiveAdminsAsync(ct))
+            Notify(admin, NotificationType.NearFixCancellationRequested, id, ct, row.RequestId);
+        var otherParty = providerView ? booking.CustomerUserId : provider?.UserId;
+        if (otherParty is Guid other) Notify(other, NotificationType.NearFixCancellationRequested, id, ct, row.RequestId);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(row);
+    }
+
+    public async Task<CancellationRequestResponse[]> CancellationRequestsAsync(Guid id, CancellationToken ct)
+    {
+        _ = await ParticipantAsync(id, ct);
+        var rows = await db.BookingCancellationRequests.AsNoTracking().Where(x => x.BookingId == id)
+            .OrderByDescending(x => x.CreatedAtUtc).ToArrayAsync(ct);
+        return rows.Select(ToResponse).ToArray();
+    }
+
+    public async Task<CancellationRequestPage> AdminCancellationRequestsAsync(string? status, int page,
+        int pageSize, CancellationToken ct)
+    {
+        _ = await AdminAsync(ct);
+        ValidatePage(page, pageSize);
+        if (status is not null and not (CancellationRequestStatuses.Pending or CancellationRequestStatuses.Approved
+            or CancellationRequestStatuses.Rejected)) throw new BookingProblem(400, "Invalid status filter.");
+        var query = db.BookingCancellationRequests.AsNoTracking();
+        if (status is not null) query = query.Where(x => x.Status == status);
+        var total = await query.LongCountAsync(ct);
+        var rows = await query.OrderBy(x => x.Status == CancellationRequestStatuses.Pending ? 0 : 1)
+            .ThenByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.RequestId)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(x => new
+            {
+                Row = x, x.Booking.BookingType, BookingStatus = x.Booking.Status, x.Booking.PreferredAtUtc,
+                x.Booking.CancellationDeadlineAtUtc, x.Booking.ArrivalVerified, x.Booking.CustomerUserId,
+                ProviderName = x.Booking.Provider.DisplayName, ServiceName = x.Booking.Service.Name,
+                JobStatus = db.Jobs.Where(j => j.BookingId == x.BookingId).Select(j => j.Status).FirstOrDefault()
+            }).ToArrayAsync(ct);
+        var customerIds = rows.Select(x => x.CustomerUserId).Distinct().ToArray();
+        var customers = await db.UserProfiles.AsNoTracking().Where(x => customerIds.Contains(x.UserId))
+            .ToDictionaryAsync(x => x.UserId, x => x.DisplayName, ct);
+        var items = rows.Select(x => new AdminCancellationRequestItem(ToResponse(x.Row), x.BookingType,
+            x.BookingStatus, x.JobStatus, x.PreferredAtUtc, x.CancellationDeadlineAtUtc, x.ArrivalVerified,
+            customers.GetValueOrDefault(x.CustomerUserId), x.ProviderName, x.ServiceName)).ToArray();
+        return new(items, page, pageSize, total);
+    }
+
+    public async Task<CancellationRequestResponse> DecideCancellationAsync(Guid requestId, bool approve,
+        string? note, CancellationToken ct)
+    {
+        var cleanNote = ValidateReason(note);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var admin = await AdminAsync(ct);
+        var row = await db.BookingCancellationRequests.SingleOrDefaultAsync(x => x.RequestId == requestId, ct)
+            ?? throw new BookingProblem(404, "Cancellation request not found.");
+        var booking = await db.Bookings.Include(x => x.Provider).SingleAsync(x => x.BookingId == row.BookingId, ct);
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
+        await db.Entry(row).ReloadAsync(ct);
+        if (row.Status != CancellationRequestStatuses.Pending)
+            throw new BookingProblem(409, "This cancellation request was already decided.");
+        var now = Now;
+        if (approve)
+        {
+            if (booking.Status != BookingStatuses.Accepted)
+                throw new BookingProblem(409, "The booking is no longer active.");
+            await CancelAcceptedJobAsync(booking, admin, now, ct);
+            Transition(booking, BookingStatuses.Cancelled, admin,
+                $"Admin approved {row.RequesterRole.ToLowerInvariant()} cancellation request.", now);
+            booking.CancelledByUserId = row.RequestedByUserId;
+            booking.TransportChargeEligible = false;
+        }
+        row.Status = approve ? CancellationRequestStatuses.Approved : CancellationRequestStatuses.Rejected;
+        row.AdminNote = cleanNote;
+        row.DecidedByUserId = admin;
+        row.DecidedAtUtc = row.UpdatedAtUtc = now;
+        audit?.Stage(new(admin, AuditModule.NearFix, AuditAction.StatusChanged,
+            AuditEntityType.BookingCancellationRequest, row.RequestId), ct);
+        var type = approve ? NotificationType.NearFixCancellationApproved : NotificationType.NearFixCancellationRejected;
+        Notify(booking.CustomerUserId, type, booking.BookingId, ct, row.RequestId);
+        Notify(booking.Provider.UserId, type, booking.BookingId, ct, row.RequestId);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(row);
+    }
+
+    private async Task<Guid> AdminAsync(CancellationToken ct)
+    {
+        var id = await IdentityAsync(ct);
+        if (!await HasRoleAsync(id, "admin", "shared", ct)) throw new BookingProblem(403, "Admin access required.");
+        return id;
+    }
+
+    private Task<Guid[]> ActiveAdminsAsync(CancellationToken ct)
+        => db.UserRoles.AsNoTracking().Where(x => x.Role.RoleCode == "admin" && x.Role.Scope == "shared"
+            && x.User.AccountStatus == "active").Select(x => x.UserId).Distinct().ToArrayAsync(ct);
+
+    private static CancellationRequestResponse ToResponse(BookingCancellationCase x) => new(x.RequestId,
+        x.BookingId, x.RequesterRole, x.Reason, x.Status, x.AdminNote, x.CreatedAtUtc, x.DecidedAtUtc);
 
     public async Task<BookingStatusResponse> StatusAsync(Guid id, CancellationToken ct)
     {
@@ -420,9 +606,9 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
 
     private async Task ExpireOwnedAsync(Guid actor, Guid providerId, bool providerView, CancellationToken ct)
     {
-        var cutoff = Now.AddHours(-24);
+        var cutoff = Now.Subtract(BookingResponseWindow.Shortest);
         var ids = await Scope(actor, providerId, providerView).AsNoTracking()
-            .Where(x => x.Status == BookingStatuses.Pending && x.CreatedAtUtc <= cutoff)
+            .Where(x => x.Status == BookingStatuses.Pending && (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= cutoff)
             .Select(x => x.BookingId).ToArrayAsync(ct);
         foreach (var id in ids)
         {
@@ -433,7 +619,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
 
     private async Task ExpireIfDueAsync(Booking booking, CancellationToken ct)
     {
-        if (booking.Status != BookingStatuses.Pending || booking.CreatedAtUtc > Now.AddHours(-24)) return;
+        if (!BookingResponseWindow.IsDue(booking, Now)) return;
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         _ = await providerStore.LockAsync(booking.ProviderId, ct);
         await db.Entry(booking).ReloadAsync(ct);
@@ -443,8 +629,9 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
 
     private bool ExpireIfDue(Booking booking, DateTime now)
     {
-        if (booking.Status != BookingStatuses.Pending || booking.CreatedAtUtc > now.AddHours(-24)) return false;
-        Transition(booking, BookingStatuses.Expired, null, "Pending request expired after 24 hours.", now);
+        if (!BookingResponseWindow.IsDue(booking, now)) return false;
+        Transition(booking, BookingStatuses.Expired, null,
+            BookingResponseWindow.ExpiryReason(booking.BookingType), now);
         Notify(booking.CustomerUserId, NotificationType.NearFixBookingExpired, booking.BookingId, default);
         var providerUser = booking.Provider?.UserId
             ?? db.Providers.Local.FirstOrDefault(x => x.ProviderId == booking.ProviderId)?.UserId;
@@ -468,8 +655,9 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         => db.BookingStatusHistory.Add(new BookingStatusHistory { HistoryId = Guid.NewGuid(), BookingId = booking.BookingId,
             PreviousStatus = previous, NewStatus = next, ActorUserId = actor, Reason = reason, CreatedAtUtc = now });
 
-    private void Notify(Guid recipient, NotificationType type, Guid reference, CancellationToken ct)
-        => notifications?.Stage(new NotificationWriteRequest(recipient, type, reference), ct);
+    private void Notify(Guid recipient, NotificationType type, Guid reference, CancellationToken ct,
+        Guid? eventId = null)
+        => notifications?.Stage(new NotificationWriteRequest(recipient, type, reference, eventId), ct);
 
     private void ValidateWrite(BookingWriteRequest request)
     {
@@ -483,7 +671,12 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
                 : request.PreferredAtUtc is not DateTime preferred || preferred.Kind != DateTimeKind.Utc || preferred <= Now)
             || request.BookingType is not null and not (BookingTypes.Advance or BookingTypes.SameDay or BookingTypes.Instant))
             throw new BookingProblem(400, "Invalid booking request.");
+        if (request.PreferredAtUtc is DateTime scheduled && scheduled > Now.Add(MaxScheduleAhead))
+            throw new BookingProblem(400, "Bookings can be scheduled only within the next 48 hours.");
     }
+
+    /// <summary>Rolling scheduling window: a service time may be at most 48 hours ahead.</summary>
+    public static readonly TimeSpan MaxScheduleAhead = TimeSpan.FromHours(48);
 
     private static string ClassifyType(BookingWriteRequest request, DateTime now)
     {
@@ -556,7 +749,13 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         x.CancellationReminderAtUtc, x.CancelledByUserId, x.ArrivalVerified,
         x.TransportChargeEligible, x.AgreedTransportRateLkrPerKm, x.TransportRateConsentVersion, x.AgreedDistanceKm,
         x.AgreedTransportChargeLkr, x.TerminatedAtUtc) with
-        { AgreedLabourChargeLkr = x.AgreedLabourChargeLkr, LabourPriceVersionId = x.LabourPriceVersionId };
+        {
+            AgreedLabourChargeLkr = x.AgreedLabourChargeLkr, LabourPriceVersionId = x.LabourPriceVersionId,
+            ResponseDeadlineAtUtc = x.Status == BookingStatuses.Pending ? BookingResponseWindow.ExpiresAt(x) : null,
+            NoResponseNoticeSentAtUtc = x.NoResponseNoticeSentAtUtc, ResendCount = x.ResendCount,
+            CanResend = x.Status == BookingStatuses.Pending && x.BookingType == BookingTypes.Advance
+                && x.NoResponseNoticeSentAtUtc is not null && x.ResendCount < BookingResponseWindow.MaxResends
+        };
 
     private static BookingMessageResponse ToResponse(BookingMessage x) => new(x.MessageId, x.BookingId,
         x.SenderUserId, x.Content, x.IsRead, x.ReadAtUtc, x.CreatedAtUtc);
