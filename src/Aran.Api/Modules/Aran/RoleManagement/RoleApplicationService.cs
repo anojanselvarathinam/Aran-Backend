@@ -193,6 +193,33 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
                     VALUES (@audit, @admin, 'NearFix', 'StatusChanged', 'User', @user, {json}, @now)
                     """, cancellationToken, ("audit", Guid.NewGuid()), ("admin", admin), ("user", application.UserId), ("values", values), ("now", now));
             }
+           else if (application.RoleCode == "volunteer")
+{
+    var values = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        roleCode = "volunteer",
+        scope = "rescuelink",
+        decision = approve ? "Approved" : "Rejected"
+    });
+
+    var action = approve ? "RoleAssigned" : "StatusChanged";
+    var json = db.Database.IsNpgsql() ? "CAST(@values AS jsonb)" : "@values";
+
+    await ExecuteAsync($"""
+        INSERT INTO {Table("audit_logs")}
+            (audit_id, actor_user_id, module, action, entity_type,
+             entity_id, new_values, created_at)
+        VALUES
+            (@audit, @admin, 'RescueLink', @action, 'User',
+             @user, {json}, @now)
+        """, cancellationToken,
+        ("audit", Guid.NewGuid()),
+        ("admin", admin),
+        ("action", action),
+        ("user", application.UserId),
+        ("values", values),
+        ("now", now));
+}
             return await DetailAsync(id, cancellationToken);
         }, cancellationToken);
         await SendDecisionEmailAsync(result, approve, request.ReviewNotes, cancellationToken);

@@ -340,7 +340,15 @@ public sealed class RoleApplicationTests : IDisposable
         Assert.Equal(_clock.Utc, assignment.AssignedAt);
         Assert.Equal("active", (await db.Users.FindAsync(_owner))!.AccountStatus);
         Assert.Empty(await db.Providers.ToListAsync());
-        Assert.Equal(role == "service_provider" ? 1 : 0, await db.AuditLogs.CountAsync());
+        var decisionAudit = Assert.Single(await db.AuditLogs.ToListAsync());
+        if (role == "volunteer")
+        {
+            Assert.Equal((AuditModule.RescueLink, AuditAction.RoleAssigned, AuditEntityType.User, (Guid?)_owner, (Guid?)_admin),
+                (decisionAudit.Module, decisionAudit.Action, decisionAudit.EntityType, decisionAudit.EntityId, decisionAudit.ActorUserId));
+            Assert.Equal(_clock.Utc.UtcDateTime, decisionAudit.CreatedAt);
+            Assert.Contains("\"decision\":\"Approved\"", decisionAudit.NewValues!);
+            Assert.DoesNotContain("Welcome.", decisionAudit.NewValues!);
+        }
         Assert.Empty(await db.Notifications.ToListAsync());
         Authorize(_owner);
         var ownerResponse = await _client.GetAsync($"{Route}/{item.ApplicationId}");
@@ -543,6 +551,7 @@ public sealed class RoleApplicationTests : IDisposable
         await AssertPending(id);
         using var observer = new AranDbContext(_options);
         Assert.False(await observer.UserRoles.AnyAsync(x => x.UserId == _owner));
+        Assert.Empty(await observer.AuditLogs.ToListAsync());
     }
 
     [Fact]
@@ -560,6 +569,7 @@ public sealed class RoleApplicationTests : IDisposable
         await AssertPending(id);
         using var observer = new AranDbContext(_options);
         Assert.False(await observer.UserRoles.AnyAsync(x => x.UserId == _owner));
+        Assert.Empty(await observer.AuditLogs.ToListAsync());
     }
 
     [Fact]
@@ -866,6 +876,73 @@ public sealed class RoleApplicationTests : IDisposable
         Assert.Empty(await db.Providers.ToListAsync());
         Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.NewValues!.Contains("DocumentViewed"));
         Assert.Contains(await db.AuditLogs.ToListAsync(), x => x.NewValues!.Contains("IdentityReviewed"));
+        // Provider identity auditing keeps its NearFix categorization and payload.
+        Assert.All((await db.AuditLogs.ToListAsync()).Where(x => x.NewValues!.Contains("providerIdentityEvent")), x =>
+        {
+            Assert.Equal((AuditModule.NearFix, AuditEntityType.Provider, (Guid?)item.ApplicationId), (x.Module, x.EntityType, x.EntityId));
+            Assert.DoesNotContain("decision", x.NewValues!);
+        });
+    }
+
+    [Fact]
+    public async Task VolunteerRejectionIsAuditedInRescueLinkWithoutPersonalDetails()
+    {
+        var item = await Create();
+        _clock.Utc = _clock.Utc.AddHours(1);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await Review(item.ApplicationId, "reject", "Please add your availability.")).StatusCode);
+        using var db = new AranDbContext(_options);
+        var audit = Assert.Single(await db.AuditLogs.ToListAsync());
+        Assert.Equal((AuditModule.RescueLink, AuditAction.StatusChanged, AuditEntityType.User, (Guid?)_owner, (Guid?)_admin),
+            (audit.Module, audit.Action, audit.EntityType, audit.EntityId, audit.ActorUserId));
+        Assert.Equal(_clock.Utc.UtcDateTime, audit.CreatedAt);
+        using var values = JsonDocument.Parse(audit.NewValues!);
+        Assert.Equal(new[] { "roleCode", "scope", "decision" }, values.RootElement.EnumerateObject().Select(x => x.Name).ToArray());
+        Assert.Equal("Rejected", values.RootElement.GetProperty("decision").GetString());
+        Assert.DoesNotContain("availability", audit.NewValues!);
+        Assert.DoesNotContain("Please consider", audit.NewValues!);
+        Assert.DoesNotContain("@private.test", audit.NewValues!);
+    }
+
+    [Fact]
+    public async Task FailedVolunteerReviewWritesNoAudit()
+    {
+        var item = await Create();
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.BadRequest, (await Review(item.ApplicationId, "reject")).StatusCode);
+        Authorize(_owner);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Review(item.ApplicationId, "approve")).StatusCode);
+        using var db = new AranDbContext(_options);
+        Assert.Empty(await db.AuditLogs.ToListAsync());
+        await AssertPending(item.ApplicationId);
+    }
+
+    [Fact]
+    public async Task VolunteerIdentityApprovalIsAuditedInRescueLink()
+    {
+        var item = await Create();
+        using (var seed = new AranDbContext(_options))
+        {
+            seed.ProviderIdentityCases.Add(new ProviderIdentityCase { ApplicationId = item.ApplicationId, UserId = _owner,
+                FrontStorageKey = Guid.NewGuid().ToString("N"), BackStorageKey = Guid.NewGuid().ToString("N"),
+                FrontContentType = "image/png", BackContentType = "image/png", Status = ProviderIdentityStatus.Submitted,
+                SubmittedAtUtc = _clock.Utc.UtcDateTime });
+            await seed.SaveChangesAsync();
+        }
+        _clock.Utc = _clock.Utc.AddHours(1);
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/approve", null)).StatusCode);
+        using var db = new AranDbContext(_options);
+        var audit = Assert.Single(await db.AuditLogs.ToListAsync());
+        Assert.Equal((AuditModule.RescueLink, AuditAction.StatusChanged, AuditEntityType.User, (Guid?)_owner, (Guid?)_admin),
+            (audit.Module, audit.Action, audit.EntityType, audit.EntityId, audit.ActorUserId));
+        Assert.Equal(_clock.Utc.UtcDateTime, audit.CreatedAt);
+        using var values = JsonDocument.Parse(audit.NewValues!);
+        Assert.Equal("IdentityReviewed", values.RootElement.GetProperty("providerIdentityEvent").GetString());
+        Assert.Equal("Approved", values.RootElement.GetProperty("decision").GetString());
+        Assert.Equal("rescuelink", values.RootElement.GetProperty("scope").GetString());
+        Assert.DoesNotContain("png", audit.NewValues!);
+        Assert.False(await db.AuditLogs.AnyAsync(x => x.Module == AuditModule.NearFix));
     }
 
     [Fact]

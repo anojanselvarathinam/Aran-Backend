@@ -216,16 +216,33 @@ public sealed class ProviderIdentityService(AranDbContext db, TimeProvider clock
         item.Status = status; item.ReviewedBy = admin; item.ReviewedAtUtc = Now;
         item.ReviewReason = status == ProviderIdentityStatus.Approved ? null : reason!.Trim(); item.Version++;
         await db.SaveChangesAsync(ct);
-        await AuditAsync(admin, id, "IdentityReviewed", ct);
+        await AuditAsync(admin, id, "IdentityReviewed", ct, status);
         await transaction.CommitAsync(ct);
         return Response(item);
     }
 
-    private async Task AuditAsync(Guid admin, Guid id, string eventName, CancellationToken ct)
+    private async Task AuditAsync(Guid admin, Guid id, string eventName, CancellationToken ct, ProviderIdentityStatus? decision = null)
     {
-        var changes = System.Text.Json.JsonSerializer.SerializeToElement(new { providerIdentityEvent = eventName });
-        audit.Stage(new AuditLogWriteRequest(admin, AuditModule.NearFix, AuditAction.StatusChanged,
-            AuditEntityType.Provider, id, NewValues: changes), ct);
+        var application = await db.RoleApplications.AsNoTracking().Where(x => x.ApplicationId == id)
+            .Select(x => new { x.UserId, x.Role.RoleCode, x.Role.Scope }).SingleOrDefaultAsync(ct);
+        if (application is { RoleCode: "volunteer", Scope: "rescuelink" })
+        {
+            // Volunteer identity events belong to RescueLink; the target is the applicant account.
+            // Only the event name and the bounded decision are recorded, never document or personal data.
+            var volunteerChanges = decision is ProviderIdentityStatus status
+                ? System.Text.Json.JsonSerializer.SerializeToElement(new
+                    { providerIdentityEvent = eventName, roleCode = "volunteer", scope = "rescuelink", decision = status.ToString() })
+                : System.Text.Json.JsonSerializer.SerializeToElement(new
+                    { providerIdentityEvent = eventName, roleCode = "volunteer", scope = "rescuelink" });
+            audit.Stage(new AuditLogWriteRequest(admin, AuditModule.RescueLink, AuditAction.StatusChanged,
+                AuditEntityType.User, application.UserId, NewValues: volunteerChanges), ct);
+        }
+        else
+        {
+            var changes = System.Text.Json.JsonSerializer.SerializeToElement(new { providerIdentityEvent = eventName });
+            audit.Stage(new AuditLogWriteRequest(admin, AuditModule.NearFix, AuditAction.StatusChanged,
+                AuditEntityType.Provider, id, NewValues: changes), ct);
+        }
         await db.SaveChangesAsync(ct);
     }
 

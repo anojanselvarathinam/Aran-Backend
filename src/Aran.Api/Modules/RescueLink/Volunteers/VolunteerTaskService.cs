@@ -33,7 +33,7 @@ public sealed class VolunteerTaskService(
     private static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan CodeReissueCooldown = TimeSpan.FromSeconds(60);
 
-    private static readonly DeliveryStatus[] ActiveStatuses =
+    internal static readonly DeliveryStatus[] ActiveStatuses =
         [DeliveryStatus.Accepted, DeliveryStatus.PickedUp, DeliveryStatus.InTransit, DeliveryStatus.AwaitingConfirmation];
 
     // ---------------------------------------------------------------- relief needs & task creation
