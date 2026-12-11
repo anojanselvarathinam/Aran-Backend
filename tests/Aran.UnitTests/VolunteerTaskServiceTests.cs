@@ -102,7 +102,11 @@ public sealed class VolunteerTaskServiceTests : IDisposable
         Assert.False(accepted.Pickup.IsApproximate);
         Assert.Equal("No. 42, Temple Road, Nallur", accepted.Pickup.Address);
         Assert.Equal("+94770000000", accepted.Pickup.ContactPhone);
-        Assert.Equal("Recipient Person", accepted.Dropoff.ContactName);
+        // The recipient stays hidden until the items are picked up.
+        Assert.True(accepted.Dropoff.IsApproximate);
+        Assert.Null(accepted.Dropoff.Address);
+        Assert.Null(accepted.Dropoff.ContactName);
+        Assert.Null(accepted.Dropoff.ContactPhone);
         Assert.Equal(accepted.AcceptedAtUtc + VolunteerTaskService.CollectWindow, accepted.CompleteByUtc);
 
         var taken = await Assert.ThrowsAsync<InvalidOperationException>(() => Service().AcceptAsync(_other, taskId));
@@ -175,7 +179,11 @@ public sealed class VolunteerTaskServiceTests : IDisposable
             new VerifyPickupCredentialRequest { CredentialType = "otp", Credential = credential.Otp, ConfirmationOperationReference = "pickup-1",
                 Items = [new DeliveryPickupItemRequest { DeliveryItemId = itemId, PickedUpQuantity = 20m }] }, _volunteer);
         _db.ChangeTracker.Clear();
-        Assert.Equal("Collected", (await Service().GetTaskAsync(_volunteer, taskId)).Stage);
+        var collected = await Service().GetTaskAsync(_volunteer, taskId);
+        Assert.Equal("Collected", collected.Stage);
+        // After pickup the recipient's exact location and contact are revealed.
+        Assert.False(collected.Dropoff.IsApproximate);
+        Assert.Equal("Recipient Person", collected.Dropoff.ContactName);
 
         // Recipient code is unavailable until the volunteer is on the way.
         await Assert.ThrowsAsync<InvalidOperationException>(() => Service().IssueDeliveryCodeAsync(_recipient, _need));
