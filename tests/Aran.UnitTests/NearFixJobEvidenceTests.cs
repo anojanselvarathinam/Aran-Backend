@@ -4,6 +4,7 @@ using Aran.Api.Modules.NearFix.Bookings.DTOs;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Providers;
+using Aran.Api.Modules.NearFix.Quotations;
 using Aran.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -65,10 +66,31 @@ public sealed partial class NearFixBookingTests
         Assert.Equal(ArrivalStatuses.Confirmed, (await evidence.DecideArrivalAsync(job.JobId,
             new(report.ReportId, null), true, default)).Status);
         Assert.True((await _db.Bookings.SingleAsync()).ArrivalVerified);
+        // The fixture's quotation is customer-approved, so the confirmed arrival starts work.
+        Assert.Equal(JobStatuses.InProgress, (await _db.Jobs.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() => evidence.DecideArrivalAsync(
             job.JobId, new(report.ReportId, "Not here"), false, default))).Status);
         Assert.Null((await _db.Bookings.SingleAsync()).AgreedDistanceKm);
         Assert.False((await _db.Bookings.SingleAsync()).TransportChargeEligible);
+    }
+
+    [Fact]
+    public async Task ConfirmedArrivalWithoutApprovedQuotationDoesNotStartWork()
+    {
+        var job = await AcceptedJobAsync();
+        var quotation = await _db.Quotations.SingleAsync(x => x.JobId == job.JobId);
+        quotation.Status = QuotationStatuses.AwaitingApproval;
+        quotation.DecidedAtUtc = null;
+        quotation.DecidedByUserId = null;
+        await _db.SaveChangesAsync();
+        Actor(_providerUser);
+        var evidence = Evidence();
+        var report = await evidence.ReportArrivalAsync(job.JobId, new(6.9271, 79.8612), default);
+        Actor(_customer);
+        Assert.Equal(ArrivalStatuses.Confirmed, (await evidence.DecideArrivalAsync(job.JobId,
+            new(report.ReportId, null), true, default)).Status);
+        Assert.True((await _db.Bookings.SingleAsync()).ArrivalVerified);
+        Assert.Equal(JobStatuses.Pending, (await _db.Jobs.AsNoTracking().SingleAsync()).Status);
     }
 
     [Fact]

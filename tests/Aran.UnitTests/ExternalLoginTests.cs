@@ -81,16 +81,34 @@ public sealed class ExternalLoginTests : IDisposable
     }
 
     [Fact]
-    public async Task GoogleLinksToExistingPasswordAccountWithSameEmail()
+    public async Task GoogleDoesNotLinkToExistingAccountByMatchingEmailAlone()
     {
-        var existing = SeedUser("member@gmail.com", withPassword: true, _normal);
+        SeedUser("member@gmail.com", withPassword: true, _normal);
         _google.Identity = new("google", "g-2", "member@gmail.com", true, "Member");
 
         var result = await _service.LoginAsync("google", "token", default);
 
-        Assert.Equal(ExternalLoginOutcome.Authenticated, result.Outcome);
-        Assert.Equal(existing, result.Response!.UserId);
+        Assert.Equal(ExternalLoginOutcome.UsePasswordLogin, result.Outcome);
+        Assert.Null(result.Response);
+        Assert.Empty(await _db.UserExternalLogins.ToListAsync());
         Assert.Equal(1, await _db.Users.CountAsync());
+        var roles = await _db.UserRoles.Include(x => x.Role).Select(x => x.Role!.RoleCode).ToListAsync();
+        Assert.Equal(["normal_user"], roles);
+    }
+
+    [Fact]
+    public async Task GoogleDoesNotTakeOverAnAccountCreatedWithFacebook()
+    {
+        _facebook.Identity = new("facebook", "fb-9", "same@gmail.com", true, "Same");
+        var facebook = await _service.LoginAsync("facebook", "token", default);
+        _google.Identity = new("google", "g-9", "same@gmail.com", true, "Same");
+
+        var google = await _service.LoginAsync("google", "token", default);
+
+        Assert.Equal(ExternalLoginOutcome.Authenticated, facebook.Outcome);
+        Assert.Equal(ExternalLoginOutcome.UsePasswordLogin, google.Outcome);
+        Assert.Equal(1, await _db.Users.CountAsync());
+        Assert.Equal("facebook", (await _db.UserExternalLogins.SingleAsync()).Provider);
     }
 
     [Fact]

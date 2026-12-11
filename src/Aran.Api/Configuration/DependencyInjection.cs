@@ -173,6 +173,9 @@ public static class DependencyInjection
                 "The configured RescueLink SOS demonstration receiver must be a valid mobile number.")
             .ValidateOnStart();
 
+        services.AddOptions<TwilioSmsOptions>().BindConfiguration(TwilioSmsOptions.SectionName);
+        services.AddHttpClient<ISosSmsSender, TwilioSosSmsSender>(client => client.Timeout = TimeSpan.FromSeconds(15));
+
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.TryAddScoped<GuestService>();
 

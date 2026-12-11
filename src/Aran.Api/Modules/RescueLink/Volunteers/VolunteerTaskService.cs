@@ -589,12 +589,14 @@ public sealed class VolunteerTaskService(
             unlocked ? donation?.CollectionAddress : null,
             unlocked ? donation?.DonorName : null,
             unlocked ? donation?.DonorPhone : null);
+        // The recipient's exact location and contact are revealed only after the items are picked up from the donor.
+        var dropoffUnlocked = unlocked && delivery.PickedUpAtUtc is not null;
         var dropoff = new VolunteerTaskPoint(
             AreaOf(need?.LocationDescription),
-            unlocked ? dropLat : Approx(dropLat), unlocked ? dropLng : Approx(dropLng), !unlocked,
-            unlocked ? need?.LocationDescription : null,
-            unlocked && hasRecipient ? recipient.Name : null,
-            unlocked && hasRecipient ? recipient.Phone : null);
+            dropoffUnlocked ? dropLat : Approx(dropLat), dropoffUnlocked ? dropLng : Approx(dropLng), !dropoffUnlocked,
+            dropoffUnlocked ? need?.LocationDescription : null,
+            dropoffUnlocked && hasRecipient ? recipient.Name : null,
+            dropoffUnlocked && hasRecipient ? recipient.Phone : null);
 
         double? fromMe = myLat is not null && myLng is not null && pickupLat is not null && pickupLng is not null
             ? Math.Round(DistanceKm(myLat.Value, myLng.Value, pickupLat.Value, pickupLng.Value), 1) : null;

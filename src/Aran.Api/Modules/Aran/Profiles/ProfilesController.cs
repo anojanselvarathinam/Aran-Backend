@@ -38,7 +38,10 @@ public sealed class ProfilesController(IProfileService profiles) : ControllerBas
             return Unauthorized();
         var email = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleOrDefaultAsync(
             db.Users.Where(x => x.UserId == id).Select(x => x.LoginIdentifier), cancellationToken);
-        return email is null ? NotFound() : Ok(new ProfileContactResponse(email));
+        if (email is null) return NotFound();
+        var mobile = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleOrDefaultAsync(
+            db.UserProfiles.Where(x => x.UserId == id).Select(x => x.MobileNumber), cancellationToken);
+        return Ok(new ProfileContactResponse(email, mobile));
     }
 
     private ActionResult<ProfileResponse> Result(ProfileResponse? profile)

@@ -98,16 +98,10 @@ public sealed class ExternalLoginService(
         {
             if (existing.AccountStatus != "active" || IsAdmin(existing))
                 return (ExternalLoginOutcome.AccountNotEligible, default);
-            // Only Google is trusted to link to an account that has a password.
-            if (identity.Provider != "google" && existing.Credential is not null)
-                return (ExternalLoginOutcome.UsePasswordLogin, default);
-            if (await db.UserExternalLogins.AnyAsync(
-                    x => x.UserId == existing.UserId && x.Provider == identity.Provider, ct))
-                return (ExternalLoginOutcome.UsePasswordLogin, default);
-
-            db.UserExternalLogins.Add(NewLink(existing.UserId, identity, email, now));
-            await db.SaveChangesAsync(ct);
-            return (ExternalLoginOutcome.Authenticated, existing.UserId);
+            // A matching email alone never links an existing account: the user
+            // signs in to it the way it was created. Accounts are mapped only by
+            // the provider's stable subject id (the link row above).
+            return (ExternalLoginOutcome.UsePasswordLogin, default);
         }
 
         var role = await db.Roles.SingleOrDefaultAsync(x => x.RoleCode == "normal_user" && x.Scope == "shared", ct);

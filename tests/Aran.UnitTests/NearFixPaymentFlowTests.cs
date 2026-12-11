@@ -80,6 +80,24 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
+    public async Task CommissionIsChargedOnQuotedLabourOnlyNotMaterials()
+    {
+        var job = await PaidReadyJobAsync(5000m);
+        var quotation = await _db.Quotations.SingleAsync(x => x.JobId == job.JobId);
+        quotation.MaterialsTotalLkr = 2500m;
+        quotation.CustomerTotalLkr = 7500m;
+        await _db.SaveChangesAsync();
+        var service = CreatePaymentService();
+        Actor(_customer);
+        var pending = await service.CashAsync(job.JobId, default);
+        Assert.Equal(7500m, pending.TotalLkr);
+        Actor(_providerUser);
+        var paid = await service.ConfirmCashAsync(job.JobId, default);
+        Assert.Equal(7500m, paid.TotalLkr);
+        Assert.Equal(500m, paid.CommissionLkr);
+    }
+
+    [Fact]
     public async Task CashRequiresProviderConfirmationAndCreatesOutstandingCommission()
     {
         var job = await PaidReadyJobAsync(5000m);

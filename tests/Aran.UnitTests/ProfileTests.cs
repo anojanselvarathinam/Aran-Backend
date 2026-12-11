@@ -193,6 +193,35 @@ public sealed class ProfileTests : IDisposable
         Assert.Equal(Created, (await db.Users.FindAsync(_owner))!.UpdatedAt);
     }
 
+    [Fact]
+    public async Task OwnerCanSaveAndReadBackTheirOwnMobileNumber()
+    {
+        Authorize(_owner.ToString());
+        var response = await _client.PutAsJsonAsync(Route, new { displayName = "Owner", mobileNumber = "077 123 4567" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var contact = await (await _client.GetAsync(Route + "/contact")).Content.ReadFromJsonAsync<ProfileContactResponse>();
+        Assert.Equal(new ProfileContactResponse(_owner + "@example.test", "+94771234567"), contact);
+        using var db = new AranDbContext(_options);
+        Assert.Null((await db.UserProfiles.FindAsync(_other))!.MobileNumber);
+
+        // Omitting the number keeps the saved one.
+        Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync(Route, new { displayName = "Renamed" })).StatusCode);
+        using var after = new AranDbContext(_options);
+        Assert.Equal("+94771234567", (await after.UserProfiles.FindAsync(_owner))!.MobileNumber);
+    }
+
+    [Theory]
+    [InlineData("12345")]
+    [InlineData("+1 555 123 4567")]
+    [InlineData("0112345678")]
+    public async Task InvalidMobileNumbersReturn400WithoutMutatingProfile(string mobile)
+    {
+        Authorize(_owner.ToString());
+        var response = await _client.PutAsJsonAsync(Route, new { displayName = "Changed", mobileNumber = mobile });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertUnchanged();
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

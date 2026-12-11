@@ -154,7 +154,7 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
             throw new JobProblem(409, "Cash payment cannot be confirmed.");
         var actor = await ActorAsync("service_provider", "nearfix", ct);
         var rate = await db.CommissionRateVersions.SingleAsync(x => x.VersionId == payment.CommissionVersionId, ct);
-        payment.CommissionLkr = CalculateCommission(payment.LabourLkr, ToRates(rate));
+        payment.CommissionLkr = CalculateCommission(await CommissionBaseAsync(payment, ct), ToRates(rate));
         payment.Status = "Paid";
         payment.PaidAtUtc = clock.GetUtcNow().UtcDateTime;
         payment.ConfirmedByUserId = actor;
@@ -212,6 +212,19 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
         return View(job, amount, payment, quotation);
     }
 
+    /// <summary>
+    /// Commission is charged on labour only. The payment row's LabourLkr is the whole service amount
+    /// (labour + materials + inspection, so total = service + transport holds), so a quoted job
+    /// takes its labour from the approved quotation's labour lines.
+    /// </summary>
+    private async Task<decimal> CommissionBaseAsync(JobPayment payment, CancellationToken ct)
+    {
+        var quotedLabour = await db.Quotations.AsNoTracking()
+            .Where(x => x.JobId == payment.JobId && x.Status == QuotationStatuses.Approved)
+            .Select(x => (decimal?)x.LabourTotalLkr).SingleOrDefaultAsync(ct);
+        return quotedLabour ?? payment.LabourLkr;
+    }
+
     private void RequireSimulation()
     {
         if (!environment.IsDevelopment() && !environment.IsEnvironment("Test"))
@@ -229,7 +242,7 @@ public sealed class PaymentService(AranDbContext db, IHttpContextAccessor contex
     private async Task CompleteSimulatedCardAsync(JobPayment payment, CancellationToken ct)
     {
             var rate = await db.CommissionRateVersions.SingleAsync(x => x.VersionId == payment.CommissionVersionId, ct);
-            payment.CommissionLkr = CalculateCommission(payment.LabourLkr, ToRates(rate));
+            payment.CommissionLkr = CalculateCommission(await CommissionBaseAsync(payment, ct), ToRates(rate));
             payment.PaidAtUtc = clock.GetUtcNow().UtcDateTime;
             var available = payment.TotalLkr - payment.CommissionLkr;
             var debts = await db.JobPayments.AsNoTracking().Where(x => x.ProviderId == payment.ProviderId
