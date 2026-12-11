@@ -183,6 +183,7 @@ public static class DependencyInjection
         services.AddScoped<IDeliveryRepository, DeliveryRepository>();
         services.AddScoped<IDeliveryService, DeliveryService>();
         services.AddScoped<Aran.Api.Modules.RescueLink.Volunteers.VolunteerTaskService>();
+        services.AddScoped<Aran.Api.Modules.RescueLink.Volunteers.AdminVolunteerReadService>();
         services.AddScoped<IScreeningRepository, ScreeningRepository>();
         services.AddScoped<IScreeningService, ScreeningService>();
         services.AddScoped<IReliefWorkflowService, ReliefWorkflowService>();
