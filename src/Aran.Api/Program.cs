@@ -12,6 +12,7 @@ using Aran.Api.Infrastructure.Security;
 using Aran.Api.Controllers;
 using Aran.Api.Services;
 using Aran.Api.Middleware;
+using Aran.Api.Modules.Assistant;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
@@ -279,6 +280,9 @@ builder.Services.AddControllers(options =>
 // NearFix Service Registration
 builder.Services.AddProviderServices();
 builder.Services.AddServiceDiscoveryServices();
+
+// NearFix / RescueLink chatbot Gemini proxy (offline fallback stays in the app)
+builder.Services.AddAssistantServices();
 
 
 // Enable OpenAPI documentation
