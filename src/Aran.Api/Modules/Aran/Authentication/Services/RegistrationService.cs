@@ -62,14 +62,40 @@ public sealed class RegistrationService : IRegistrationService
 
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
 
-        var alreadyRegistered = await _dbContext.Users
-            .AsNoTracking()
-            .AnyAsync(
+        var existing = await _dbContext.Users
+            .Include(user => user.Credential)
+            .Include(user => user.Profile)
+            .SingleOrDefaultAsync(
                 user => user.NormalizedLoginIdentifier == normalizedEmail,
                 cancellationToken);
 
-        if (alreadyRegistered)
+        if (existing is not null)
         {
+            // An earlier attempt created the account but its email code was
+            // never verified. Let the same person (same password) continue:
+            // refresh their details and send a new code instead of a conflict.
+            if (existing.AccountStatus == "pending" &&
+                existing.Credential is not null &&
+                _passwordHashingService.VerifyPassword(request.Password, existing.Credential.PasswordHash))
+            {
+                if (existing.Profile is not null)
+                {
+                    existing.Profile.DisplayName = request.DisplayName;
+                    existing.Profile.MobileNumber = mobile;
+                    existing.Profile.TermsAcceptedAtUtc = DateTimeOffset.UtcNow;
+                    existing.Profile.PrivacyAcceptedAtUtc = DateTimeOffset.UtcNow;
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+
+                try { await ResendOtpAsync(request.Email, cancellationToken); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception) { _logger.LogWarning("Registration OTP delivery failed; resend remains available."); }
+
+                return new RegistrationResult(
+                    RegistrationResultKind.Created,
+                    new RegisterResponse(existing.UserId, request.Role, existing.AccountStatus, true));
+            }
+
             return new RegistrationResult(
                 RegistrationResultKind.Conflict);
         }

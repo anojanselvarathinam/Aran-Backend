@@ -85,7 +85,7 @@ public sealed class SosWorkflowTests : IDisposable
             await _guests.AcceptAsync(guest.SessionToken, $"eligible-{i}", "eligible", new string('A', 64), GuestRequestKind.EligibleNonEmergency,
                 (_, _) => Task.FromResult(new GuestAcceptance(true, $"eligible-{i}")), default);
 
-        var controller = new SosController(_db, _guests, TimeProvider.System, Options.Create(new EmergencyReceiverOptions()), Audit());
+        var controller = new SosController(_db, _guests, TimeProvider.System, Options.Create(new EmergencyReceiverOptions()), Audit(), new NoSmsSender());
         SetPrincipal(controller, new ClaimsPrincipal(new ClaimsIdentity([new Claim("guest_id", guest.GuestId.ToString())], "Guest")));
         controller.ControllerContext.HttpContext.Request.Headers.Authorization = $"Guest {guest.SessionToken}";
         Assert.IsType<OkObjectResult>(await controller.Submit(new SosSubmitDto { ClientRequestId = Guid.NewGuid() }, default));
@@ -157,7 +157,7 @@ public sealed class SosWorkflowTests : IDisposable
 
     private SosController RegisteredController(Guid userId, string role)
     {
-        var controller = new SosController(_db, _guests, TimeProvider.System, Options.Create(_receiver), Audit());
+        var controller = new SosController(_db, _guests, TimeProvider.System, Options.Create(_receiver), Audit(), new NoSmsSender());
         SetPrincipal(controller, new ClaimsPrincipal(new ClaimsIdentity([
             new Claim("sub", userId.ToString()), new Claim("msid", Guid.NewGuid().ToString()), new Claim(ClaimTypes.Role, role)
         ], "Bearer")));
@@ -177,4 +177,10 @@ public sealed class SosWorkflowTests : IDisposable
         return results;
     }
     public void Dispose() { _db.Dispose(); _connection.Dispose(); }
+}
+
+internal sealed class NoSmsSender : ISosSmsSender
+{
+    public bool IsConfigured => false;
+    public Task<bool> SendAsync(string toPhone, string message, CancellationToken ct) => Task.FromResult(false);
 }

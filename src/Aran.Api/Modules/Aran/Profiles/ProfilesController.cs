@@ -27,6 +27,23 @@ public sealed class ProfilesController(IProfileService profiles) : ControllerBas
     public async Task<ActionResult<ProfileResponse>> UpdateImage([FromBody] UpdateProfileImageRequest request, CancellationToken cancellationToken)
         => Result(await profiles.UpdateImageAsync(request, cancellationToken));
 
+    /// <summary>The signed-in user's own sign-in email (used to prefill forms).</summary>
+    [HttpGet("contact")]
+    public async Task<ActionResult<ProfileContactResponse>> Contact(
+        [FromServices] Aran.Api.Infrastructure.Persistence.AranDbContext db, CancellationToken cancellationToken)
+    {
+        var subjects = User.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll("sub")).ToArray();
+        if (subjects is not { Length: 1 } || !Guid.TryParse(subjects[0].Value, out var id) || id == Guid.Empty)
+            return Unauthorized();
+        var email = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleOrDefaultAsync(
+            db.Users.Where(x => x.UserId == id).Select(x => x.LoginIdentifier), cancellationToken);
+        if (email is null) return NotFound();
+        var mobile = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleOrDefaultAsync(
+            db.UserProfiles.Where(x => x.UserId == id).Select(x => x.MobileNumber), cancellationToken);
+        return Ok(new ProfileContactResponse(email, mobile));
+    }
+
     private ActionResult<ProfileResponse> Result(ProfileResponse? profile)
         => profile is null ? NotFound() : Ok(profile);
 }

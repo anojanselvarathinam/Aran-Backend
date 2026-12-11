@@ -18,6 +18,42 @@ public static class BookingTypes
     public const string Instant = "Instant";
 }
 
+/// <summary>
+/// How long a provider has to answer a pending request. Next-day (Advance) requests get a
+/// provider reminder at 60 minutes, a customer Resend/Close notice at 75 minutes and close at
+/// 90 minutes. Instant and same-day requests close after 5 and 15 minutes.
+/// </summary>
+public static class BookingResponseWindow
+{
+    public const int MaxResends = 1;
+    public static readonly TimeSpan AdvanceReminder = TimeSpan.FromMinutes(60);
+    public static readonly TimeSpan AdvanceCustomerNotice = TimeSpan.FromMinutes(75);
+    public static readonly TimeSpan Advance = TimeSpan.FromMinutes(90);
+    public static readonly TimeSpan SameDay = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan Instant = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan Legacy = TimeSpan.FromHours(24);
+    public static readonly TimeSpan Shortest = Instant;
+
+    public static DateTime SentAt(Booking booking) => booking.RequestSentAtUtc ?? booking.CreatedAtUtc;
+
+    public static TimeSpan For(string bookingType) => bookingType switch
+    {
+        BookingTypes.Instant => Instant,
+        BookingTypes.SameDay => SameDay,
+        BookingTypes.Advance => Advance,
+        _ => Legacy
+    };
+
+    public static DateTime ExpiresAt(Booking booking) => SentAt(booking).Add(For(booking.BookingType));
+
+    public static bool IsDue(Booking booking, DateTime now)
+        => booking.Status == BookingStatuses.Pending && ExpiresAt(booking) <= now;
+
+    public static string ExpiryReason(string bookingType) => bookingType == BookingTypes.Legacy
+        ? "Pending request expired after 24 hours."
+        : "The provider did not respond in time.";
+}
+
 public sealed class Booking
 {
     public Guid BookingId { get; set; }
@@ -50,9 +86,44 @@ public sealed class Booking
     public DateTime? CancelledAtUtc { get; set; }
     public DateTime? ExpiredAtUtc { get; set; }
     public DateTime? TerminatedAtUtc { get; set; }
+    // Provider response window; restarts when the customer resends the request.
+    public DateTime? RequestSentAtUtc { get; set; }
+    public DateTime? ResponseReminderSentAtUtc { get; set; }
+    public DateTime? NoResponseNoticeSentAtUtc { get; set; }
+    public int ResendCount { get; set; }
     public Infrastructure.Persistence.Entities.User Customer { get; set; } = null!;
     public Providers.Provider Provider { get; set; } = null!;
     public ServiceCategories.ServiceCatalogEntry Service { get; set; } = null!;
+}
+
+public static class CancellationRequestStatuses
+{
+    public const string Pending = "Pending";
+    public const string Approved = "Approved";
+    public const string Rejected = "Rejected";
+}
+
+public static class CancellationRequestRoles
+{
+    public const string Customer = "Customer";
+    public const string Provider = "Provider";
+}
+
+/// <summary>A cancellation asked for after the deadline or after arrival; an Admin decides it.</summary>
+public sealed class BookingCancellationCase
+{
+    public Guid RequestId { get; set; }
+    public Guid BookingId { get; set; }
+    public Guid RequestedByUserId { get; set; }
+    public string RequesterRole { get; set; } = CancellationRequestRoles.Customer;
+    public string Reason { get; set; } = string.Empty;
+    public string Status { get; set; } = CancellationRequestStatuses.Pending;
+    public string? AdminNote { get; set; }
+    public Guid? DecidedByUserId { get; set; }
+    public DateTime? DecidedAtUtc { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public Booking Booking { get; set; } = null!;
 }
 
 public sealed class BookingMessage

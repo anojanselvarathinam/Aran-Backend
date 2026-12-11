@@ -12,7 +12,7 @@ public sealed class PickupCredentialConfiguration : IEntityTypeConfiguration<Pic
     {
         b.ToTable("PickupCredentials", t =>
         {
-            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" = 'pickup'");
+            t.HasCheckConstraint("CK_PickupCredentials_Purpose", "\"Purpose\" IN ('pickup', 'delivery')");
             t.HasCheckConstraint("CK_PickupCredentials_Hashes", "octet_length(\"QrHash\") = 32 AND octet_length(\"OtpHash\") = 32");
             t.HasCheckConstraint("CK_PickupCredentials_FailedAttempts", "\"FailedAttempts\" BETWEEN 0 AND 5");
         });

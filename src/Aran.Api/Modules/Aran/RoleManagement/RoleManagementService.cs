@@ -13,7 +13,7 @@ namespace Aran.Api.Services;
 // Persisted checks protect this module only. Existing JWT claims elsewhere remain valid
 // for the configured 15-minute token lifetime plus 30 seconds of clock skew.
 public sealed class RoleManagementService(AranDbContext db, TimeProvider clock,
-    IHttpContextAccessor httpContext, IAuthorizationService authorization) : IRoleCatalog, IRoleManagementService
+    IHttpContextAccessor httpContext, IAuthorizationService authorization) : IRoleCatalog, IRoleManagementService, IDonorSelfActivation
 {
     public async Task<RoleResponse[]> GetAsync(CancellationToken cancellationToken = default)
     {
@@ -66,6 +66,52 @@ public sealed class RoleManagementService(AranDbContext db, TimeProvider clock,
         }
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new RoleManagementConflictException("The role is already assigned.");
+        await transaction.CommitAsync(cancellationToken);
+        return new(role.RoleId, role.RoleCode, role.Scope, now);
+    }
+
+    public async Task<AssignedRoleResponse> ActivateDonorAsync(CancellationToken cancellationToken = default)
+    {
+        var userId = Identity();
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("Donor activation requires its own transaction boundary.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        if (await TargetAsync(userId, cancellationToken) != "active")
+            throw new RoleManagementConflictException("The account must be active.");
+        var roles = await db.UserRoles.AsNoTracking().Where(x => x.UserId == userId)
+            .Select(x => new { x.Role.RoleCode, x.Role.Scope }).ToArrayAsync(cancellationToken);
+        // Admin accounts are kept separate from public user roles.
+        if (roles.Any(x => x.RoleCode == "admin"))
+            throw new UnauthorizedAccessException("Administrator accounts cannot activate public roles.");
+        if (!roles.Any(x => x.RoleCode == "normal_user" && x.Scope == "shared"))
+            throw new RoleManagementConflictException("A normal user account is required to become a donor.");
+        var role = await db.Roles.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.RoleCode == "donor" && x.Scope == "rescuelink", cancellationToken)
+            ?? throw new RoleManagementNotFoundException();
+
+        var existing = await db.UserRoles.AsNoTracking()
+            .Where(x => x.UserId == userId && x.RoleId == role.RoleId)
+            .Select(x => (DateTimeOffset?)x.AssignedAt).SingleOrDefaultAsync(cancellationToken);
+        if (existing is { } assignedAt)
+        {
+            // Idempotent: repeating activation is not an error for the user.
+            await transaction.CommitAsync(cancellationToken);
+            return new(role.RoleId, role.RoleCode, role.Scope, assignedAt);
+        }
+
+        var now = clock.GetUtcNow();
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.Transaction = transaction.GetDbTransaction();
+        var table = db.GetService<ISqlGenerationHelper>().DelimitIdentifier("user_roles", "public");
+        command.CommandText = $"INSERT INTO {table} (user_id, role_id, assigned_at) VALUES (@user, @role, @now) ON CONFLICT (user_id, role_id) DO NOTHING";
+        foreach (var (name, value) in new (string, object)[] { ("user", userId), ("role", role.RoleId), ("now", now) })
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
+        await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(role.RoleId, role.RoleCode, role.Scope, now);
     }

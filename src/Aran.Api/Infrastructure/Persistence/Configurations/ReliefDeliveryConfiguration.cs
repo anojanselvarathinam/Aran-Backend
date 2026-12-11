@@ -13,7 +13,7 @@ public sealed class ReliefDeliveryConfiguration : IEntityTypeConfiguration<Relie
     {
         b.ToTable("ReliefDeliveries", t =>
         {
-            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 3");
+            t.HasCheckConstraint("CK_ReliefDeliveries_RouteType", "\"RouteType\" BETWEEN 0 AND 4");
             t.HasCheckConstraint("CK_ReliefDeliveries_Status", "\"Status\" BETWEEN 0 AND 8");
             t.HasCheckConstraint("CK_ReliefDeliveries_DifferentHubs", "\"SourceReliefHubId\" IS NULL OR \"DestinationReliefHubId\" IS NULL OR \"SourceReliefHubId\" <> \"DestinationReliefHubId\"");
             t.HasCheckConstraint("CK_ReliefDeliveries_TransferHubReferences", "\"InventoryTransferId\" IS NULL OR (\"SourceReliefHubId\" IS NOT NULL AND \"DestinationReliefHubId\" IS NOT NULL)");
@@ -34,6 +34,8 @@ public sealed class ReliefDeliveryConfiguration : IEntityTypeConfiguration<Relie
         b.Property(x => x.UpdatedAtUtc).HasColumnName(nameof(ReliefDelivery.UpdatedAtUtc)).HasColumnType("timestamp with time zone").IsRequired().IsConcurrencyToken();
         b.Property(x => x.PickedUpAtUtc).HasColumnName(nameof(ReliefDelivery.PickedUpAtUtc)).HasColumnType("timestamp with time zone");
         b.Property(x => x.CompletedAtUtc).HasColumnName(nameof(ReliefDelivery.CompletedAtUtc)).HasColumnType("timestamp with time zone");
+        b.Property(x => x.PickupArrivedAtUtc).HasColumnName(nameof(ReliefDelivery.PickupArrivedAtUtc)).HasColumnType("timestamp with time zone");
+        b.Property(x => x.DestinationArrivedAtUtc).HasColumnName(nameof(ReliefDelivery.DestinationArrivedAtUtc)).HasColumnType("timestamp with time zone");
         b.HasOne<Donation>().WithMany().HasForeignKey(x => x.DonationId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_ReliefDeliveries_Donations_DonationId");
         b.HasOne<InventoryTransfer>().WithMany().HasForeignKey(x => new { x.InventoryTransferId, x.SourceReliefHubId, x.DestinationReliefHubId }).HasPrincipalKey(x => new { x.Id, x.SourceReliefHubId, x.DestinationReliefHubId }).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_ReliefDeliveries_InventoryTransfer_Hubs");
         b.HasOne<ReliefRequest>().WithMany().HasForeignKey(x => x.ReliefRequestId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_ReliefDeliveries_ReliefRequests_ReliefRequestId");

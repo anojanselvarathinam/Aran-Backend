@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using Aran.Api.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -29,11 +30,11 @@ public class ServiceCategoriesController : ControllerBase
     {
         if (includeInactive)
         {
-            return ServiceCategoryManagementUnavailableAttribute.CreateResult();
+            if (!await IsAdmin()) { return AdminRequired(); }
         }
 
         return await _dbContext.ServiceCategories.AsNoTracking()
-            .Where(category => category.IsActive)
+            .Where(category => includeInactive || category.IsActive)
             .OrderBy(category => category.Name)
             .ThenBy(category => category.CategoryId)
             .Select(Projection)
@@ -48,11 +49,11 @@ public class ServiceCategoriesController : ControllerBase
     {
         if (includeInactive)
         {
-            return ServiceCategoryManagementUnavailableAttribute.CreateResult();
+            if (!await IsAdmin()) { return AdminRequired(); }
         }
 
         var category = await _dbContext.ServiceCategories.AsNoTracking()
-            .Where(category => category.CategoryId == id && category.IsActive)
+            .Where(category => category.CategoryId == id && (includeInactive || category.IsActive))
             .Select(Projection)
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -60,7 +61,7 @@ public class ServiceCategoriesController : ControllerBase
     }
 
     [HttpPost]
-    [ServiceCategoryManagementUnavailable]
+    [Authorize(Policy = AdminPolicy)]
     public async Task<ActionResult<ServiceCategoryResponse>> Create(
         SaveServiceCategoryRequest request, CancellationToken cancellationToken)
     {
@@ -88,7 +89,7 @@ public class ServiceCategoriesController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [ServiceCategoryManagementUnavailable]
+    [Authorize(Policy = AdminPolicy)]
     public async Task<ActionResult<ServiceCategoryResponse>> Update(
         Guid id, SaveServiceCategoryRequest request, CancellationToken cancellationToken)
     {
@@ -114,7 +115,7 @@ public class ServiceCategoriesController : ControllerBase
     }
 
     [HttpPatch("{id:guid}/status")]
-    [ServiceCategoryManagementUnavailable]
+    [Authorize(Policy = AdminPolicy)]
     public async Task<ActionResult<ServiceCategoryResponse>> SetStatus(
         Guid id, SetServiceCategoryStatusRequest request, CancellationToken cancellationToken)
     {
@@ -141,6 +142,20 @@ public class ServiceCategoriesController : ControllerBase
                 && (!excludedId.HasValue || category.CategoryId != excludedId.Value),
             cancellationToken);
     }
+
+    private const string AdminPolicy = "SharedAdmin";
+
+    // Inactive categories are management data: only a verified shared admin may read them.
+    private async Task<bool> IsAdmin()
+    {
+        var authorization = HttpContext.RequestServices.GetService<IAuthorizationService>();
+        return authorization is not null
+            && (await authorization.AuthorizeAsync(User, AdminPolicy)).Succeeded;
+    }
+
+    private ObjectResult AdminRequired() => Problem(
+        statusCode: StatusCodes.Status403Forbidden,
+        title: "Administrator access is required.");
 
     private ObjectResult CategoryNotFound() => Problem(
         statusCode: StatusCodes.Status404NotFound,

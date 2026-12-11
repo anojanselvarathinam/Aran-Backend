@@ -19,7 +19,9 @@ public enum NotificationType
     NearFixWorkResumed, NearFixAdminVerifiedCompletion, NearFixJobTerminated,
     NearFixPaymentRecorded, NearFixRatingAvailable, NearFixRatingPublished,
     NearFixComplaintSubmitted, NearFixComplaintUnderReview,
-    NearFixComplaintResolved, NearFixComplaintRejected
+    NearFixComplaintResolved, NearFixComplaintRejected,
+    NearFixBookingResponseReminder, NearFixBookingNoResponse, NearFixJobFollowUp,
+    NearFixCancellationRequested, NearFixCancellationApproved, NearFixCancellationRejected
 }
 
 public sealed class NotificationQuery

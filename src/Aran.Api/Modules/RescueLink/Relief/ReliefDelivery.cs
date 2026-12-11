@@ -29,6 +29,8 @@ public class ReliefDelivery
     public DateTime? PickedUpAtUtc { get; set; }
 
     public DateTime? CompletedAtUtc { get; set; }
+    public DateTime? PickupArrivedAtUtc { get; set; }
+    public DateTime? DestinationArrivedAtUtc { get; set; }
 
     public ICollection<DeliveryItem> Items { get; set; } = new List<DeliveryItem>();
 

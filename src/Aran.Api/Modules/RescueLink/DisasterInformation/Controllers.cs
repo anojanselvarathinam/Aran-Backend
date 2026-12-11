@@ -41,6 +41,23 @@ public class DisasterInformationController(AranDbContext db, IDisasterInformatio
         return Ok(list.Select(DisasterResponseMapper.ToDto).ToList());
     }
 
+    // Admin reads return every publication, verification and expiry state; public reads above stay restricted.
+    [Authorize(Policy = "Admin"), HttpGet("admin/disasters")]
+    public async Task<IActionResult> AdminList([FromQuery] string? category, CancellationToken ct)
+    {
+        var q = db.Disasters.AsNoTracking();
+        if (category is not null) q = q.Where(x => x.Category == category);
+        var list = await q.OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id).ToListAsync(ct);
+        return Ok(list.Select(DisasterResponseMapper.ToDto).ToList());
+    }
+
+    [Authorize(Policy = "Admin"), HttpGet("admin/disasters/{id:guid}")]
+    public async Task<IActionResult> AdminGet(Guid id, CancellationToken ct)
+    {
+        var x = await db.Disasters.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        return x is null ? NotFound() : Ok(DisasterResponseMapper.ToDto(x));
+    }
+
     [Authorize(Policy = "Admin"), HttpPost("admin/disasters")]
     public async Task<IActionResult> Create(DisasterInformationCreateDto dto, CancellationToken ct)
     {

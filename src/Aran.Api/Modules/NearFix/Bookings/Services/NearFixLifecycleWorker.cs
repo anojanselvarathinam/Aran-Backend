@@ -17,6 +17,14 @@ public sealed class NearFixLifecycleOptions
     public int? ServiceReminderBeforeMinutes { get; set; } = 30;
 }
 
+public static class JobTimers
+{
+    /// <summary>Customer time to accept or reject a completion request before Admin review opens.</summary>
+    public static readonly TimeSpan CompletionResponse = TimeSpan.FromMinutes(10);
+    /// <summary>Follow-up after work actually started with no completion request.</summary>
+    public static readonly TimeSpan InProgressFollowUp = TimeSpan.FromHours(8);
+}
+
 public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabilityStore providers,
     NotificationService notifications, TimeProvider clock, IOptions<NearFixLifecycleOptions> options,
     JobRatingService? ratings = null)
@@ -25,8 +33,21 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
     {
         var now = clock.GetUtcNow().UtcDateTime;
         var batch = Math.Clamp(options.Value.BatchSize, 1, 1000);
+        var instantCut = now.Subtract(BookingResponseWindow.Instant);
+        var sameDayCut = now.Subtract(BookingResponseWindow.SameDay);
+        var reminderCut = now.Subtract(BookingResponseWindow.AdvanceReminder);
+        var noticeCut = now.Subtract(BookingResponseWindow.AdvanceCustomerNotice);
+        var advanceCut = now.Subtract(BookingResponseWindow.Advance);
+        var legacyCut = now.Subtract(BookingResponseWindow.Legacy);
         var bookingIds = await db.Bookings.AsNoTracking()
-            .Where(x => x.Status == BookingStatuses.Pending && x.CreatedAtUtc <= now.AddHours(-24)
+            .Where(x => x.Status == BookingStatuses.Pending && (
+                    x.BookingType == BookingTypes.Instant && (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= instantCut
+                    || x.BookingType == BookingTypes.SameDay && (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= sameDayCut
+                    || x.BookingType == BookingTypes.Advance && (
+                        (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= reminderCut && x.ResponseReminderSentAtUtc == null
+                        || (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= noticeCut && x.NoResponseNoticeSentAtUtc == null
+                        || (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= advanceCut)
+                    || x.BookingType == BookingTypes.Legacy && (x.RequestSentAtUtc ?? x.CreatedAtUtc) <= legacyCut)
                 || x.Status == BookingStatuses.Accepted && x.CancellationReminderAtUtc <= now
                     && x.CancellationReminderSentAtUtc == null && x.CancellationDeadlineAtUtc > now)
             .OrderBy(x => x.CreatedAtUtc).Select(x => x.BookingId).Take(batch).ToArrayAsync(ct);
@@ -40,7 +61,7 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
 
         var completionIds = await db.Jobs.AsNoTracking()
             .Where(x => x.Status == JobStatuses.AwaitingConfirmation
-                && x.WorkCompletedAtUtc <= now.AddMinutes(-30)
+                && x.WorkCompletedAtUtc <= now.Subtract(JobTimers.CompletionResponse)
                 && !db.CompletionReviews.Any(r => r.JobId == x.JobId
                     && r.Source == CompletionReviewSources.NoConfirmation
                     && r.CreatedAtUtc >= x.WorkCompletedAtUtc))
@@ -51,6 +72,15 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
             .Where(x => x.ReportedAtUtc <= now.AddHours(-1))
             .OrderBy(x => x.ReportedAtUtc).Select(x => x.ReportId).Take(batch).ToArrayAsync(ct);
         foreach (var id in arrivalIds) await ProcessArrivalFollowUpAsync(id, ct);
+
+        // Eight hours after work actually started with no completion request: ask both parties.
+        var followUpCut = now.Subtract(JobTimers.InProgressFollowUp);
+        var followUpIds = await db.Jobs.AsNoTracking()
+            .Where(x => x.Status == JobStatuses.InProgress && x.StartedAtUtc != null && x.StartedAtUtc <= followUpCut
+                && !db.Notifications.Any(n => n.NotificationType == NotificationType.NearFixJobFollowUp
+                    && n.EventId == x.JobId))
+            .OrderBy(x => x.StartedAtUtc).Select(x => x.JobId).Take(batch).ToArrayAsync(ct);
+        foreach (var id in followUpIds) await ProcessJobFollowUpAsync(id, ct);
 
         if (options.Value.ServiceReminderBeforeMinutes is int minutes and > 0 and <= 1440)
         {
@@ -72,16 +102,36 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
         _ = await providers.LockAsync(booking.ProviderId, ct);
         await db.Entry(booking).ReloadAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
-        if (booking.Status == BookingStatuses.Pending && booking.CreatedAtUtc <= now.AddHours(-24))
+        var sentAt = BookingResponseWindow.SentAt(booking);
+        if (BookingResponseWindow.IsDue(booking, now))
         {
             booking.Status = BookingStatuses.Expired;
-            booking.Reason = "Pending request expired after 24 hours.";
+            booking.Reason = BookingResponseWindow.ExpiryReason(booking.BookingType);
             booking.ExpiredAtUtc = booking.UpdatedAtUtc = now;
             db.BookingStatusHistory.Add(new BookingStatusHistory { HistoryId = Guid.NewGuid(),
                 BookingId = id, PreviousStatus = BookingStatuses.Pending, NewStatus = BookingStatuses.Expired,
                 Reason = booking.Reason, CreatedAtUtc = now });
             notifications.Stage(new(booking.CustomerUserId, NotificationType.NearFixBookingExpired, id), ct);
             notifications.Stage(new(booking.Provider.UserId, NotificationType.NearFixBookingExpired, id), ct);
+        }
+        else if (booking.Status == BookingStatuses.Pending && booking.BookingType == BookingTypes.Advance
+            && booking.NoResponseNoticeSentAtUtc is null
+            && sentAt.Add(BookingResponseWindow.AdvanceCustomerNotice) <= now)
+        {
+            // 75 minutes: the customer chooses to resend or close the request.
+            booking.NoResponseNoticeSentAtUtc = now;
+            booking.ResponseReminderSentAtUtc ??= now;
+            notifications.Stage(new(booking.CustomerUserId, NotificationType.NearFixBookingNoResponse, id,
+                Guid.NewGuid()), ct);
+        }
+        else if (booking.Status == BookingStatuses.Pending && booking.BookingType == BookingTypes.Advance
+            && booking.ResponseReminderSentAtUtc is null
+            && sentAt.Add(BookingResponseWindow.AdvanceReminder) <= now)
+        {
+            // 60 minutes: remind the provider; the booking stays pending.
+            booking.ResponseReminderSentAtUtc = now;
+            notifications.Stage(new(booking.Provider.UserId, NotificationType.NearFixBookingResponseReminder, id,
+                Guid.NewGuid()), ct);
         }
         else if (booking.Status == BookingStatuses.Accepted
             && booking.CancellationReminderAtUtc <= now && booking.CancellationDeadlineAtUtc > now
@@ -183,6 +233,24 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
         await tx.CommitAsync(ct);
     }
 
+    private async Task ProcessJobFollowUpAsync(Guid id, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var job = await db.Jobs.Include(x => x.Booking).ThenInclude(x => x.Provider)
+            .SingleOrDefaultAsync(x => x.JobId == id, ct);
+        if (job is null) return;
+        _ = await providers.LockAsync(job.ProviderId, ct);
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (job.Status != JobStatuses.InProgress || job.StartedAtUtc is not DateTime started
+            || started.Add(JobTimers.InProgressFollowUp) > now) return;
+        foreach (var recipient in new[] { job.Booking.CustomerUserId, job.Booking.Provider.UserId })
+            if (!await db.Notifications.AnyAsync(x => x.UserId == recipient
+                && x.NotificationType == NotificationType.NearFixJobFollowUp && x.EventId == id, ct))
+                notifications.Stage(new(recipient, NotificationType.NearFixJobFollowUp, id, id), ct);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+    }
+
     private async Task ProcessCompletionAsync(Guid id, CancellationToken ct)
     {
         db.ChangeTracker.Clear();
@@ -194,7 +262,7 @@ public sealed class NearFixLifecycleProcessor(AranDbContext db, ProviderAvailabi
         var now = clock.GetUtcNow().UtcDateTime;
         if (job.Status != JobStatuses.AwaitingConfirmation
             || job.WorkCompletedAtUtc is not DateTime completedAt
-            || now < completedAt.AddMinutes(30)
+            || now < completedAt.Add(JobTimers.CompletionResponse)
             || await db.CompletionReviews.AnyAsync(x => x.JobId == id
                 && x.Source == CompletionReviewSources.NoConfirmation
                 && x.CreatedAtUtc >= completedAt, ct)) return;
@@ -216,7 +284,8 @@ public sealed class NearFixLifecycleWorker(IServiceScopeFactory scopes, IOptions
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Value.Enabled || !environment.IsProduction()) return;
+        // Development runs the timers too so reminders and expiry can be seen locally.
+        if (!options.Value.Enabled || !(environment.IsProduction() || environment.IsDevelopment())) return;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(
             Math.Clamp(options.Value.PollIntervalSeconds, 15, 86400)), clock);
         do

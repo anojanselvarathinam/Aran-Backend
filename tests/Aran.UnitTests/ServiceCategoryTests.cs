@@ -1,6 +1,11 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Modules.NearFix.Providers;
 using Aran.Api.Modules.NearFix.ServiceCategories;
@@ -53,11 +58,17 @@ public sealed class ServiceCategoryTests : IDisposable
             .ConfigureServices(services =>
             {
                 services.AddDbContext<AranDbContext>(options => options.UseSqlite(_connection).AddInterceptors(SqliteTestCompatibility.SchemaCommands));
+                services.AddAuthentication(TestAdminAuthHandler.SchemeName)
+                    .AddScheme<AuthenticationSchemeOptions, TestAdminAuthHandler>(TestAdminAuthHandler.SchemeName, null);
+                services.AddAuthorization(options => options.AddPolicy("SharedAdmin", policy =>
+                    policy.RequireAuthenticatedUser().RequireRole("admin")));
                 services.AddControllers().AddApplicationPart(typeof(ServiceCategoriesController).Assembly);
             })
             .Configure(app =>
             {
                 app.UseRouting();
+                app.UseAuthentication();
+                app.UseAuthorization();
                 app.UseEndpoints(endpoints => endpoints.MapControllers());
             })).Start();
         _client = _host.GetTestClient();
@@ -129,7 +140,7 @@ public sealed class ServiceCategoryTests : IDisposable
     [InlineData("POST", "")]
     [InlineData("PUT", "/00000000-0000-0000-0000-000000000001")]
     [InlineData("PATCH", "/00000000-0000-0000-0000-000000000001/status")]
-    public async Task WritesRemainBlocked(string method, string suffix)
+    public async Task WritesRequireAdministrator(string method, string suffix)
     {
         var original = await Seed("Existing", true);
         using var request = new HttpRequestMessage(new HttpMethod(method), Route + suffix)
@@ -139,7 +150,7 @@ public sealed class ServiceCategoryTests : IDisposable
         // Untrusted headers must never grant administrator access.
         request.Headers.Add("X-Role", "Admin");
         var response = await _client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         using var db = new AranDbContext(_options);
         var remaining = await db.ServiceCategories.SingleAsync();
         Assert.Equal(original.CategoryId, remaining.CategoryId);
@@ -150,10 +161,41 @@ public sealed class ServiceCategoryTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("/00000000-0000-0000-0000-000000000001")]
-    public async Task InactiveManagementRemainsBlocked(string suffix)
+    public async Task InactiveManagementRequiresAdministrator(string suffix)
     {
         var response = await _client.GetAsync(Route + suffix + "?includeInactive=true");
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AdministratorCanCreateUpdateDeactivateAndListInactive()
+    {
+        using var create = AdminRequest(HttpMethod.Post, Route, new { name = " Plumbing ", description = "Pipes" });
+        var created = await _client.SendAsync(create);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var category = (await created.Content.ReadFromJsonAsync<ServiceCategoryResponse>())!;
+        Assert.Equal("Plumbing", category.Name);
+
+        using var update = AdminRequest(HttpMethod.Put, $"{Route}/{category.CategoryId}", new { name = "Plumbing Repairs" });
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(update)).StatusCode);
+
+        using var deactivate = AdminRequest(HttpMethod.Patch, $"{Route}/{category.CategoryId}/status", new { isActive = false });
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(deactivate)).StatusCode);
+
+        Assert.Empty((await _client.GetFromJsonAsync<List<ServiceCategoryResponse>>(Route))!);
+        using var listInactive = AdminRequest(HttpMethod.Get, Route + "?includeInactive=true", null);
+        var all = await (await _client.SendAsync(listInactive)).Content.ReadFromJsonAsync<List<ServiceCategoryResponse>>();
+        var only = Assert.Single(all!);
+        Assert.Equal("Plumbing Repairs", only.Name);
+        Assert.False(only.IsActive);
+    }
+
+    private static HttpRequestMessage AdminRequest(HttpMethod method, string url, object? body)
+    {
+        var request = new HttpRequestMessage(method, url);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        request.Headers.Add(TestAdminAuthHandler.Header, "admin");
+        return request;
     }
 
     [Theory]
@@ -198,7 +240,7 @@ public sealed class ServiceCategoryTests : IDisposable
         using var db = new AranDbContext(new DbContextOptionsBuilder<AranDbContext>()
             .UseNpgsql().Options);
         var entities = db.Model.GetEntityTypes().ToDictionary(entity => entity.ClrType.Name);
-        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "DeliveryAssignment", "DeliveryConfirmation", "DeliveryItem", "DeliveryStatusHistory", "DisasterInformation", "DisasterPreparednessGuidance", "Donation", "DonationItem", "DonationStatusHistory", "EmailOtpChallenge", "EmergencyContact", "EvacuationGuidance", "GuestAccount", "GuestLocation", "GuestRequestUsage", "GuestSession", "InventoryAllocation", "InventoryItem", "InventoryReceipt", "InventoryTransaction", "InventoryTransfer", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "PickupCredential", "Provider", "ProviderCategory", "ProviderIdentityCase", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderSchedule", "ProviderServiceRegistration", "Quotation", "QuotationItem", "RegistrationOtpChallenge", "ReliefDelivery", "ReliefHub", "ReliefRequest", "ReliefRequestItem", "ReliefRequestStatusHistory", "RequestScreeningFlag", "RequestScreeningResult", "RequestScreeningReview", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "Shelter", "SosAlertRecipient", "SosRequest", "SosRequestHistory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingCancellationCase", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "DeliveryAssignment", "DeliveryConfirmation", "DeliveryItem", "DeliveryStatusHistory", "DisasterInformation", "DisasterPreparednessGuidance", "Donation", "DonationItem", "DonationStatusHistory", "EmailOtpChallenge", "EmergencyContact", "EvacuationGuidance", "GuestAccount", "GuestLocation", "GuestRequestUsage", "GuestSession", "InventoryAllocation", "InventoryItem", "InventoryReceipt", "InventoryTransaction", "InventoryTransfer", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "PickupCredential", "Provider", "ProviderCategory", "ProviderIdentityCase", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderSchedule", "ProviderServiceRegistration", "Quotation", "QuotationItem", "RegistrationOtpChallenge", "ReliefDelivery", "ReliefHub", "ReliefRequest", "ReliefRequestItem", "ReliefRequestStatusHistory", "RequestScreeningFlag", "RequestScreeningResult", "RequestScreeningReview", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "Shelter", "SosAlertRecipient", "SosRequest", "SosRequestHistory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserExternalLogin", "UserProfile", "UserRole", "VolunteerPresence" },
             entities.Keys.OrderBy(name => name).ToArray());
 
         var categories = entities[nameof(ServiceCategory)];
@@ -250,14 +292,14 @@ public sealed class ServiceCategoryTests : IDisposable
                 "ix_role_applications_user_history", "ux_role_applications_pending" },
             changes.OfType<CreateIndexOperation>().Select(index => index.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(14, changes.Count); // Three tables and eleven indexes; public already exists.
-        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "DeliveryAssignment", "DeliveryConfirmation", "DeliveryItem", "DeliveryStatusHistory", "DisasterInformation", "DisasterPreparednessGuidance", "Donation", "DonationItem", "DonationStatusHistory", "EmailOtpChallenge", "EmergencyContact", "EvacuationGuidance", "GuestAccount", "GuestLocation", "GuestRequestUsage", "GuestSession", "InventoryAllocation", "InventoryItem", "InventoryReceipt", "InventoryTransaction", "InventoryTransfer", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "PickupCredential", "Provider", "ProviderCategory", "ProviderIdentityCase", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderSchedule", "ProviderServiceRegistration", "Quotation", "QuotationItem", "RegistrationOtpChallenge", "ReliefDelivery", "ReliefHub", "ReliefRequest", "ReliefRequestItem", "ReliefRequestStatusHistory", "RequestScreeningFlag", "RequestScreeningResult", "RequestScreeningReview", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "Shelter", "SosAlertRecipient", "SosRequest", "SosRequestHistory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserProfile", "UserRole" },
+        Assert.Equal(new[] { "AdminSession", "AdminSessionRefreshToken", "ArrivalReport", "AuditLog", "Booking", "BookingCancellationCase", "BookingMessage", "BookingStatusHistory", "CommissionAllocation", "CommissionRateVersion", "CompletionReview", "DeliveryAssignment", "DeliveryConfirmation", "DeliveryItem", "DeliveryStatusHistory", "DisasterInformation", "DisasterPreparednessGuidance", "Donation", "DonationItem", "DonationStatusHistory", "EmailOtpChallenge", "EmergencyContact", "EvacuationGuidance", "GuestAccount", "GuestLocation", "GuestRequestUsage", "GuestSession", "InventoryAllocation", "InventoryItem", "InventoryReceipt", "InventoryTransaction", "InventoryTransfer", "Job", "JobFinancialAmount", "JobIssue", "JobPayment", "JobRating", "JobRatingModeration", "JobResolution", "JobStatusHistory", "MobileRefreshToken", "MobileSession", "NearFixComplaint", "NearFixComplaintHistory", "Notification", "PasswordRecoveryChallenge", "PasswordResetToken", "PickupCredential", "Provider", "ProviderCategory", "ProviderIdentityCase", "ProviderInactivityReminder", "ProviderReactivationRequest", "ProviderReminderAttempt", "ProviderSchedule", "ProviderServiceRegistration", "Quotation", "QuotationItem", "RegistrationOtpChallenge", "ReliefDelivery", "ReliefHub", "ReliefRequest", "ReliefRequestItem", "ReliefRequestStatusHistory", "RequestScreeningFlag", "RequestScreeningResult", "RequestScreeningReview", "Role", "RoleApplication", "ServiceCatalogEntry", "ServiceCategory", "ServiceLabourChargeVersion", "Shelter", "SosAlertRecipient", "SosRequest", "SosRequestHistory", "StartWorkRequest", "StartWorkRequestHistory", "TransportSetting", "User", "UserCredential", "UserExternalLogin", "UserProfile", "UserRole", "VolunteerPresence" },
             snapshotModel.GetEntityTypes().Select(entity => entity.Name.Split('.').Last()).OrderBy(name => name));
         Assert.Equal(new[] { migration, providerMigration, "20261126091113_AddAuthenticationBaseline",
                 "20261126093325_AddUserRolesRoleIdIndex", "20261126095357_AddEmailOtpChallenges", "20261126163906_SecureEmailOtpChallenges",
                 "20261127233441_AddCommonBackendWithSecurity", "20261128155037_AddNearFixProviderServices",
                 "20261128175124_AddNearFixProviderServiceCoverage", "20261128190230_AddNearFixProviderAvailability", "20261128200713_AddNearFixBookings", "20261129231339_AddNearFixJobs", "20261130032354_IntegrateNearFixJobs", "20261130044431_CompleteNearFixJobs", "20261130065054_ResolveNearFixDisputes", "20261130110303_AddNearFixPayments", "20261130115329_EnableNearFixPaymentRetries", "20261130122300_AddNearFixRatings", "20261130122424_AddNearFixRatingParticipantKeys", "20261130125321_AddNearFixComplaints", "20261130175147_AddNearFixServiceLabourPricing", "20261201000100_EnforceMaximumTwoAdminAccounts", "20261201113724_AddPersistedAdminSessions", "20261201114749_AddAdminRefreshRotation", "20261201213143_AddRegistrationVerification","20261201225249_CompleteRecoveryMobileSessionsAndProviderApplications", "20261202163506_RescueLinkDisasterRelief", "20261202164325_AddGuestAndProviderIdentityPersistence", "20261203212203_AddRescueLinkSos", "20261203213132_AddSosCommunicationStatus", "20261203214332_AddSosAuditEntityTypes", "20261203223830_AddNearFixProviderSchedule", "20261204024312_AddNearFixQuotations",                 "20261205093329_AddRescueLinkDonationLogisticsAndScreening", "20261205134358_AddAdminUsernameSupport",
                 "20261207201921_AddGuestAgreement", "20261208121649_Task24_GuestReliefOwnership",
-                "20261209060454_AddPickupCredentials" },
+                "20261209060454_AddPickupCredentials", "20261210055231_AddVolunteerTasks", "20261210081536_AddIdentityFacePhoto", "20261210094158_AddUserExternalLogins", "20261210142614_NearFixBookingTimersAndCancellationRequests" },
             db.Database.GetMigrations());
         var otpSecuritySql = Assert.IsType<SqlOperation>(Assert.Single(securedOtpMigration.UpOperations)).Sql;
         Assert.Contains("REVOKE ALL PRIVILEGES ON TABLE public.email_otp_challenges FROM PUBLIC", otpSecuritySql);
@@ -268,7 +310,7 @@ public sealed class ServiceCategoryTests : IDisposable
         var allOperations = db.GetService<IMigrationsModelDiffer>().GetDifferences(null,
             db.GetService<IDesignTimeModel>().Model.GetRelationalModel());
         var tables = allOperations.OfType<CreateTableOperation>().ToDictionary(table => table.Name);
-        Assert.Equal(new[] { "DeliveryAssignments", "DeliveryConfirmations", "DeliveryItems", "DeliveryStatusHistory", "Disasters", "DonationItems", "DonationStatusHistory", "Donations", "EvacuationGuidance", "InventoryAllocations", "InventoryItems", "InventoryReceipts", "InventoryTransactions", "InventoryTransfers", "PickupCredentials", "PreparednessGuidance", "ReliefDeliveries", "ReliefHubs", "ReliefRequestItems", "ReliefRequestStatusHistory", "ReliefRequests", "RequestScreeningFlags", "RequestScreeningResults", "RequestScreeningReviews", "Shelters", "admin_session_refresh_tokens", "admin_sessions", "arrival_reports", "audit_logs", "booking_messages", "booking_status_history", "bookings", "commission_allocations", "commission_rate_versions", "complaint_history", "complaints", "completion_reviews", "email_otp_challenges", "emergency_contacts", "guest_accounts", "guest_locations", "guest_request_usage", "guest_sessions", "job_financial_amounts", "job_issues", "job_payments", "job_rating_moderation", "job_ratings", "job_resolutions", "job_status_history", "jobs", "mobile_refresh_tokens", "mobile_sessions", "notifications", "password_recovery_challenges", "password_reset_tokens", "provider_categories", "provider_identity_cases", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_schedules", "provider_services", "providers", "quotation_items", "quotations", "registration_otp_challenges", "role_applications", "roles", "service_categories", "service_labour_charge_versions", "services", "sos_alert_recipients", "sos_request_history", "sos_requests", "start_work_request_history", "start_work_requests", "transport_settings", "user_credentials", "user_profiles", "user_roles", "users" },
+        Assert.Equal(new[] { "DeliveryAssignments", "DeliveryConfirmations", "DeliveryItems", "DeliveryStatusHistory", "Disasters", "DonationItems", "DonationStatusHistory", "Donations", "EvacuationGuidance", "InventoryAllocations", "InventoryItems", "InventoryReceipts", "InventoryTransactions", "InventoryTransfers", "PickupCredentials", "PreparednessGuidance", "ReliefDeliveries", "ReliefHubs", "ReliefRequestItems", "ReliefRequestStatusHistory", "ReliefRequests", "RequestScreeningFlags", "RequestScreeningResults", "RequestScreeningReviews", "Shelters", "VolunteerPresence", "admin_session_refresh_tokens", "admin_sessions", "arrival_reports", "audit_logs", "booking_cancellation_requests", "booking_messages", "booking_status_history", "bookings", "commission_allocations", "commission_rate_versions", "complaint_history", "complaints", "completion_reviews", "email_otp_challenges", "emergency_contacts", "guest_accounts", "guest_locations", "guest_request_usage", "guest_sessions", "job_financial_amounts", "job_issues", "job_payments", "job_rating_moderation", "job_ratings", "job_resolutions", "job_status_history", "jobs", "mobile_refresh_tokens", "mobile_sessions", "notifications", "password_recovery_challenges", "password_reset_tokens", "provider_categories", "provider_identity_cases", "provider_inactivity_reminders", "provider_reactivation_requests", "provider_reminder_attempts", "provider_schedules", "provider_services", "providers", "quotation_items", "quotations", "registration_otp_challenges", "role_applications", "roles", "service_categories", "service_labour_charge_versions", "services", "sos_alert_recipients", "sos_request_history", "sos_requests", "start_work_request_history", "start_work_requests", "transport_settings", "user_credentials", "user_external_logins", "user_profiles", "user_roles", "users" },
             tables.Keys.OrderBy(name => name, StringComparer.Ordinal));
         var authenticationColumns = new Dictionary<string, string[]>
         {
@@ -378,6 +420,8 @@ public sealed class ServiceCategoryTests : IDisposable
             ["ix_admin_sessions_user_expiry_revocation"] = ("admin_sessions", ["user_id", "absolute_expires_at_utc", "revoked_at_utc"], false),
             ["ux_admin_session_refresh_tokens_token_hash"] = ("admin_session_refresh_tokens", ["token_hash"], true),
             ["IX_user_roles_role_id"] = ("user_roles", ["role_id"], false),
+            ["IX_user_external_logins_provider_provider_user_id"] = ("user_external_logins", ["provider", "provider_user_id"], true),
+            ["IX_user_external_logins_user_id_provider"] = ("user_external_logins", ["user_id", "provider"], true),
             ["roles_role_code_key"] = ("roles", ["role_code"], true),
             ["users_normalized_login_identifier_key"] = ("users", ["normalized_login_identifier"], true),
             ["users_normalized_username_key"] = ("users", ["normalized_username"], true),
@@ -503,5 +547,25 @@ public sealed class ServiceCategoryTests : IDisposable
         _client.Dispose();
         _host.Dispose();
         _connection.Dispose();
+    }
+}
+
+// Test-only scheme: authenticates an admin principal only when the test marker header is present.
+internal sealed class TestAdminAuthHandler(
+    IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    public const string SchemeName = "TestAdmin";
+    public const string Header = "X-Test-Admin";
+
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        if (!Request.Headers.TryGetValue(Header, out var value) || value != "admin")
+        {
+            return Task.FromResult(AuthenticateResult.NoResult());
+        }
+
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Role, "admin")], SchemeName);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
     }
 }

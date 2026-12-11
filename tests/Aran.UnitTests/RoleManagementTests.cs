@@ -443,6 +443,34 @@ public sealed class RoleManagementTests : IDisposable
         return client;
     }
 
+    [Fact]
+    public async Task DonorSelfActivationIsIdempotentAndLimitedToNormalUsers()
+    {
+        const string route = "/api/roles/donor/activate";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsync(route, null)).StatusCode);
+
+        // Without the basic normal_user role the account cannot self-activate.
+        Authorize(_owner);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(route, null)).StatusCode);
+
+        using (var db = new AranDbContext(_options))
+        {
+            db.UserRoles.Add(new UserRole { UserId = _owner, RoleId = _roles["normal_user"] });
+            await db.SaveChangesAsync();
+        }
+        var first = await _client.PostAsync(route, null);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var role = (await first.Content.ReadFromJsonAsync<AssignedRoleResponse>())!;
+        Assert.Equal(("donor", "rescuelink"), (role.RoleCode, role.Scope));
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync(route, null)).StatusCode);
+        using (var db = new AranDbContext(_options))
+            Assert.Equal(1, await db.UserRoles.CountAsync(x => x.UserId == _owner && x.RoleId == _roles["donor"]));
+
+        // Admin accounts are never turned into public donors.
+        Authorize(_admin, "admin");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(route, null)).StatusCode);
+    }
+
     private void Authorize(Guid user, string role = "normal_user", bool invalidSignature = false, bool expired = false,
         string scope = "shared", string? subject = null)
         => _client.DefaultRequestHeaders.Authorization = Token(user, role, invalidSignature, expired, scope, subject);

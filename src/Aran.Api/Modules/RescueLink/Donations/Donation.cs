@@ -19,6 +19,7 @@ public class Donation
     public decimal? CollectionLongitude { get; set; }
 
     public DonationDeliveryMethod DeliveryMethod { get; set; }
+    public Guid? ReliefRequestId { get; set; }
 
     public DonationStatus Status { get; set; } = DonationStatus.Pending;
 

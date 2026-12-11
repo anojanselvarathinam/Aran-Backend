@@ -65,18 +65,9 @@ public sealed class LoginService : ILoginService
                 userRole.Role.Scope))
             .ToArray();
 
-        var hasPendingProviderApplication = await _dbContext.RoleApplications
-            .AsNoTracking()
-            .AnyAsync(application =>
-                application.UserId == user.UserId &&
-                application.Role.RoleCode == "service_provider" &&
-                application.Status == RoleApplicationStatus.Pending,
-                cancellationToken);
-        if (hasPendingProviderApplication)
-        {
-            return LoginResult.Failed();
-        }
-
+        // A pending provider application must not block sign-in: the applicant keeps only the
+        // roles already granted (normal_user) and needs a session to upload NIC images and
+        // follow the verification-pending flow. Provider access is granted only on approval.
         if (roles.Length == 0 || (adminPath && !roles.Any(role => role.RoleCode == "admin" && role.Scope == "shared")))
         {
             return LoginResult.Failed();

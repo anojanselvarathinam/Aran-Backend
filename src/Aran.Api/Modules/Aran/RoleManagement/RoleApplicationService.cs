@@ -180,6 +180,9 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
                     VALUES (@user, @role, @now) ON CONFLICT (user_id, role_id) DO NOTHING
                     """, cancellationToken, ("user", application.UserId), ("role", roleId), ("now", new DateTimeOffset(now)));
                 if (inserted != 1) throw new RoleApplicationConflictException("The requested role is already assigned.");
+                if (application.RoleCode == "service_provider")
+                    await ProvisionProviderAsync(application.UserId, application.Specialization, application.ExperienceYears,
+                        application.ProfessionalDescription, application.ServiceArea, now, cancellationToken);
             }
             if (application.RoleCode == "service_provider")
             {
@@ -196,6 +199,42 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         return result;
     }
 
+
+    // The applicant already chose services, experience and description at registration, so the
+    // operational provider profile is created with the approval instead of asking again in the app.
+    // If no chosen service matches an active category, nothing is created and the in-app
+    // "Activate provider profile" step remains the fallback.
+    private async Task ProvisionProviderAsync(Guid userId, string? specialization, int? experienceYears,
+        string? description, string? serviceArea, DateTime now, CancellationToken ct)
+    {
+        if (experienceYears is null || string.IsNullOrWhiteSpace(description) ||
+            await db.Providers.AnyAsync(x => x.UserId == userId, ct)) return;
+        static string Key(string value) => new(value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+        var wanted = (specialization ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(Key).Where(x => x.Length > 0).ToHashSet();
+        var categories = (await db.ServiceCategories.AsNoTracking().Where(x => x.IsActive).ToArrayAsync(ct))
+            .Where(x => wanted.Contains(Key(x.Name))).ToArray();
+        if (categories.Length == 0) return;
+        var displayName = await db.UserProfiles.AsNoTracking().Where(x => x.UserId == userId)
+            .Select(x => x.DisplayName).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(displayName))
+            displayName = await db.Users.AsNoTracking().Where(x => x.UserId == userId).Select(x => x.Username).SingleOrDefaultAsync(ct);
+        var provider = new Aran.Api.Modules.NearFix.Providers.Provider
+        {
+            ProviderId = Guid.NewGuid(), UserId = userId,
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? "Service Provider" : displayName.Trim(),
+            Description = description.Trim(), ExperienceYears = experienceYears.Value,
+            VerificationStatus = Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified,
+            IsActive = true, IsAvailable = false, OfflineSinceUtc = now, InactivityCycleId = Guid.NewGuid(),
+            CreatedAt = now, UpdatedAt = now
+        };
+        Aran.Api.Modules.NearFix.Providers.ProviderServiceAreaDefaults.Apply(provider, serviceArea);
+        foreach (var category in categories)
+            provider.Categories.Add(new Aran.Api.Modules.NearFix.Providers.ProviderCategory
+                { ProviderId = provider.ProviderId, CategoryId = category.CategoryId });
+        db.Providers.Add(provider);
+        await db.SaveChangesAsync(ct);
+    }
     private async Task SendDecisionEmailAsync(
         AdminRoleApplicationResponse application,
         bool approved,
