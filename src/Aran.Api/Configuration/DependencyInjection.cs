@@ -23,7 +23,21 @@ public static class DependencyInjection
     {
         services.AddOptions<SmtpOptions>().BindConfiguration(SmtpOptions.SectionName);
         services.AddOptions<OtpOptions>().BindConfiguration(OtpOptions.SectionName);
-        services.AddScoped<IEmailSender, GmailEmailSender>();
+        services.AddOptions<AppsScriptOptions>().BindConfiguration(AppsScriptOptions.SectionName);
+        services.AddScoped<GmailEmailSender>();
+        services.AddHttpClient<AppsScriptEmailSender>(client => client.Timeout = TimeSpan.FromSeconds(25))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            .RemoveAllLoggers();
+        services.AddScoped<IEmailSender>(provider =>
+        {
+            var transport = provider.GetRequiredService<IConfiguration>()["Email:Transport"] ?? "Smtp";
+            return transport.Trim().ToLowerInvariant() switch
+            {
+                "smtp" => provider.GetRequiredService<GmailEmailSender>(),
+                "appsscript" => provider.GetRequiredService<AppsScriptEmailSender>(),
+                _ => throw new InvalidOperationException("Unsupported Email:Transport configuration.")
+            };
+        });
         services.AddSingleton<IEmailOtpService, EmailOtpService>();
         services.AddScoped<IEmailOtpRequestService, EmailOtpRequestService>();
         services.AddScoped<IEmailOtpVerificationService, EmailOtpVerificationService>();
