@@ -27,43 +27,20 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
         ServiceDiscoverySearchRequest request,
         CancellationToken cancellationToken)
     {
-        // Without an explicit radius the customer's position is only used to report the
-        // real distance: providers that have not saved coordinates yet are still listed.
-        var distanceOnly = request.Latitude.HasValue && !request.RadiusMeters.HasValue;
+        // With a customer location, every provider's own registered centre and radius is enforced
+        // before paging, exactly as booking eligibility does: a provider without a registered
+        // centre, or whose coverage does not reach the customer, is not listed, because the
+        // customer could not book them. Browsing without a location lists every eligible provider.
         var results = await _providerService.SearchProvidersAsync(
             request.Keyword,
             request.CategoryId,
             request.IsAvailable,
-            distanceOnly ? null : request.Latitude,
-            distanceOnly ? null : request.Longitude,
+            request.Latitude,
+            request.Longitude,
             request.RadiusMeters,
             request.Page,
             request.PageSize,
             cancellationToken);
-        if (distanceOnly)
-        {
-            var ids = results.Select(x => x.ProviderId).ToArray();
-            var coordinates = await _dbContext.Providers.AsNoTracking()
-                .Where(x => ids.Contains(x.ProviderId))
-                .Select(x => new { x.ProviderId, x.Latitude, x.Longitude, x.ServiceRadiusKm })
-                .ToDictionaryAsync(x => x.ProviderId, cancellationToken);
-            var located = new List<ProviderSearchResult>();
-            foreach (var result in results)
-            {
-                if (!coordinates.TryGetValue(result.ProviderId, out var point)
-                    || point.Latitude is not { } lat || point.Longitude is not { } lng)
-                {
-                    located.Add(result);
-                    continue;
-                }
-                var meters = ProviderService.HaversineDistanceMeters(request.Latitude!.Value,
-                    request.Longitude!.Value, lat, lng);
-                if (point.ServiceRadiusKm is { } radiusKm && radiusKm > 0 && meters > radiusKm * 1000d) continue;
-                located.Add(result with { ApproximateDistanceMeters = Math.Round(meters / 100) * 100 });
-            }
-            results = located.OrderBy(x => x.Availability == "Busy")
-                .ThenBy(x => x.ApproximateDistanceMeters ?? double.MaxValue).ToList();
-        }
 
         var providerIds = results.Select(x => x.ProviderId).ToArray();
         var registrations = await _dbContext.ProviderServices.AsNoTracking()
