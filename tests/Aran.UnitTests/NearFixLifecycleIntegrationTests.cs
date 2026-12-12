@@ -20,7 +20,7 @@ public sealed partial class NearFixBookingTests
     [Fact]
     public async Task ArrivalFollowUpIsGeneratedOnceAtOneHour()
     {
-        var job = await AcceptedJobAsync();
+        var job = await AcceptedJobAsync(confirmedArrival: false);
         var now = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
         var report = new ArrivalReport
         {
@@ -200,9 +200,23 @@ public sealed partial class NearFixBookingTests
         var job = await AcceptedJobAsync();
         Actor(_providerUser);
         var start = await JobService().StartAsync(job.JobId, default);
+        // A Start Work request needs a confirmed arrival, so cancellation goes through Admin review.
         Actor(_customer);
-        var cancelled = await _bookings.CancelAsync(job.BookingId, null, default);
-        Assert.False(cancelled.TransportChargeEligible);
+        var request = await _bookings.RequestCancellationAsync(job.BookingId, false, "Plans changed", default);
+        var admin = Guid.NewGuid();
+        var role = Guid.NewGuid();
+        _db.Roles.Add(new Aran.Api.Infrastructure.Persistence.Entities.Role
+            { RoleId = role, RoleCode = "admin", Scope = "shared" });
+        _db.Users.Add(new Aran.Api.Infrastructure.Persistence.Entities.User { UserId = admin,
+            LoginIdentifier = $"{admin}@example.test", NormalizedLoginIdentifier = $"{admin}@example.test",
+            AccountStatus = "active" });
+        _db.UserRoles.Add(new Aran.Api.Infrastructure.Persistence.Entities.UserRole
+            { UserId = admin, RoleId = role });
+        await _db.SaveChangesAsync();
+        Actor(admin);
+        await _bookings.DecideCancellationAsync(request.RequestId, true, "Customer reason accepted", default);
+        Actor(_customer);
+        Assert.False((await _db.Bookings.SingleAsync()).TransportChargeEligible);
         Assert.Equal(JobStatuses.Cancelled, (await _db.Jobs.SingleAsync()).Status);
         Assert.Equal(StartWorkRequestStatuses.Cancelled, (await _db.StartWorkRequests.SingleAsync()).Status);
         Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() => JobService().DecideStartAsync(
@@ -217,7 +231,7 @@ public sealed partial class NearFixBookingTests
     [Fact]
     public async Task CancellationAfterDeadlineNeedsAdminApprovalAndDoesNotChargeWithoutArrival()
     {
-        var job = await AcceptedJobAsync();
+        var job = await AcceptedJobAsync(confirmedArrival: false);
         var deadline = (await _db.Bookings.SingleAsync()).CancellationDeadlineAtUtc!.Value;
         var later = new FixedClock(new DateTimeOffset(deadline.AddMinutes(1), TimeSpan.Zero));
         var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),

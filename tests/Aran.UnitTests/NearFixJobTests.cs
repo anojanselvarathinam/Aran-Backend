@@ -15,7 +15,7 @@ public sealed partial class NearFixBookingTests
     private JobService JobService() => new(_db, new ProviderAvailabilityStore(_db),
         new JobLifecycle(_db), _http, TimeProvider.System);
 
-    private async Task<Job> AcceptedJobAsync()
+    private async Task<Job> AcceptedJobAsync(bool confirmedArrival = true)
     {
         Actor(_customer);
         var booking = await _bookings.CreateAsync(Request(), default);
@@ -42,6 +42,14 @@ public sealed partial class NearFixBookingTests
             DecidedByUserId = _customer,
             DecidedAtUtc = now
         });
+        if (confirmedArrival)
+        {
+            // Work may only start after the customer confirmed the provider's arrival.
+            _db.ArrivalReports.Add(new ArrivalReport { ReportId = Guid.NewGuid(), JobId = job.JobId,
+                Latitude = 6.9271, Longitude = 79.8612, ReportedAtUtc = now,
+                Status = ArrivalStatuses.Confirmed, DecidedByUserId = _customer, DecidedAtUtc = now });
+            job.Booking.ArrivalVerified = true;
+        }
         await _db.SaveChangesAsync();
         return job;
     }

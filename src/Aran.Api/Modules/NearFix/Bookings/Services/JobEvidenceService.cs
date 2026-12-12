@@ -61,8 +61,15 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
 
     public async Task<ArrivalResponse> ReadArrivalAsync(Guid id, CancellationToken ct)
     {
-        var actor = await ActorAsync("normal_user", "shared", ct);
-        _ = await ParticipantAsync(id, actor, false, ct);
+        // The booking customer and the assigned provider may both read the arrival state.
+        Guid? customer = null, provider = null;
+        try { customer = await ActorAsync("normal_user", "shared", ct); } catch (JobProblem) { }
+        try { provider = await ActorAsync("service_provider", "nearfix", ct); } catch (JobProblem) { }
+        if (customer is null && provider is null) throw new JobProblem(403, "Job access denied.");
+        if (!await db.Jobs.AnyAsync(x => x.JobId == id
+                && ((customer != null && x.Booking.CustomerUserId == customer)
+                    || (provider != null && x.Booking.Provider.UserId == provider)), ct))
+            throw new JobProblem(404, "Job not found.");
         var report = await db.ArrivalReports.AsNoTracking().SingleOrDefaultAsync(x => x.JobId == id, ct)
             ?? throw new JobProblem(404, "Arrival report not found.");
         return ToResponse(report);
@@ -91,10 +98,8 @@ public sealed class JobEvidenceService(AranDbContext db, ProviderAvailabilitySto
         report.DecidedAtUtc = clock.GetUtcNow().UtcDateTime;
         report.DisputeReason = confirm ? null : reason;
         job.Booking.ArrivalVerified = confirm;
-        // The app's customer action is "Confirm & Start Job": the customer's confirmation
-        // of the provider's Start Job starts the work.
-        if (confirm && job.Status == JobStatuses.Pending)
-            await lifecycle.StartWithCustomerConsentAsync(job, actor, report.DecidedAtUtc.Value, ct);
+        // Arrival confirmation only records the arrival. Work starts only through the provider's
+        // Start Work request and the customer's explicit authorization (JobService).
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return ToResponse(report);
     }
