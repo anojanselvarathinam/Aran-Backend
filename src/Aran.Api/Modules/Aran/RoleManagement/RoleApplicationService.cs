@@ -94,14 +94,38 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
     public async Task<RoleApplicationPage<AdminRoleApplicationResponse>> GetAsync(RoleApplicationQuery query, CancellationToken cancellationToken = default)
     {
         await RequireAdminAsync(cancellationToken);
-        return await PageAsync(db.RoleApplications, query, cancellationToken);
+        var page = await PageAsync(db.RoleApplications, query, cancellationToken);
+        return page with { Items = await WithApplicantDetailsAsync(page.Items, cancellationToken) };
     }
 
     public async Task<AdminRoleApplicationResponse> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await RequireAdminAsync(cancellationToken);
         ValidateId(id);
-        return await DetailAsync(id, cancellationToken);
+        return (await WithApplicantDetailsAsync([await DetailAsync(id, cancellationToken)], cancellationToken))[0];
+    }
+
+    /// <summary>Adds the applicant's registered name, mobile and email (admin views only).</summary>
+    private async Task<AdminRoleApplicationResponse[]> WithApplicantDetailsAsync(IReadOnlyList<AdminRoleApplicationResponse> items,
+        CancellationToken cancellationToken)
+    {
+        if (items.Count == 0) return [];
+        var userIds = items.Select(x => x.UserId).Distinct().ToArray();
+        var profiles = await db.UserProfiles.AsNoTracking().Where(x => userIds.Contains(x.UserId))
+            .Select(x => new { x.UserId, x.DisplayName, x.MobileNumber }).ToDictionaryAsync(x => x.UserId, cancellationToken);
+        var logins = await db.Users.AsNoTracking().Where(x => userIds.Contains(x.UserId))
+            .Select(x => new { x.UserId, x.LoginIdentifier }).ToDictionaryAsync(x => x.UserId, x => x.LoginIdentifier, cancellationToken);
+        return items.Select(item =>
+        {
+            profiles.TryGetValue(item.UserId, out var profile);
+            logins.TryGetValue(item.UserId, out var login);
+            return item with
+            {
+                ApplicantName = string.IsNullOrWhiteSpace(profile?.DisplayName) ? null : profile.DisplayName,
+                ApplicantMobile = string.IsNullOrWhiteSpace(profile?.MobileNumber) ? null : profile.MobileNumber,
+                ApplicantEmail = login is not null && login.Contains('@') ? login : null
+            };
+        }).ToArray();
     }
 
     public async Task<ProviderOnboardingStatus> GetProviderStatusAsync(CancellationToken cancellationToken = default)
@@ -152,9 +176,8 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             if (application.Status != "Pending") throw new RoleApplicationConflictException("Only pending applications can be reviewed.");
             if (approve)
             {
-                if (application.RoleCode == "service_provider" && !await db.ProviderIdentityCases.AnyAsync(
-                    x => x.ApplicationId == id && x.Status == ProviderIdentityStatus.Approved, cancellationToken))
-                    throw new RoleApplicationConflictException("Provider identity approval is required before role approval.");
+                // Provider NIC review is optional: an Admin may approve a provider straight
+                // after registration, with or without submitted/approved NIC images.
                 if (application.RoleCode == "service_provider" && (application.Specialization is null || application.ExperienceYears is null
                     || application.ServiceArea is null || application.ProfessionalDescription is null))
                     throw new RoleApplicationConflictException("This legacy provider application lacks professional details; reject it with resubmission instructions.");

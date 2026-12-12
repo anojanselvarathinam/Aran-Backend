@@ -1,4 +1,5 @@
 using Aran.Api.Infrastructure.Persistence;
+using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Modules.NearFix.Providers;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,29 +11,59 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
     private readonly IProviderService _providerService;
     private readonly IProviderJobState _jobs;
     private readonly TimeProvider _clock;
+    private readonly JobRatingService? _ratings;
 
-    public ServiceDiscoveryService(AranDbContext dbContext, IProviderService providerService, IProviderJobState jobs, TimeProvider? clock = null)
+    public ServiceDiscoveryService(AranDbContext dbContext, IProviderService providerService, IProviderJobState jobs,
+        TimeProvider? clock = null, JobRatingService? ratings = null)
     {
         _dbContext = dbContext;
         _providerService = providerService;
         _jobs = jobs;
         _clock = clock ?? TimeProvider.System;
+        _ratings = ratings;
     }
 
     public async Task<IReadOnlyList<ServiceDiscoveryProviderResponse>> SearchAsync(
         ServiceDiscoverySearchRequest request,
         CancellationToken cancellationToken)
     {
+        // Without an explicit radius the customer's position is only used to report the
+        // real distance: providers that have not saved coordinates yet are still listed.
+        var distanceOnly = request.Latitude.HasValue && !request.RadiusMeters.HasValue;
         var results = await _providerService.SearchProvidersAsync(
             request.Keyword,
             request.CategoryId,
             request.IsAvailable,
-            request.Latitude,
-            request.Longitude,
+            distanceOnly ? null : request.Latitude,
+            distanceOnly ? null : request.Longitude,
             request.RadiusMeters,
             request.Page,
             request.PageSize,
             cancellationToken);
+        if (distanceOnly)
+        {
+            var ids = results.Select(x => x.ProviderId).ToArray();
+            var coordinates = await _dbContext.Providers.AsNoTracking()
+                .Where(x => ids.Contains(x.ProviderId))
+                .Select(x => new { x.ProviderId, x.Latitude, x.Longitude, x.ServiceRadiusKm })
+                .ToDictionaryAsync(x => x.ProviderId, cancellationToken);
+            var located = new List<ProviderSearchResult>();
+            foreach (var result in results)
+            {
+                if (!coordinates.TryGetValue(result.ProviderId, out var point)
+                    || point.Latitude is not { } lat || point.Longitude is not { } lng)
+                {
+                    located.Add(result);
+                    continue;
+                }
+                var meters = ProviderService.HaversineDistanceMeters(request.Latitude!.Value,
+                    request.Longitude!.Value, lat, lng);
+                if (point.ServiceRadiusKm is { } radiusKm && radiusKm > 0 && meters > radiusKm * 1000d) continue;
+                located.Add(result with { ApproximateDistanceMeters = Math.Round(meters / 100) * 100 });
+            }
+            results = located.OrderBy(x => x.Availability == "Busy")
+                .ThenBy(x => x.ApproximateDistanceMeters ?? double.MaxValue).ToList();
+        }
 
         var providerIds = results.Select(x => x.ProviderId).ToArray();
         var registrations = await _dbContext.ProviderServices.AsNoTracking()
@@ -44,15 +75,22 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
             .ToArrayAsync(cancellationToken);
         var servicesByProvider = registrations.GroupBy(x => x.ProviderId)
             .ToDictionary(x => x.Key, x => (IReadOnlyList<ServiceDiscoveryLabourPrice>)x.Select(y => y.Price).ToArray());
-        return results.Select(provider => new ServiceDiscoveryProviderResponse(
-            provider.ProviderId,
-            provider.DisplayName,
-            provider.Description,
-            provider.ExperienceYears,
-            provider.IsAvailable,
-            provider.Categories,
-            provider.ApproximateDistanceMeters) { Availability = provider.Availability,
-                Services = servicesByProvider.GetValueOrDefault(provider.ProviderId, []) }).ToList();
+        var response = new List<ServiceDiscoveryProviderResponse>(results.Count);
+        foreach (var provider in results)
+        {
+            response.Add(new ServiceDiscoveryProviderResponse(
+                provider.ProviderId,
+                provider.DisplayName,
+                provider.Description,
+                provider.ExperienceYears,
+                provider.IsAvailable,
+                provider.Categories,
+                provider.ApproximateDistanceMeters) { Availability = provider.Availability,
+                    Services = servicesByProvider.GetValueOrDefault(provider.ProviderId, []),
+                    Rating = _ratings is null ? null
+                        : await _ratings.ProviderSummaryAsync(provider.ProviderId, cancellationToken) });
+        }
+        return response;
     }
 
     public async Task<IReadOnlyList<ServiceDiscoveryCategoryResponse>> GetCategoriesAsync(

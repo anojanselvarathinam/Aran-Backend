@@ -433,6 +433,51 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         return ToResponse(row);
     }
 
+    /// <summary>
+    /// Admin cancels a Pending or Accepted booking directly, with a mandatory reason.
+    /// Accepted bookings follow the same job rules as an approved cancellation request
+    /// (only while work has not started). Open cancellation requests are closed.
+    /// </summary>
+    public async Task<BookingResponse> AdminCancelAsync(Guid id, string? reason, CancellationToken ct)
+    {
+        var cleanReason = ValidateReason(reason);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var admin = await AdminAsync(ct);
+        var booking = await db.Bookings.Include(x => x.Provider).SingleOrDefaultAsync(x => x.BookingId == id, ct)
+            ?? throw new BookingProblem(404, "Booking not found.");
+        _ = await providerStore.LockAsync(booking.ProviderId, ct);
+        await db.Entry(booking).ReloadAsync(ct);
+        if (ExpireIfDue(booking, Now))
+        {
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            throw new BookingProblem(409, "Booking expired.");
+        }
+        if (booking.Status == BookingStatuses.Cancelled) return ToResponse(booking);
+        if (booking.Status is not (BookingStatuses.Pending or BookingStatuses.Accepted))
+            throw new BookingProblem(409, "Only pending or accepted bookings can be cancelled.");
+        var now = Now;
+        if (booking.Status == BookingStatuses.Accepted)
+            await CancelAcceptedJobAsync(booking, admin, now, ct);
+        const string prefix = "Cancelled by Admin: ";
+        Transition(booking, BookingStatuses.Cancelled, admin,
+            cleanReason.Length + prefix.Length <= 1000 ? prefix + cleanReason : cleanReason, now);
+        booking.CancelledByUserId = admin;
+        booking.TransportChargeEligible = false;
+        var openRequests = await db.BookingCancellationRequests.Where(x => x.BookingId == id
+            && x.Status == CancellationRequestStatuses.Pending).ToArrayAsync(ct);
+        foreach (var request in openRequests)
+        {
+            request.Status = CancellationRequestStatuses.Approved;
+            request.AdminNote = cleanReason;
+            request.DecidedByUserId = admin;
+            request.DecidedAtUtc = request.UpdatedAtUtc = now;
+        }
+        Notify(booking.CustomerUserId, NotificationType.NearFixBookingCancelled, booking.BookingId, ct);
+        Notify(booking.Provider.UserId, NotificationType.NearFixBookingCancelled, booking.BookingId, ct);
+        await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+        return ToResponse(booking);
+    }
+
     private async Task<Guid> AdminAsync(CancellationToken ct)
     {
         var id = await IdentityAsync(ct);

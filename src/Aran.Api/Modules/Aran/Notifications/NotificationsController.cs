@@ -39,6 +39,13 @@ public sealed class NotificationsController(INotificationInbox inbox) : Controll
         await inbox.MarkAllReadAsync(cancellationToken);
         return NoContent();
     }
+
+    [HttpDelete]
+    public async Task<IActionResult> ClearAll(CancellationToken cancellationToken)
+    {
+        await inbox.ClearAllAsync(cancellationToken);
+        return NoContent();
+    }
 }
 
 // The shared exception middleware is a placeholder; keep handling local to Notifications.

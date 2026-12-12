@@ -41,4 +41,19 @@ public sealed class RegisterRequest
     public bool AcceptTerms { get; init; }
 
     public bool AcceptPrivacy { get; init; }
+
+    // Optional service-provider details. When all are present, a pending
+    // provider application is created with the account so it reaches the
+    // admin review queue.
+    [StringLength(150), RegularExpression("[^\\u0000]*")]
+    public string? ProviderSpecialization { get; init; }
+
+    [Range(0, 80)]
+    public int? ProviderExperienceYears { get; init; }
+
+    [StringLength(250), RegularExpression("[^\\u0000]*")]
+    public string? ProviderServiceArea { get; init; }
+
+    [StringLength(2000), RegularExpression("[^\\u0000]*")]
+    public string? ProviderDescription { get; init; }
 }

@@ -30,7 +30,9 @@ public sealed class NearFixJobSwaggerTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var paths = json.RootElement.GetProperty("paths");
         // 261 = 246 + 15 volunteer task routes (11 volunteer, 4 donor/recipient/relief-needs).
-        Assert.Equal(270, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
+        // 274 = 270 + 4 Admin read routes (admin/shelters, admin/shelters/{id},
+        // admin/disasters, admin/disasters/{id}).
+        Assert.Equal(274, paths.EnumerateObject().Sum(x => x.Value.EnumerateObject().Count()));
         foreach (var (route, method) in new[]
         {
             ("disasters", "get"), ("disasters/{id}", "get"), ("preparedness", "get"),

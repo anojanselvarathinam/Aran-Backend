@@ -14,7 +14,7 @@ public sealed class JobEvidenceController(JobEvidenceService service) : Controll
         ReportArrivalRequest request, CancellationToken ct)
         => Ok(await service.ReportArrivalAsync(id, request, ct));
 
-    [HttpGet("arrival"), Authorize(Policy = "SharedNormalUser")]
+    [HttpGet("arrival")]
     public async Task<ActionResult<ArrivalResponse>> ReadArrival(Guid id, CancellationToken ct)
         => Ok(await service.ReadArrivalAsync(id, ct));
 

@@ -137,6 +137,16 @@ public sealed class BookingExceptionAttribute : ExceptionFilterAttribute
     }
 }
 
+[ApiController, Route("api/admin/nearfix/bookings"), Authorize(Policy = "SharedAdmin"), BookingException]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class AdminBookingCancellationController(BookingService service) : ControllerBase
+{
+    /// <summary>Admin cancels a Pending or Accepted booking (reason 3–1000 characters, shared with both parties).</summary>
+    [HttpPatch("{id:guid}/cancel")]
+    public async Task<ActionResult<BookingResponse>> Cancel(Guid id, BookingReasonRequest request, CancellationToken ct)
+        => Ok(await service.AdminCancelAsync(id, request.Reason, ct));
+}
+
 [ApiController, Route("api/admin/nearfix/cancellation-requests"), Authorize(Policy = "SharedAdmin"), BookingException]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class AdminCancellationRequestsController(BookingService service) : ControllerBase

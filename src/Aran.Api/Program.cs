@@ -12,6 +12,7 @@ using Aran.Api.Infrastructure.Security;
 using Aran.Api.Controllers;
 using Aran.Api.Services;
 using Aran.Api.Middleware;
+using Aran.Api.Modules.Assistant;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 
@@ -280,6 +281,9 @@ builder.Services.AddControllers(options =>
 builder.Services.AddProviderServices();
 builder.Services.AddServiceDiscoveryServices();
 
+// NearFix / RescueLink chatbot Gemini proxy (offline fallback stays in the app)
+builder.Services.AddAssistantServices();
+
 
 // Enable OpenAPI documentation
 builder.Services.AddOpenApi(options =>
@@ -406,7 +410,7 @@ if (app.Environment.IsDevelopment())
         IConfiguration configuration,
         CancellationToken cancellationToken) =>
     {
-        var recipientEmail = configuration["Smtp:Username"];
+        var recipientEmail = configuration["Email:TestRecipient"] ?? configuration["Smtp:Username"];
         if (string.IsNullOrWhiteSpace(recipientEmail))
         {
             return Results.Problem(

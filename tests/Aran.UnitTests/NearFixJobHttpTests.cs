@@ -51,6 +51,11 @@ public sealed partial class NearFixBookingHttpTests
                 DecidedByUserId = _customer,
                 DecidedAtUtc = now
             });
+            // Work may only start after the customer confirmed the provider's arrival.
+            quoteDb.ArrivalReports.Add(new ArrivalReport { ReportId = Guid.NewGuid(), JobId = job.JobId,
+                Latitude = 6.9271, Longitude = 79.8612, ReportedAtUtc = now,
+                Status = ArrivalStatuses.Confirmed, DecidedByUserId = _customer, DecidedAtUtc = now });
+            (await quoteDb.Bookings.SingleAsync(x => x.BookingId == booking.BookingId)).ArrivalVerified = true;
             await quoteDb.SaveChangesAsync();
         }
         var path = $"/api/nearfix/jobs/{job.JobId}";

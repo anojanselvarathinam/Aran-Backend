@@ -37,12 +37,8 @@ public sealed class ProviderProvisioningService(AranDbContext db, IHttpContextAc
             string.IsNullOrWhiteSpace(application.Specialization) || application.ExperienceYears is null ||
             string.IsNullOrWhiteSpace(application.ServiceArea) || string.IsNullOrWhiteSpace(application.ProfessionalDescription))
             throw new RoleApplicationConflictException("A complete, Admin-approved provider application is required.");
-        var identity = await db.ProviderIdentityCases.AsNoTracking().SingleOrDefaultAsync(x => x.ApplicationId == application.ApplicationId, ct);
-        if (identity is null || identity.UserId != owner || identity.Status != ProviderIdentityStatus.Approved ||
-            identity.ReviewedBy is null || identity.ReviewedBy == owner || identity.ReviewedAtUtc is null || identity.SubmittedAtUtc is null ||
-            string.IsNullOrWhiteSpace(identity.FrontStorageKey) || string.IsNullOrWhiteSpace(identity.BackStorageKey) ||
-            identity.FrontStorageKey == identity.BackStorageKey)
-            throw new RoleApplicationConflictException("Human Admin approval of both submitted NIC images is required.");
+        // NIC review is optional (see RoleApplicationService): the Admin-approved
+        // application above is enough to provision the provider.
         if (request.ExperienceYears != application.ExperienceYears ||
             !string.Equals(request.Description?.Trim(), application.ProfessionalDescription.Trim(), StringComparison.Ordinal))
             throw new ValidationException("Experience and description must match the approved application.");

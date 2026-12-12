@@ -531,6 +531,35 @@ public sealed class RoleApplicationTests : IDisposable
     }
 
     [Fact]
+    public async Task AdminListAndDetailIncludeApplicantRegisteredDetailsButApplicantViewDoesNot()
+    {
+        using (var db = new AranDbContext(_options))
+        {
+            db.UserProfiles.Add(new UserProfile { UserId = _owner, DisplayName = "Registered Provider", MobileNumber = "+94771234567" });
+            await db.SaveChangesAsync();
+        }
+        var item = await Create(role: "service_provider");
+        var withoutProfile = await Create(_other);
+        Authorize(_admin, "admin");
+        var page = (await _client.GetFromJsonAsync<RoleApplicationPage<AdminRoleApplicationResponse>>(AdminRoute + "?status=Pending"))!;
+        var listed = page.Items.Single(x => x.ApplicationId == item.ApplicationId);
+        Assert.Equal("Registered Provider", listed.ApplicantName);
+        Assert.Equal("+94771234567", listed.ApplicantMobile);
+        Assert.Equal(_owner + "@private.test", listed.ApplicantEmail);
+        var other = page.Items.Single(x => x.ApplicationId == withoutProfile.ApplicationId);
+        Assert.Null(other.ApplicantName);
+        Assert.Null(other.ApplicantMobile);
+        var detail = (await _client.GetFromJsonAsync<AdminRoleApplicationResponse>($"{AdminRoute}/{item.ApplicationId}"))!;
+        Assert.Equal("Registered Provider", detail.ApplicantName);
+        Assert.Equal("+94771234567", detail.ApplicantMobile);
+        Authorize(_owner);
+        var own = await (await _client.GetAsync($"{Route}/{item.ApplicationId}")).Content.ReadAsStringAsync();
+        Assert.DoesNotContain("+94771234567", own);
+        Assert.DoesNotContain("applicantName", own);
+        Assert.DoesNotContain("@private.test", own);
+    }
+
+    [Fact]
     public async Task AssignmentFailureRollsBackReviewAndDoesNotExposeDatabaseDetails()
     {
         var id = (await Create()).ApplicationId;
@@ -833,9 +862,6 @@ public sealed class RoleApplicationTests : IDisposable
     {
         var item = await Create(role: "service_provider");
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
-        Authorize(_admin, "admin");
-        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
-        Authorize(_owner);
         Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "front", SyntheticPng(3))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "back", SyntheticPng(4))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(item.ApplicationId, "back", SyntheticPng(3))).StatusCode);
@@ -930,9 +956,6 @@ public sealed class RoleApplicationTests : IDisposable
             JsonContent.Create(new { reviewNotes = "Approval withdrawn; replace front image." }))).StatusCode);
         Authorize(_owner);
         Assert.Equal("CorrectionRequired", (await _client.GetFromJsonAsync<ProviderIdentityResponse>($"{Route}/{item.ApplicationId}/identity"))!.Status);
-        Authorize(_admin, "admin");
-        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
-        Authorize(_owner);
         Assert.Equal(HttpStatusCode.OK, (await Upload(item.ApplicationId, "front", SyntheticPng(5))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"{Route}/{item.ApplicationId}/identity/submit", null)).StatusCode);
         Authorize(_admin, "admin");
@@ -948,7 +971,6 @@ public sealed class RoleApplicationTests : IDisposable
         Authorize(_admin, "admin");
         Assert.Equal(HttpStatusCode.OK, (await _client.PatchAsync($"{AdminRoute}/{item.ApplicationId}/identity/reject",
             JsonContent.Create(new { reviewNotes = "Image remains unreadable." }))).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await Review(item.ApplicationId, "approve")).StatusCode);
         Authorize(_owner);
         Assert.Equal("Rejected", (await _client.GetFromJsonAsync<ProviderIdentityResponse>($"{Route}/{item.ApplicationId}/identity"))!.Status);
         Assert.Equal(HttpStatusCode.Conflict, (await Upload(item.ApplicationId, "front", SyntheticPng(8))).StatusCode);
@@ -1015,9 +1037,6 @@ public sealed class RoleApplicationTests : IDisposable
     [InlineData("inactive", 403)]
     [InlineData("unverified", 403)]
     [InlineData("role-revoked", 403)]
-    [InlineData("identity-rejected", 409)]
-    [InlineData("identity-incomplete", 409)]
-    [InlineData("self-reviewed", 409)]
     [InlineData("application-rejected", 409)]
     [InlineData("missing-details", 409)]
     [InlineData("changed-experience", 400)]

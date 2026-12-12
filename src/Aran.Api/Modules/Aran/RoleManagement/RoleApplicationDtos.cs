@@ -63,6 +63,11 @@ public sealed record AdminRoleApplicationResponse(Guid ApplicationId, Guid UserI
     DateTime? ReviewedAt, DateTime CreatedAt, DateTime UpdatedAt,
     string? Specialization = null, int? ExperienceYears = null, string? ServiceArea = null, string? ProfessionalDescription = null)
 {
+    /// <summary>Applicant's registered details, filled only for the admin list/detail; never sent to applicants.</summary>
+    public string? ApplicantName { get; init; }
+    public string? ApplicantMobile { get; init; }
+    public string? ApplicantEmail { get; init; }
+
     public RoleApplicationResponse ForApplicant() => new(ApplicationId, RoleCode, Scope, Reason, Status,
         ReviewNotes, ReviewedAt, CreatedAt, UpdatedAt, Specialization, ExperienceYears, ServiceArea, ProfessionalDescription);
 }

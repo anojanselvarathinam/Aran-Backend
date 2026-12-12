@@ -147,11 +147,8 @@ public sealed class QuotationService(AranDbContext db, IHttpContextAccessor cont
         quotation.DecidedAtUtc = now;
         quotation.UpdatedAtUtc = now;
         quotation.RejectionReason = approve ? null : reason!.Trim();
-        // The customer already confirmed the provider on site; approving the quote is the go-ahead,
-        // so the job starts here (the app has no separate Start Work request step).
-        if (approve && lifecycle is not null && quotation.Booking.ArrivalVerified
-            && quotation.Job.Status == JobStatuses.Pending)
-            await lifecycle.StartWithCustomerConsentAsync(quotation.Job, actor, now, ct);
+        // Approval only records the agreed price. Work starts only through the provider's
+        // Start Work request and the customer's explicit authorization (JobService).
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return ToResponse(quotation);
