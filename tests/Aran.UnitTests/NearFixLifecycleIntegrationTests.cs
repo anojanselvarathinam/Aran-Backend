@@ -215,6 +215,52 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
+    public async Task AdminCancelsAcceptedBookingDirectlyWithReasonAndClosesOpenRequests()
+    {
+        var job = await AcceptedJobAsync();
+        var deadline = (await _db.Bookings.SingleAsync()).CancellationDeadlineAtUtc!.Value;
+        var later = new FixedClock(new DateTimeOffset(deadline.AddMinutes(1), TimeSpan.Zero));
+        var bookings = new BookingService(_db, new ProviderAvailabilityStore(_db),
+            new BookingJobState(_db), _http, later, new JobLifecycle(_db),
+            new NotificationService(_db, later, _http), new AuditLogService(_db, later));
+        Actor(_customer);
+        Assert.Equal(403, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.AdminCancelAsync(job.BookingId, "Not an admin", default))).Status);
+        var request = await bookings.RequestCancellationAsync(job.BookingId, false, "Plans changed", default);
+
+        var admin = Guid.NewGuid();
+        var role = Guid.NewGuid();
+        _db.Roles.Add(new Aran.Api.Infrastructure.Persistence.Entities.Role
+            { RoleId = role, RoleCode = "admin", Scope = "shared" });
+        _db.Users.Add(new Aran.Api.Infrastructure.Persistence.Entities.User { UserId = admin,
+            LoginIdentifier = $"{admin}@example.test", NormalizedLoginIdentifier = $"{admin}@example.test",
+            AccountStatus = "active" });
+        _db.UserRoles.Add(new Aran.Api.Infrastructure.Persistence.Entities.UserRole
+            { UserId = admin, RoleId = role });
+        await _db.SaveChangesAsync();
+        Actor(admin);
+
+        Assert.Equal(400, (await Assert.ThrowsAsync<BookingProblem>(() =>
+            bookings.AdminCancelAsync(job.BookingId, " ", default))).Status);
+        var result = await bookings.AdminCancelAsync(job.BookingId, "Duplicate booking", default);
+
+        Assert.Equal(BookingStatuses.Cancelled, result.Status);
+        var booking = await _db.Bookings.SingleAsync();
+        Assert.Equal(admin, booking.CancelledByUserId);
+        Assert.False(booking.TransportChargeEligible);
+        Assert.Equal(JobStatuses.Cancelled, (await _db.Jobs.SingleAsync()).Status);
+        Assert.Contains(await _db.BookingStatusHistory.Where(x => x.BookingId == job.BookingId
+            && x.NewStatus == BookingStatuses.Cancelled).Select(x => x.Reason).ToArrayAsync(),
+            reason => reason == "Cancelled by Admin: Duplicate booking");
+        var closed = await _db.BookingCancellationRequests.SingleAsync(x => x.RequestId == request.RequestId);
+        Assert.Equal(CancellationRequestStatuses.Approved, closed.Status);
+
+        // Repeating is harmless.
+        Assert.Equal(BookingStatuses.Cancelled,
+            (await bookings.AdminCancelAsync(job.BookingId, "Duplicate booking", default)).Status);
+    }
+
+    [Fact]
     public async Task CancellationAfterDeadlineNeedsAdminApprovalAndDoesNotChargeWithoutArrival()
     {
         var job = await AcceptedJobAsync();
