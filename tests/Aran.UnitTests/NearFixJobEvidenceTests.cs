@@ -46,7 +46,7 @@ public sealed partial class NearFixBookingTests
     [Fact]
     public async Task ArrivalEvidenceNeedsCustomerDecisionAndNeverGrantsTransportCharge()
     {
-        var job = await AcceptedJobAsync();
+        var job = await AcceptedJobAsync(confirmedArrival: false);
         Actor(_providerUser);
         var evidence = Evidence();
         Assert.Equal(400, (await Assert.ThrowsAsync<JobProblem>(() => evidence.ReportArrivalAsync(
@@ -66,8 +66,9 @@ public sealed partial class NearFixBookingTests
         Assert.Equal(ArrivalStatuses.Confirmed, (await evidence.DecideArrivalAsync(job.JobId,
             new(report.ReportId, null), true, default)).Status);
         Assert.True((await _db.Bookings.SingleAsync()).ArrivalVerified);
-        // The fixture's quotation is customer-approved, so the confirmed arrival starts work.
-        Assert.Equal(JobStatuses.InProgress, (await _db.Jobs.AsNoTracking().SingleAsync()).Status);
+        // Arrival confirmation never starts work, even with an approved quotation.
+        Assert.Equal(JobStatuses.Pending, (await _db.Jobs.AsNoTracking().SingleAsync()).Status);
+        Assert.Empty(await _db.StartWorkRequests.ToListAsync());
         Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() => evidence.DecideArrivalAsync(
             job.JobId, new(report.ReportId, "Not here"), false, default))).Status);
         Assert.Null((await _db.Bookings.SingleAsync()).AgreedDistanceKm);
@@ -77,7 +78,7 @@ public sealed partial class NearFixBookingTests
     [Fact]
     public async Task ConfirmedArrivalWithoutApprovedQuotationDoesNotStartWork()
     {
-        var job = await AcceptedJobAsync();
+        var job = await AcceptedJobAsync(confirmedArrival: false);
         var quotation = await _db.Quotations.SingleAsync(x => x.JobId == job.JobId);
         quotation.Status = QuotationStatuses.AwaitingApproval;
         quotation.DecidedAtUtc = null;
@@ -94,9 +95,56 @@ public sealed partial class NearFixBookingTests
     }
 
     [Fact]
+    public async Task StartWorkRequiresConfirmedArrivalAndExplicitCustomerAuthorization()
+    {
+        var job = await AcceptedJobAsync(confirmedArrival: false);
+        Actor(_providerUser);
+        Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() =>
+            JobService().StartAsync(job.JobId, default))).Status);
+        var report = await Evidence().ReportArrivalAsync(job.JobId, new(6.9271, 79.8612), default);
+        Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() =>
+            JobService().StartAsync(job.JobId, default))).Status);
+        Actor(_customer);
+        await Evidence().DecideArrivalAsync(job.JobId, new(report.ReportId, null), true, default);
+        Assert.Equal(JobStatuses.Pending, (await _db.Jobs.AsNoTracking().SingleAsync()).Status);
+        Actor(_providerUser);
+        var start = await JobService().StartAsync(job.JobId, default);
+        Assert.Equal(JobStatuses.Pending, start.Status);
+        Assert.Null((await _db.Jobs.AsNoTracking().SingleAsync()).StartedAtUtc);
+        Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() =>
+            JobService().StartAsync(job.JobId, default))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<JobProblem>(() => JobService().DecideStartAsync(
+            job.JobId, start.ActiveStartRequestId!.Value, true, null, default))).Status);
+        Actor(_otherCustomer);
+        Assert.Equal(404, (await Assert.ThrowsAsync<JobProblem>(() => JobService().DecideStartAsync(
+            job.JobId, start.ActiveStartRequestId!.Value, true, null, default))).Status);
+        Actor(_customer);
+        var started = await JobService().DecideStartAsync(job.JobId, start.ActiveStartRequestId!.Value,
+            true, null, default);
+        Assert.Equal(JobStatuses.InProgress, started.Status);
+        Assert.NotNull(started.StartedAtUtc);
+        Assert.Equal(409, (await Assert.ThrowsAsync<JobProblem>(() => JobService().DecideStartAsync(
+            job.JobId, start.ActiveStartRequestId!.Value, true, null, default))).Status);
+        Assert.Single(await _db.JobStatusHistory.Where(x => x.JobId == job.JobId
+            && x.NewStatus == JobStatuses.InProgress).ToListAsync());
+    }
+
+    [Fact]
+    public async Task AssignedProviderCanReadArrivalButOthersCannot()
+    {
+        var job = await AcceptedJobAsync(confirmedArrival: false);
+        Actor(_providerUser);
+        var report = await Evidence().ReportArrivalAsync(job.JobId, new(6.9271, 79.8612), default);
+        Assert.Equal(report.ReportId, (await Evidence().ReadArrivalAsync(job.JobId, default)).ReportId);
+        Actor(_otherCustomer);
+        Assert.Equal(404, (await Assert.ThrowsAsync<JobProblem>(() =>
+            Evidence().ReadArrivalAsync(job.JobId, default))).Status);
+    }
+
+    [Fact]
     public async Task CustomerDisputesArrivalWithoutVerification()
     {
-        var job = await AcceptedJobAsync();
+        var job = await AcceptedJobAsync(confirmedArrival: false);
         Actor(_providerUser);
         var report = await Evidence().ReportArrivalAsync(job.JobId, new(6.92, 79.86), default);
         Actor(_customer);

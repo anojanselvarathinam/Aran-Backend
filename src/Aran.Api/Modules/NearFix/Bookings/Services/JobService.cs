@@ -77,6 +77,9 @@ public sealed class JobService(AranDbContext db, ProviderAvailabilityStore provi
         if (!await db.Quotations.AnyAsync(x => x.JobId == id
             && x.Status == Aran.Api.Modules.NearFix.Quotations.QuotationStatuses.Approved, ct))
             throw new JobProblem(409, "Customer-approved quotation is required before Start Work.");
+        if (!job.Booking.ArrivalVerified || !await db.ArrivalReports.AnyAsync(x => x.JobId == id
+            && x.Status == ArrivalStatuses.Confirmed, ct))
+            throw new JobProblem(409, "Customer-confirmed arrival is required before Start Work.");
         var now = clock.GetUtcNow().UtcDateTime;
         var active = await db.StartWorkRequests.SingleOrDefaultAsync(x => x.JobId == id
             && x.Status == StartWorkRequestStatuses.Pending, ct);
@@ -134,6 +137,12 @@ public sealed class JobService(AranDbContext db, ProviderAvailabilityStore provi
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             throw new JobProblem(409, "Start Work request expired.");
         }
+        // Revalidate the start conditions at authorization time.
+        if (approve && (!await db.Quotations.AnyAsync(x => x.JobId == id
+                && x.Status == Aran.Api.Modules.NearFix.Quotations.QuotationStatuses.Approved, ct)
+            || !job.Booking.ArrivalVerified || !await db.ArrivalReports.AnyAsync(x => x.JobId == id
+                && x.Status == ArrivalStatuses.Confirmed, ct)))
+            throw new JobProblem(409, "Approved quotation and confirmed arrival are required before work starts.");
         ResolveRequest(request, approve ? StartWorkRequestStatuses.Approved : StartWorkRequestStatuses.Rejected,
             actor.Id, approve ? null : cleanReason, now);
         if (approve) lifecycle.Transition(job, JobStatuses.Pending, JobStatuses.InProgress, actor.Id, now);
