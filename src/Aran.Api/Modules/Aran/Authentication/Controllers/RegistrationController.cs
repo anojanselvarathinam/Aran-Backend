@@ -42,6 +42,7 @@ public sealed class RegistrationController : ControllerBase
                 RegistrationResultKind.Created => StatusCode(StatusCodes.Status201Created, result.Response),
                 RegistrationResultKind.InvalidRole => BadRequest(new { message = "The requested role is not available for public registration." }),
                 RegistrationResultKind.InvalidInput => BadRequest(new { message = "A valid Sri Lankan mobile number and Terms and Privacy acceptance are required." }),
+                RegistrationResultKind.IncompleteProviderDetails => BadRequest(new { message = "Service provider registration requires a specialization, years of experience, a service area and a description." }),
                 RegistrationResultKind.Conflict => Conflict(new { message = "An account with this email already exists. Please log in, or use a different email." }),
                 RegistrationResultKind.RoleUnavailable => SafeFailure(),
                 _ => SafeFailure()
