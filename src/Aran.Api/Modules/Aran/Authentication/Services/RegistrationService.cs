@@ -86,6 +86,7 @@ public sealed class RegistrationService : IRegistrationService
                     existing.Profile.PrivacyAcceptedAtUtc = DateTimeOffset.UtcNow;
                     await _dbContext.SaveChangesAsync(cancellationToken);
                 }
+                await AddProviderApplicationAsync(existing.UserId, request, cancellationToken);
 
                 try { await ResendOtpAsync(request.Email, cancellationToken); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -155,6 +156,7 @@ public sealed class RegistrationService : IRegistrationService
         try
         {
             await _dbContext.SaveChangesAsync(cancellationToken);
+            await AddProviderApplicationAsync(user.UserId, request, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
         }
@@ -178,6 +180,51 @@ public sealed class RegistrationService : IRegistrationService
                 request.Role,
                 accountStatus,
                 true));
+    }
+
+    /// <summary>
+    /// Creates the pending NearFix provider application for a provider
+    /// registration that carries its professional details, unless one is
+    /// already pending. Approval still requires a verified (active) account.
+    /// </summary>
+    private async Task AddProviderApplicationAsync(Guid userId, RegisterRequest request,
+        CancellationToken cancellationToken)
+    {
+        // The mobile app registers providers with the base "normal_user" role
+        // (provider access only comes from approval), so the provider details
+        // themselves mark a provider registration.
+        if (string.IsNullOrWhiteSpace(request.ProviderSpecialization) ||
+            request.ProviderExperienceYears is null ||
+            string.IsNullOrWhiteSpace(request.ProviderServiceArea) ||
+            string.IsNullOrWhiteSpace(request.ProviderDescription))
+            return;
+
+        var providerRole = await _dbContext.Roles.AsNoTracking().SingleOrDefaultAsync(
+            x => x.RoleCode == "service_provider" && x.Scope == "nearfix", cancellationToken);
+        if (providerRole is null) return;
+
+        if (await _dbContext.RoleApplications.AnyAsync(x => x.UserId == userId &&
+                x.RoleId == providerRole.RoleId && x.Status == RoleApplicationStatus.Pending,
+                cancellationToken))
+            return;
+
+        var description = request.ProviderDescription.Trim();
+        var now = DateTime.UtcNow;
+        _dbContext.RoleApplications.Add(new RoleApplication
+        {
+            ApplicationId = Guid.NewGuid(),
+            UserId = userId,
+            RoleId = providerRole.RoleId,
+            Reason = description.Length > 1000 ? description[..1000] : description,
+            Specialization = request.ProviderSpecialization.Trim(),
+            ExperienceYears = request.ProviderExperienceYears,
+            ServiceArea = request.ProviderServiceArea.Trim(),
+            ProfessionalDescription = description,
+            Status = RoleApplicationStatus.Pending,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+        await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
     public async Task ResendOtpAsync(string email, CancellationToken cancellationToken)

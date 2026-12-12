@@ -299,6 +299,36 @@ public sealed class RegistrationFlowTests : IDisposable
             .LoginAsync(new LoginRequest { Email = "old@example.com", Password = "ValidPassword123!" }, default)).Kind);
     }
 
+    [Fact]
+    public async Task ProviderRegistrationCreatesOnePendingApplicationForAdminReview()
+    {
+        RegisterRequest Provider() => new()
+        {
+            Email = "provider@example.com", Password = "ValidPassword123!", DisplayName = "Provider",
+            Role = "normal_user", MobileNumber = "0771234567", AcceptTerms = true, AcceptPrivacy = true,
+            ProviderSpecialization = "electrical", ProviderExperienceYears = 3,
+            ProviderServiceArea = "Colombo", ProviderDescription = "Electrical repairs"
+        };
+        Assert.Equal(RegistrationResultKind.Created, (await _service.RegisterAsync(Provider(), default)).Kind);
+        // Re-submitting the still-unverified registration must not duplicate the application.
+        Assert.Equal(RegistrationResultKind.Created, (await _service.RegisterAsync(Provider(), default)).Kind);
+        _db.ChangeTracker.Clear();
+        var application = await _db.RoleApplications.Include(x => x.Role).SingleAsync();
+        Assert.Equal("service_provider", application.Role.RoleCode);
+        Assert.Equal(RoleApplicationStatus.Pending, application.Status);
+        Assert.Equal("electrical", application.Specialization);
+        Assert.Equal(3, application.ExperienceYears);
+        Assert.Equal("Colombo", application.ServiceArea);
+        Assert.Equal("Electrical repairs", application.ProfessionalDescription);
+    }
+
+    [Fact]
+    public async Task CustomerRegistrationCreatesNoApplication()
+    {
+        await _service.RegisterAsync(Request(), default);
+        Assert.False(await _db.RoleApplications.AnyAsync());
+    }
+
     private sealed class FakeSender : IEmailSender
     {
         public string? Code { get; private set; }
