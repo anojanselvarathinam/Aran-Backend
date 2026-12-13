@@ -120,7 +120,7 @@ public sealed class ProviderTests : IDisposable
         var category = await SeedCategory("Plumbing");
         var nearby = await SeedProvider("Nearby", ProviderVerificationStatus.Verified, true, true,
             [category], latitude: 0, longitude: 0.01);
-        await SeedProvider("Unavailable", ProviderVerificationStatus.Verified, true, false,
+        var offline = await SeedProvider("Unavailable", ProviderVerificationStatus.Verified, true, false,
             [category], latitude: 0, longitude: 0.001);
         await SeedProvider("Far", ProviderVerificationStatus.Verified, true, true,
             [category], latitude: 0, longitude: 1);
@@ -128,9 +128,11 @@ public sealed class ProviderTests : IDisposable
         var response = await _client.GetAsync($"{Route}/nearby?latitude=0&longitude=0&radiusMeters=2000");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var results = await response.Content.ReadFromJsonAsync<List<NearbyProviderResponse>>();
-        var result = Assert.Single(results!);
-        Assert.Equal(nearby.ProviderId, result.ProviderId);
+        // Available first; an Offline provider in range is listed after them, marked unavailable.
+        Assert.Equal(new[] { nearby.ProviderId, offline.ProviderId }, results!.Select(x => x.ProviderId));
+        var result = results[0];
         Assert.InRange(result.ApproximateDistanceMeters, 1_100, 1_120);
+        Assert.False(results[1].IsAvailable);
 
         var json = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("userId", json, StringComparison.OrdinalIgnoreCase);

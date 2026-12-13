@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Aran.Api.Infrastructure.Persistence;
 using Aran.Api.Infrastructure.Persistence.Entities;
+using Aran.Api.DTOs;
 using Aran.Api.Modules.NearFix.Bookings.Models;
 using Aran.Api.Modules.NearFix.Bookings.Services;
 using Aran.Api.Services;
@@ -17,16 +18,17 @@ public sealed partial class NearFixBookingTests
         new NotificationService(_db, TimeProvider.System, _http));
 
     [Fact]
-    public async Task TwoRatingsPublishTogetherWithoutExposingTheFirstOneEarly()
+    public async Task CustomerRatingIsPublishedToTheProviderImmediately()
     {
         var job = await PaidReadyJobAsync(5000m);
         var service = RatingService();
         Actor(_customer);
         var customer = await service.SubmitAsync(job.JobId, new(5, "Excellent work"), default);
-        Assert.Null(customer.PublishedAtUtc);
+        Assert.NotNull(customer.PublishedAtUtc);
         Assert.Single(await service.JobReviewsAsync(job.JobId, default));
+        Assert.Equal(5m, (await service.ProviderSummaryAsync(_provider, default)).AverageRating);
         Actor(_providerUser);
-        Assert.Empty(await service.JobReviewsAsync(job.JobId, default));
+        Assert.Single(await service.JobReviewsAsync(job.JobId, default));
         var provider = await service.SubmitAsync(job.JobId, new(4, null), default);
         Assert.NotNull(provider.PublishedAtUtc);
         Assert.Equal(2, (await service.JobReviewsAsync(job.JobId, default)).Length);
@@ -47,8 +49,10 @@ public sealed partial class NearFixBookingTests
     {
         var job = await PaidReadyJobAsync(5000m);
         var service = RatingService();
-        Actor(_customer);
+        Actor(_providerUser);
         await service.SubmitAsync(job.JobId, new(3, "Private until due"), default);
+        Assert.Null((await _db.JobRatings.SingleAsync()).PublishedAtUtc);
+        await service.PublishDueAsync(100, default);
         Assert.Null((await _db.JobRatings.SingleAsync()).PublishedAtUtc);
         var later = new JobRatingService(_db, _http,
             new ShiftedRatingClock(DateTimeOffset.UtcNow.AddHours(49)),
@@ -58,10 +62,28 @@ public sealed partial class NearFixBookingTests
         var count = await _db.Notifications.CountAsync();
         await later.PublishDueAsync(100, default);
         Assert.Equal(count, await _db.Notifications.CountAsync());
-        Assert.Equal(3m, (await service.ProviderSummaryAsync(_provider, default)).AverageRating);
-        Actor(_providerUser);
+        Assert.Equal(3m, (await service.CustomerSummaryAsync(job.JobId, default)).AverageRating);
+        Actor(_customer);
         var late = await later.SubmitAsync(job.JobId, new(5, null), default);
         Assert.NotNull(late.PublishedAtUtc);
+    }
+
+    [Fact]
+    public async Task CustomerRatingSubmittedBeforeTheRuleChangeIsPublishedWithoutWaiting()
+    {
+        var job = await PaidReadyJobAsync(5000m);
+        var service = RatingService();
+        Actor(_customer);
+        await service.SubmitAsync(job.JobId, new(4, "Waiting"), default);
+        var stored = await _db.JobRatings.SingleAsync();
+        // As stored before this rule: unpublished, so no published notification yet.
+        stored.PublishedAtUtc = null;
+        _db.Notifications.RemoveRange(_db.Notifications.Where(x =>
+            x.NotificationType == NotificationType.NearFixRatingPublished));
+        await _db.SaveChangesAsync();
+        await service.PublishDueAsync(100, default);
+        Assert.NotNull((await _db.JobRatings.AsNoTracking().SingleAsync()).PublishedAtUtc);
+        Assert.Equal(4m, (await service.ProviderSummaryAsync(_provider, default)).AverageRating);
     }
 
     [Fact]

@@ -89,6 +89,11 @@ public sealed record ProviderResponse(
 {
     public string Availability { get; init; } = "Unknown";
     public RatingSummary? Rating { get; init; }
+    /// <summary>
+    /// The district the provider serves from (their registered service centre), or null when none is
+    /// registered. Only the district name is public: the provider's coordinates are never returned.
+    /// </summary>
+    public string? ServiceArea { get; init; }
 }
 
 public sealed record NearbyProviderResponse(
