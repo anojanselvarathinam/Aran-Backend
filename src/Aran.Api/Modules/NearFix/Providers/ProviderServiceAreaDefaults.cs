@@ -37,6 +37,33 @@ public static class ProviderServiceAreaDefaults
         return true;
     }
 
+    /// <summary>The canonical spelling of one of the 25 districts, e.g. " badulla" gives "Badulla".</summary>
+    public static bool TryGetDistrictName(string? district, out string name)
+    {
+        name = string.Empty;
+        if (string.IsNullOrWhiteSpace(district)) return false;
+        var trimmed = district.Trim();
+        foreach (var key in Centres.Keys)
+        {
+            if (!string.Equals(key, trimmed, StringComparison.OrdinalIgnoreCase)) continue;
+            name = key;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The district whose centre is the registered service centre, or null when there is none.
+    /// A centre is only ever set from a district, so this names it without exposing coordinates.
+    /// </summary>
+    public static string? DistrictAt(double? latitude, double? longitude)
+    {
+        if (latitude is not double lat || longitude is not double lon) return null;
+        foreach (var (name, centre) in Centres)
+            if (Math.Abs(centre.Latitude - lat) < 1e-6 && Math.Abs(centre.Longitude - lon) < 1e-6) return name;
+        return null;
+    }
+
     /// <summary>Fills a missing centre and radius from the registered district; explicit values win.</summary>
     public static void Apply(Provider provider, string? district)
     {

@@ -148,8 +148,12 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
             _ => "Pending"
         };
         var assigned = await db.UserRoles.AnyAsync(x => x.UserId == user && x.Role.RoleCode == "service_provider" && x.Role.Scope == "nearfix", cancellationToken);
+        // NIC review is optional for approval, so access follows the Admin's approval and the verified
+        // provider profile; only a rejected NIC or one returned for correction withholds access. (Approval
+        // itself is refused while submitted NIC photos are unreviewed, rejected or need correction.)
         return new(application?.ApplicationId, application?.Status.ToString(), identity,
-            assigned && (application is null || application.Status == RoleApplicationStatus.Approved) && identity == "Approved"
+            assigned && (application is null || application.Status == RoleApplicationStatus.Approved)
+                && identity is not ("Rejected" or "CorrectionRequired")
                 && provider is { IsActive: true, VerificationStatus: Aran.Api.Modules.NearFix.Providers.ProviderVerificationStatus.Verified },
             application?.Status == RoleApplicationStatus.Pending && identityCase?.Status is null or ProviderIdentityStatus.Draft or ProviderIdentityStatus.CorrectionRequired);
     }
@@ -183,8 +187,15 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
                     throw new RoleApplicationConflictException("This legacy provider application lacks professional details; reject it with resubmission instructions.");
                 if (!Eligible(application.RoleCode, application.Scope))
                     throw new RoleApplicationConflictException("The requested role is no longer eligible.");
-                if (!await db.Users.AnyAsync(x => x.UserId == application.UserId && x.AccountStatus == "active", cancellationToken))
+                var accountStatus = await db.Users.Where(x => x.UserId == application.UserId)
+                    .Select(x => x.AccountStatus).SingleOrDefaultAsync(cancellationToken);
+                if (accountStatus == "pending")
+                    throw new RoleApplicationConflictException(
+                        "The applicant has not verified their email address yet. Approve the application after they enter the registration code.");
+                if (accountStatus != "active")
                     throw new RoleApplicationConflictException("The applicant is no longer eligible for approval.");
+                if (application.RoleCode == "service_provider")
+                    await RequireProviderIdentityAllowsApprovalAsync(id, cancellationToken);
             }
             var roleId = await db.RoleApplications.Where(x => x.ApplicationId == id).Select(x => x.RoleId).SingleAsync(cancellationToken);
             if (approve) await RequireUnassignedAsync(application.UserId, roleId, cancellationToken);
@@ -222,6 +233,26 @@ public sealed class RoleApplicationService(AranDbContext db, TimeProvider clock,
         return result;
     }
 
+
+    // NIC photos are optional, but submitted documents are never bypassed: a provider whose NIC is
+    // awaiting review, rejected or returned for correction cannot be approved until an Admin approves
+    // the NIC. An unsubmitted draft (an incomplete upload) counts as no NIC.
+    private async Task RequireProviderIdentityAllowsApprovalAsync(Guid applicationId, CancellationToken cancellationToken)
+    {
+        var status = await db.ProviderIdentityCases.AsNoTracking().Where(x => x.ApplicationId == applicationId)
+            .Select(x => (ProviderIdentityStatus?)x.Status).SingleOrDefaultAsync(cancellationToken);
+        var message = status switch
+        {
+            ProviderIdentityStatus.Submitted =>
+                "The provider's submitted NIC photos have not been reviewed yet. Approve the NIC before approving the provider.",
+            ProviderIdentityStatus.Rejected =>
+                "The provider's NIC was rejected, so the provider cannot be approved.",
+            ProviderIdentityStatus.CorrectionRequired =>
+                "The provider must resubmit corrected NIC photos, and the NIC must be approved, before the provider can be approved.",
+            _ => null
+        };
+        if (message is not null) throw new RoleApplicationConflictException(message);
+    }
 
     // The applicant already chose services, experience and description at registration, so the
     // operational provider profile is created with the approval instead of asking again in the app.
