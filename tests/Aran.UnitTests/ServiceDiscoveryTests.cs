@@ -240,7 +240,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task AvailablePrecedesAuthoritativeBusyAndOfflineIsExcludedBeforePaging()
+    public async Task AvailablePrecedesBusyThenOfflineAndUnknownIsExcludedBeforePaging()
     {
         var category = await SeedCategory("Availability");
         var busyNear = await SeedProvider("Busy near", ProviderVerificationStatus.Verified, true, false,
@@ -249,7 +249,7 @@ public sealed class ServiceDiscoveryTests : IDisposable
             [category], 0, 0.01, 100);
         var availableFar = await SeedProvider("Available far", ProviderVerificationStatus.Verified, true, true,
             [category], 0, 0.02, 100);
-        await SeedProvider("Offline", ProviderVerificationStatus.Verified, true, false,
+        var offline = await SeedProvider("Offline", ProviderVerificationStatus.Verified, true, false,
             [category], 0, 0, 100);
         var unknown = await SeedProvider("Unknown", ProviderVerificationStatus.Verified, true, true,
             [category], 0, 0, 100);
@@ -257,14 +257,16 @@ public sealed class ServiceDiscoveryTests : IDisposable
         _jobs.Set(unknown.ProviderId, ProviderJobState.Unavailable);
         var query = $"{Route}/search?latitude=0&longitude=0&radiusMeters=5000&categoryId={category.CategoryId}";
         var results = (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(query))!;
-        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId },
+        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId, offline.ProviderId },
             results.Select(x => x.ProviderId));
-        Assert.Equal(new[] { "Available", "Available", "Busy" }, results.Select(x => x.Availability));
+        Assert.Equal(new[] { "Available", "Available", "Busy", "Offline" }, results.Select(x => x.Availability));
         var page = (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(query + "&page=3&pageSize=1"))!;
         Assert.Equal(busyNear.ProviderId, Assert.Single(page).ProviderId);
+        var last = (await _client.GetFromJsonAsync<List<ServiceDiscoveryProviderResponse>>(query + "&page=4&pageSize=1"))!;
+        Assert.False(Assert.Single(last).IsAvailable);
         var nearby = (await _client.GetFromJsonAsync<List<NearbyProviderResponse>>(
             $"/api/providers/nearby?latitude=0&longitude=0&radiusMeters=5000&categoryId={category.CategoryId}"))!;
-        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId }, nearby.Select(x => x.ProviderId));
+        Assert.Equal(new[] { availableNear.ProviderId, availableFar.ProviderId, busyNear.ProviderId, offline.ProviderId }, nearby.Select(x => x.ProviderId));
     }
 
     private async Task<ServiceCategory> SeedCategory(string name, bool isActive = true)

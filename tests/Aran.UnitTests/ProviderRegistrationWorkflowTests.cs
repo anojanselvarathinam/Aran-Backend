@@ -214,8 +214,11 @@ public sealed class ProviderRegistrationWorkflowTests : IDisposable
         Assert.Equal("Approved", status.GetProperty("applicationStatus").GetString());
         Assert.True(status.GetProperty("providerAccessEnabled").GetBoolean());
 
-        // 8. Existing discovery filter: an approved provider is listed once they go online.
-        Assert.Empty(await Search(_electrical));
+        // 8. An approved provider is listed in their category straight away (Offline until they go
+        // online), and only there; category counts still count only providers who can take work.
+        Assert.Equal(new[] { providerId }, await Search(_electrical));
+        Assert.Equal(0, (await ReadJson(await _host.GetTestClient().GetAsync("/api/service-discovery/categories")))
+            .EnumerateArray().Single(x => x.GetProperty("name").GetString() == "Electrical").GetProperty("eligibleProviderCount").GetInt32());
         Assert.Equal(HttpStatusCode.OK,
             (await providerApp.PutAsJsonAsync("/api/providers/me/availability", new { status = "Available" })).StatusCode);
         Assert.Equal(new[] { providerId }, await Search(_electrical));

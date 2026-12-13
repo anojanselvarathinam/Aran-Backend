@@ -144,14 +144,17 @@ public sealed class ProviderService : IProviderService
             }
             var status = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(provider.ProviderId, cancellationToken));
             if (status == "Available" && !await ScheduleAllowsAsync(provider.ProviderId, cancellationToken)) status = "Offline";
-            if (status is not ("Available" or "Busy") || (isAvailable.HasValue && isAvailable.Value != (status == "Available"))) continue;
+            // Every approved provider is listed in their category and area, Offline ones included
+            // (labelled, after Available and Busy). Only an Available provider can be booked:
+            // BookingService still enforces that. An unknown job state is never listed.
+            if (status is not ("Available" or "Busy" or "Offline") || (isAvailable.HasValue && isAvailable.Value != (status == "Available"))) continue;
             double? distance = centre is { } c ? HaversineDistanceMeters(latitude!.Value, longitude!.Value,
                 c.Latitude, c.Longitude) : null;
             if (distance.HasValue && (distance.Value > centre!.Value.RadiusKm * 1000d
                 || (radiusMeters.HasValue && distance.Value > radiusMeters.Value))) continue;
             eligible.Add((provider, status, distance));
         }
-        return eligible.OrderBy(x => x.Status == "Busy").ThenBy(x => x.Distance)
+        return eligible.OrderBy(x => x.Status switch { "Available" => 0, "Busy" => 1, _ => 2 }).ThenBy(x => x.Distance)
             .ThenBy(x => x.Provider.DisplayName).ThenBy(x => x.Provider.ProviderId)
             .Skip((page - 1) * pageSize).Take(pageSize)
             .Select(x => ToSearchResult(x.Provider, x.Distance.HasValue ? Math.Round(x.Distance.Value / 100) * 100 : null)
