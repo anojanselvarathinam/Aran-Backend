@@ -55,6 +55,10 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
     private readonly CapturingEmailSender _mail = new();
     private readonly IHost _host;
     private readonly Guid _admin, _vehicleService;
+    private readonly CatalogService _battery, _minorRepair;
+
+    /// <summary>A catalog service with its Admin-authorised labour price, as the app reads it.</summary>
+    private sealed record CatalogService(Guid Id, decimal PriceLkr, Guid PriceVersionId);
 
     protected ProviderLocationWorkflowTestsBase(Action<DbContextOptionsBuilder, IServiceProvider?> useDatabase,
         Action<IServiceCollection>? addDatabaseServices = null)
@@ -62,7 +66,7 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
         var builder = new DbContextOptionsBuilder<AranDbContext>();
         useDatabase(builder, null);
         _options = builder.Options;
-        (_admin, _vehicleService) = Seed();
+        (_admin, _vehicleService, _battery, _minorRepair) = Seed();
 
         _host = new HostBuilder().UseEnvironment(Environments.Development).ConfigureWebHost(web => web.UseTestServer()
             .ConfigureServices(services =>
@@ -190,10 +194,10 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
             .GetProperty("serviceArea").GetString());
     }
 
-    // A provider row without a registered centre (created before the district was applied) is
-    // still browsable, but is not offered for a customer's location, where it could not be
-    // booked, until the provider chooses their district.
-    protected async Task ProviderWithoutACentreIsOfferedForALocationOnlyAfterChoosingTheirDistrictScenario()
+    // A provider approved before the registered district was stored on the provider has no centre.
+    // Without re-registering and without any record being rewritten, they are found, shown and
+    // booked in the district of their approved application, with the default radius, and nowhere else.
+    protected async Task OlderApprovalWithoutACentreIsFoundAndBookedInItsApplicationDistrictScenario()
     {
         var userId = await RegisterAndApprove("legacy", "Legacy Provider", "Badulla");
         using var app = ProviderApp(userId);
@@ -204,14 +208,153 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
                 .SetProperty(x => x.ServiceRadiusKm, (int?)null));
 
         Assert.Contains(await Discover("Vehicle Service", null), x => x.Id == providerId);
-        Assert.DoesNotContain(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
-        var missing = await ReadJson(await app.GetAsync(Coverage));
-        Assert.Equal(JsonValueKind.Null, missing.GetProperty("serviceArea").ValueKind);
-        Assert.Equal(JsonValueKind.Null, missing.GetProperty("serviceRadiusKm").ValueKind);
+        var found = Assert.Single(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
+        Assert.Equal(0, found.DistanceMeters);
+        Assert.DoesNotContain(await Discover("Vehicle Service", Colombo), x => x.Id == providerId);
 
-        Assert.Equal("Badulla", (await ReadJson(await app.PutAsJsonAsync(Coverage, new { serviceRadiusKm = 30, serviceArea = "Badulla" })))
+        using var anonymous = _host.GetTestClient();
+        Assert.Equal("Badulla", (await ReadJson(await anonymous.GetAsync($"/api/providers/{providerId}")))
             .GetProperty("serviceArea").GetString());
+        var coverage = await ReadJson(await app.GetAsync(Coverage));
+        Assert.Equal("Badulla", coverage.GetProperty("serviceArea").GetString());
+        Assert.Equal(30, coverage.GetProperty("serviceRadiusKm").GetInt32());
+
+        // A customer in Badulla books the service the provider chose; it reaches the provider.
+        Assert.Equal(HttpStatusCode.Created,
+            (await app.PostAsJsonAsync("/api/providers/me/services", new { serviceId = _battery.Id })).StatusCode);
+        using var customer = Client(await RegisterCustomer(), ("normal_user", "shared"));
+        var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", BookingBody(providerId, _battery));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var bookingId = (await ReadJson(created)).GetProperty("bookingId").GetGuid();
+        Assert.Contains((await ReadJson(await app.GetAsync("/api/nearfix/provider/bookings"))).GetProperty("items")
+            .EnumerateArray(), x => x.GetProperty("bookingId").GetGuid() == bookingId);
+
+        // Nothing was written to the provider: the centre is only read from the application.
+        await using (var db = Db())
+        {
+            var stored = await db.Providers.AsNoTracking().SingleAsync(x => x.ProviderId == providerId);
+            Assert.Null(stored.Latitude);
+            Assert.Null(stored.Longitude);
+            Assert.Null(stored.ServiceRadiusKm);
+        }
+
+        // Choosing a district explicitly still works and then wins.
+        Assert.Equal("Colombo", (await ReadJson(await app.PutAsJsonAsync(Coverage, new { serviceRadiusKm = 30, serviceArea = "Colombo" })))
+            .GetProperty("serviceArea").GetString());
+        Assert.Contains(await Discover("Vehicle Service", Colombo), x => x.Id == providerId);
+        Assert.DoesNotContain(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
+    }
+
+    // A provider with neither a stored centre nor a district on their approved application cannot be
+    // placed: they stay browsable but are not listed for, or bookable at, any customer location.
+    protected async Task ProviderWithoutAnyRegisteredDistrictIsNotListedByLocationScenario()
+    {
+        var userId = await RegisterAndApprove("nodistrict", "No District Provider", "Badulla");
+        using var app = ProviderApp(userId);
+        var providerId = await GoOnline(app, userId);
+        await using (var db = Db())
+        {
+            await db.Providers.Where(x => x.ProviderId == providerId).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Latitude, (double?)null).SetProperty(x => x.Longitude, (double?)null)
+                .SetProperty(x => x.ServiceRadiusKm, (int?)null));
+            await db.RoleApplications.Where(x => x.UserId == userId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.ServiceArea, (string?)null));
+        }
+
+        Assert.Contains(await Discover("Vehicle Service", null), x => x.Id == providerId);
+        Assert.DoesNotContain(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
+        Assert.Equal(JsonValueKind.Null, (await ReadJson(await app.GetAsync(Coverage)))
+            .GetProperty("serviceArea").ValueKind);
+
+        Assert.Equal(HttpStatusCode.Created,
+            (await app.PostAsJsonAsync("/api/providers/me/services", new { serviceId = _battery.Id })).StatusCode);
+        using var customer = Client(await RegisterCustomer(), ("normal_user", "shared"));
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await customer.PostAsJsonAsync("/api/nearfix/bookings", BookingBody(providerId, _battery))).StatusCode);
+    }
+
+    // An approved provider picks the services they offer under their approved category; customers see
+    // exactly those services and the provider's district on the public profile, book one, and the
+    // request reaches the provider's dashboard. No service is assigned without the provider's choice.
+    protected async Task ApprovedProviderChoosesServicesAndReceivesACustomerBookingScenario()
+    {
+        var userId = await RegisterAndApprove("booked", "Booked Provider", "Badulla");
+        using var app = ProviderApp(userId);
+        var providerId = await GoOnline(app, userId);
+        using var anonymous = _host.GetTestClient();
+        var offeredByProvider = $"/api/providers/{providerId}/services";
+
+        // Approval assigns no service on its own.
+        Assert.Empty((await ReadJson(await anonymous.GetAsync(offeredByProvider))).EnumerateArray());
+
+        // The customer-facing profile shows the registered district, never coordinates.
+        var profile = await anonymous.GetAsync($"/api/providers/{providerId}");
+        var profileText = await profile.Content.ReadAsStringAsync();
+        Assert.Equal("Badulla", (await ReadJson(profile)).GetProperty("serviceArea").GetString());
+        Assert.DoesNotContain("latitude", profileText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("longitude", profileText, StringComparison.OrdinalIgnoreCase);
+
+        // My Services lists the catalog of the provider's approved category, as the app requests it.
+        var catalog = (await ReadJson(await anonymous.GetAsync(
+                $"/api/services?categoryId={_vehicleService}&page=1&pageSize=100")))
+            .EnumerateArray().Select(x => x.GetProperty("serviceId").GetGuid()).ToArray();
+        Assert.Contains(_battery.Id, catalog);
+        Assert.Contains(_minorRepair.Id, catalog);
+
+        // The provider saves only the service they offer, by its catalog service ID.
+        Assert.Equal(HttpStatusCode.Created,
+            (await app.PostAsJsonAsync("/api/providers/me/services", new { serviceId = _battery.Id })).StatusCode);
+        var offered = (await ReadJson(await anonymous.GetAsync(offeredByProvider))).EnumerateArray().ToArray();
+        Assert.Equal(_battery.Id, Assert.Single(offered).GetProperty("serviceId").GetGuid());
+        Assert.Equal("Battery replacement", offered[0].GetProperty("name").GetString());
+        Assert.Equal(_battery.PriceVersionId, offered[0].GetProperty("labourPriceVersionId").GetGuid());
+
+        // A customer in Badulla finds the provider; a service the provider did not choose cannot be booked.
         Assert.Contains(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
+        using var customer = Client(await RegisterCustomer(), ("normal_user", "shared"));
+        var notOffered = await customer.PostAsJsonAsync("/api/nearfix/bookings", BookingBody(providerId, _minorRepair));
+        Assert.False(notOffered.IsSuccessStatusCode, await notOffered.Content.ReadAsStringAsync());
+
+        // Booking the chosen service, with the body the Flutter booking confirmation sends.
+        var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", BookingBody(providerId, _battery));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var booking = await ReadJson(created);
+        var bookingId = booking.GetProperty("bookingId").GetGuid();
+        Assert.Equal("Pending", booking.GetProperty("status").GetString());
+        Assert.Equal(_battery.Id, booking.GetProperty("serviceId").GetGuid());
+
+        // The request reaches the provider: New Requests list and the dashboard's pending count.
+        var requests = (await ReadJson(await app.GetAsync("/api/nearfix/provider/bookings"))).GetProperty("items")
+            .EnumerateArray().ToArray();
+        var request = Assert.Single(requests, x => x.GetProperty("bookingId").GetGuid() == bookingId);
+        Assert.Equal("Pending", request.GetProperty("status").GetString());
+        Assert.Equal("Battery replacement", request.GetProperty("serviceName").GetString());
+        Assert.Equal(1, (await ReadJson(await app.GetAsync("/api/nearfix/provider/bookings/dashboard")))
+            .GetProperty("pending").GetInt32());
+    }
+
+    private static object BookingBody(Guid providerId, CatalogService service) => new
+    {
+        providerId, serviceId = service.Id, workDescription = "The car battery does not hold its charge.",
+        customerLatitude = Badulla.Lat, customerLongitude = Badulla.Lon,
+        preferredAtUtc = DateTime.UtcNow.AddHours(30), visibleLabourChargeLkr = service.PriceLkr,
+        labourPriceVersionId = service.PriceVersionId
+    };
+
+    // A customer registers in the app exactly as a provider does, without provider details.
+    private async Task<Guid> RegisterCustomer()
+    {
+        var email = $"customer.{Guid.NewGuid():N}@location-workflow.test";
+        using var anonymous = _host.GetTestClient();
+        Assert.Equal(HttpStatusCode.Created, (await anonymous.PostAsJsonAsync("/api/auth/register", new
+        {
+            email, password = "ValidPassword123!", displayName = "Badulla Customer", role = "normal_user",
+            mobileNumber = "0771234567", acceptTerms = true, acceptPrivacy = true
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await anonymous.PostAsJsonAsync("/api/auth/register/verify-otp", new { email, otp = _mail.CodeFor(email) })).StatusCode);
+        await using var db = Db();
+        return await db.Users.Where(x => x.NormalizedLoginIdentifier == email).Select(x => x.UserId).SingleAsync();
     }
 
     private async Task<Guid> RegisterAndApprove(string name, string displayName, string district)
@@ -264,7 +407,7 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
             .ToArray();
     }
 
-    private (Guid Admin, Guid VehicleService) Seed()
+    private (Guid Admin, Guid VehicleService, CatalogService Battery, CatalogService MinorRepair) Seed()
     {
         using var db = Db();
         Guid RoleId(string code, string scope)
@@ -299,7 +442,31 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
             db.UserRoles.Add(new UserRole { UserId = admin.Value, RoleId = adminRole });
             db.SaveChanges();
         }
-        return (admin.Value, vehicle);
+        // The Admin's catalog for Vehicle Service, with authorised labour prices (as in production).
+        CatalogService Service(Guid category, string name, decimal price)
+        {
+            var existing = db.Services.AsNoTracking().SingleOrDefault(x => x.CategoryId == category && x.Name == name);
+            if (existing is not null)
+                return new(existing.ServiceId, existing.FixedLabourChargeLkr!.Value, existing.LabourPriceVersionId!.Value);
+            // In the order the Admin's labour price workflow writes them: the service, its immutable
+            // price version, then the service's current price pointing at that version.
+            var id = Guid.NewGuid();
+            var version = Guid.NewGuid();
+            var entry = new ServiceCatalogEntry { ServiceId = id, CategoryId = category, Name = name, IsActive = true,
+                CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+            db.Services.Add(entry);
+            db.SaveChanges();
+            db.ServiceLabourChargeVersions.Add(new ServiceLabourChargeVersion { VersionId = version, ServiceId = id,
+                AmountLkr = price, ChangedByAdminUserId = admin.Value, EffectiveAtUtc = DateTime.UtcNow.AddDays(-1) });
+            db.SaveChanges();
+            entry.FixedLabourChargeLkr = price;
+            entry.LabourPriceVersionId = version;
+            db.SaveChanges();
+            return new(id, price, version);
+        }
+        var battery = Service(vehicle, "Battery replacement", 2000m);
+        var minorRepair = Service(vehicle, "Minor vehicle repair", 4000m);
+        return (admin.Value, vehicle, battery, minorRepair);
     }
 
     private HttpClient ProviderApp(Guid userId) => Client(userId, ("normal_user", "shared"), ("service_provider", "nearfix"));
@@ -381,8 +548,16 @@ public sealed class ProviderLocationWorkflowSqliteTests : ProviderLocationWorkfl
         => ApprovedProviderCorrectsAWrongDistrictWithoutRegisteringAgainScenario();
 
     [Fact]
-    public Task ProviderWithoutACentreIsOfferedForALocationOnlyAfterChoosingTheirDistrict()
-        => ProviderWithoutACentreIsOfferedForALocationOnlyAfterChoosingTheirDistrictScenario();
+    public Task OlderApprovalWithoutACentreIsFoundAndBookedInItsApplicationDistrict()
+        => OlderApprovalWithoutACentreIsFoundAndBookedInItsApplicationDistrictScenario();
+
+    [Fact]
+    public Task ProviderWithoutAnyRegisteredDistrictIsNotListedByLocation()
+        => ProviderWithoutAnyRegisteredDistrictIsNotListedByLocationScenario();
+
+    [Fact]
+    public Task ApprovedProviderChoosesServicesAndReceivesACustomerBooking()
+        => ApprovedProviderChoosesServicesAndReceivesACustomerBookingScenario();
 
     public override void Dispose()
     {
@@ -432,8 +607,16 @@ public sealed class ProviderLocationWorkflowPostgresTests(PostgresTestDatabase d
         => ApprovedProviderCorrectsAWrongDistrictWithoutRegisteringAgainScenario();
 
     [PostgresFact]
-    public Task ProviderWithoutACentreIsOfferedForALocationOnlyAfterChoosingTheirDistrict()
-        => ProviderWithoutACentreIsOfferedForALocationOnlyAfterChoosingTheirDistrictScenario();
+    public Task OlderApprovalWithoutACentreIsFoundAndBookedInItsApplicationDistrict()
+        => OlderApprovalWithoutACentreIsFoundAndBookedInItsApplicationDistrictScenario();
+
+    // ProviderWithoutAnyRegisteredDistrictIsNotListedByLocation runs on SQLite only: PostgreSQL
+    // refuses to clear a submitted application's district ("Submitted professional information is
+    // immutable"), which is how that scenario sets up an application without one.
+
+    [PostgresFact]
+    public Task ApprovedProviderChoosesServicesAndReceivesACustomerBooking()
+        => ApprovedProviderChoosesServicesAndReceivesACustomerBookingScenario();
 }
 
 /// <summary>Runs only when <see cref="PostgresTestDatabase.Variable"/> is set.</summary>

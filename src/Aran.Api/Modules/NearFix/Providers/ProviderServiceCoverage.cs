@@ -41,8 +41,9 @@ public sealed class ProviderServiceCoverage(AranDbContext db, NearFixServiceAcce
     public async Task<ServiceCoverageResponse> GetAsync(CancellationToken ct = default)
     {
         var provider = await OwnedProviderAsync(ct);
-        return new(provider.ProviderId, provider.ServiceRadiusKm)
-            { ServiceArea = ProviderServiceAreaDefaults.DistrictAt(provider.Latitude, provider.Longitude) };
+        var centre = await ProviderRegisteredCentre.ResolveAsync(db, provider, ct);
+        return new(provider.ProviderId, provider.ServiceRadiusKm ?? centre?.RadiusKm)
+            { ServiceArea = centre is { } c ? ProviderServiceAreaDefaults.DistrictAt(c.Latitude, c.Longitude) : null };
     }
 
     public async Task<ServiceCoverageResponse> SetAsync(SetServiceCoverageRequest request, CancellationToken ct = default)

@@ -59,7 +59,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         var actor = await ActorAsync(providerView, ct);
         var booking = await OwnedAsync(id, actor, providerView, ct);
         await ExpireIfDueAsync(booking, ct);
-        return (await WithNamesAsync([ToResponse(booking)], ct))[0];
+        return (await WithNamesAsync([ToResponse(booking)], ct, providerView))[0];
     }
 
     public async Task<BookingPage> ListAsync(bool providerView, int page, int pageSize, string? status, CancellationToken ct)
@@ -73,7 +73,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (status is not null) query = query.Where(x => x.Status == status);
         var rows = await query.AsNoTracking().OrderByDescending(x => x.CreatedAtUtc)
             .ThenByDescending(x => x.BookingId).Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
-        return new(await WithNamesAsync(rows.Select(ToResponse).ToArray(), ct), page, pageSize);
+        return new(await WithNamesAsync(rows.Select(ToResponse).ToArray(), ct, providerView), page, pageSize);
     }
 
     public async Task<BookingDashboard> DashboardAsync(bool providerView, CancellationToken ct)
@@ -568,11 +568,13 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
     private async Task EnsureEligibleAsync(Provider provider, Guid customer, Guid serviceId,
         double latitude, double longitude, DateTimeOffset serviceTime, CancellationToken ct)
     {
+        // The same registered centre discovery lists the provider by (an older approval without a
+        // stored centre is placed at their approved application's district).
         if (!provider.IsActive || provider.VerificationStatus != ProviderVerificationStatus.Verified
-            || provider.UserId == customer || provider.ServiceRadiusKm is not int radius
-            || provider.Latitude is not double centreLat || provider.Longitude is not double centreLon
-            || !double.IsFinite(centreLat) || !double.IsFinite(centreLon)
-            || ProviderService.HaversineDistanceMeters(latitude, longitude, centreLat, centreLon) > radius * 1000d)
+            || provider.UserId == customer
+            || await ProviderRegisteredCentre.ResolveAsync(db, provider, ct) is not { } centre
+            || ProviderService.HaversineDistanceMeters(latitude, longitude, centre.Latitude, centre.Longitude)
+                > centre.RadiusKm * 1000d)
             throw new BookingProblem(409, "Provider does not cover this booking.");
         if (!await providerStore.EligibleAccountAsync(provider.UserId, ct)
             || !await db.Users.AnyAsync(x => x.UserId == customer && x.AccountStatus == "active", ct)
@@ -768,23 +770,42 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
 
 
     // Resolves display names for read/list responses in three set-based queries (no N+1).
-    private async Task<BookingResponse[]> WithNamesAsync(IReadOnlyCollection<BookingResponse> items, CancellationToken ct)
+    // Callers are participant-scoped (OwnedAsync/Scope), so providerView identifies the viewer's side.
+    private async Task<BookingResponse[]> WithNamesAsync(IReadOnlyCollection<BookingResponse> items, CancellationToken ct,
+        bool providerView)
     {
         if (items.Count == 0) return [];
         var providerIds = items.Select(x => x.ProviderId).Distinct().ToArray();
         var serviceIds = items.Select(x => x.ServiceId).Distinct().ToArray();
         var customerIds = items.Select(x => x.CustomerUserId).Distinct().ToArray();
         var providers = await db.Providers.AsNoTracking().Where(x => providerIds.Contains(x.ProviderId))
-            .ToDictionaryAsync(x => x.ProviderId, x => x.DisplayName, ct);
+            .ToDictionaryAsync(x => x.ProviderId, x => new { x.DisplayName, x.UserId }, ct);
         var services = await db.Services.AsNoTracking().Where(x => serviceIds.Contains(x.ServiceId))
             .ToDictionaryAsync(x => x.ServiceId, x => x.Name, ct);
         var customers = await db.UserProfiles.AsNoTracking().Where(x => customerIds.Contains(x.UserId))
             .ToDictionaryAsync(x => x.UserId, x => x.DisplayName, ct);
+
+        // Contact numbers are shared only from acceptance until work starts (job still Pending).
+        var acceptedIds = items.Where(x => x.Status == BookingStatuses.Accepted).Select(x => x.BookingId).ToArray();
+        var contactable = acceptedIds.Length == 0 ? new HashSet<Guid>()
+            : (await db.Jobs.AsNoTracking()
+                .Where(j => acceptedIds.Contains(j.BookingId) && j.Status == JobStatuses.Pending)
+                .Select(j => j.BookingId).ToArrayAsync(ct)).ToHashSet();
+        Guid? OtherUser(BookingResponse x) => providerView ? x.CustomerUserId
+            : providers.TryGetValue(x.ProviderId, out var p) ? p.UserId : null;
+        var contactUserIds = items.Where(x => contactable.Contains(x.BookingId))
+            .Select(OtherUser).OfType<Guid>().Distinct().ToArray();
+        var phones = contactUserIds.Length == 0 ? new Dictionary<Guid, string?>()
+            : await db.UserProfiles.AsNoTracking().Where(x => contactUserIds.Contains(x.UserId))
+                .ToDictionaryAsync(x => x.UserId, x => x.MobileNumber, ct);
+
         return items.Select(x => x with
         {
-            ProviderName = providers.GetValueOrDefault(x.ProviderId),
+            ProviderName = providers.GetValueOrDefault(x.ProviderId)?.DisplayName,
             ServiceName = services.GetValueOrDefault(x.ServiceId),
-            CustomerName = customers.GetValueOrDefault(x.CustomerUserId)
+            CustomerName = customers.GetValueOrDefault(x.CustomerUserId),
+            ContactPhone = contactable.Contains(x.BookingId) && OtherUser(x) is Guid other
+                ? phones.GetValueOrDefault(other) : null
         }).ToArray();
     }
     private static BookingResponse ToResponse(Booking x) => new BookingResponse(x.BookingId, x.CustomerUserId, x.ProviderId,

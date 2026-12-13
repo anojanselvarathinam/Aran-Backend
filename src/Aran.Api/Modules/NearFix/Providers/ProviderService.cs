@@ -63,7 +63,8 @@ public sealed class ProviderService : IProviderService
         var state = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(providerId, cancellationToken));
         if (state == "Available" && !await ScheduleAllowsAsync(providerId, cancellationToken)) state = "Offline";
         return ToResponse(provider) with { IsAvailable = state == "Available", Availability = state,
-            Rating = _ratings is null ? null : await _ratings.ProviderSummaryAsync(providerId, cancellationToken) };
+            Rating = _ratings is null ? null : await _ratings.ProviderSummaryAsync(providerId, cancellationToken),
+            ServiceArea = await ProviderRegisteredCentre.DistrictAsync(_dbContext, provider, cancellationToken) };
     }
 
     public async Task<IReadOnlyList<NearbyProviderResponse>> GetNearbyProvidersAsync(
@@ -123,22 +124,30 @@ public sealed class ProviderService : IProviderService
             .Include(provider => provider.Categories)
                 .ThenInclude(mapping => mapping.ServiceCategory);
 
-        if (latitude.HasValue)
-            query = query.Where(provider => provider.Latitude >= -90 && provider.Latitude <= 90
-                && provider.Longitude >= -180 && provider.Longitude <= 180
-                && provider.ServiceRadiusKm >= 1 && provider.ServiceRadiusKm <= 100)
-                .Include(provider => provider.Categories).ThenInclude(mapping => mapping.ServiceCategory);
-
         var candidates = await query.ToListAsync(cancellationToken);
+        // With a customer location each provider is placed at their registered centre: their own
+        // stored one, or (for an older approval without one) their approved application's district.
+        var approvedDistricts = latitude.HasValue
+            ? await ProviderRegisteredCentre.ApprovedDistrictsAsync(_dbContext,
+                candidates.Where(x => x.Latitude is null && x.Longitude is null).Select(x => x.UserId).ToArray(),
+                cancellationToken)
+            : new Dictionary<Guid, string?>();
         var eligible = new List<(Provider Provider, string Status, double? Distance)>();
         foreach (var provider in candidates)
         {
+            ProviderRegisteredCentre.Centre? centre = null;
+            if (latitude.HasValue)
+            {
+                centre = ProviderRegisteredCentre.Stored(provider)
+                    ?? ProviderRegisteredCentre.FromDistrict(provider, approvedDistricts.GetValueOrDefault(provider.UserId));
+                if (centre is null) continue;
+            }
             var status = ProviderAvailabilityState.Resolve(provider, await _jobs.ReadAsync(provider.ProviderId, cancellationToken));
             if (status == "Available" && !await ScheduleAllowsAsync(provider.ProviderId, cancellationToken)) status = "Offline";
             if (status is not ("Available" or "Busy") || (isAvailable.HasValue && isAvailable.Value != (status == "Available"))) continue;
-            double? distance = latitude.HasValue ? HaversineDistanceMeters(latitude.Value, longitude!.Value,
-                provider.Latitude!.Value, provider.Longitude!.Value) : null;
-            if (distance.HasValue && (distance.Value > provider.ServiceRadiusKm!.Value * 1000d
+            double? distance = centre is { } c ? HaversineDistanceMeters(latitude!.Value, longitude!.Value,
+                c.Latitude, c.Longitude) : null;
+            if (distance.HasValue && (distance.Value > centre!.Value.RadiusKm * 1000d
                 || (radiusMeters.HasValue && distance.Value > radiusMeters.Value))) continue;
             eligible.Add((provider, status, distance));
         }
