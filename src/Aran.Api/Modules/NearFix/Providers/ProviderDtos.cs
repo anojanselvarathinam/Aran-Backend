@@ -91,6 +91,9 @@ public sealed record ProviderResponse(
     public RatingSummary? Rating { get; init; }
 }
 
+/// <summary>How a signed-in customer can phone a provider.</summary>
+public sealed record ProviderContactResponse(Guid ProviderId, string DisplayName, string Phone);
+
 public sealed record NearbyProviderResponse(
     Guid ProviderId,
     string DisplayName,
