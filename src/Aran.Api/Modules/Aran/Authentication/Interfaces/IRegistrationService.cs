@@ -15,7 +15,10 @@ public enum RegistrationResultKind
     InvalidRole,
     Conflict,
     RoleUnavailable,
-    InvalidInput
+    InvalidInput,
+    // Some, but not all, service-provider details were sent: the registration is refused
+    // instead of silently creating a customer account without a provider application.
+    IncompleteProviderDetails
 }
 
 public sealed record RegistrationResult(

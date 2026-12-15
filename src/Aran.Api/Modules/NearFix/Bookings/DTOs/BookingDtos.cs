@@ -32,6 +32,9 @@ public sealed record BookingResponse(Guid BookingId, Guid CustomerUserId, Guid P
     public string? ServiceName { get; init; }
     public string? ProviderName { get; init; }
     public string? CustomerName { get; init; }
+    /// <summary>The other participant's mobile number (customer sees provider's, provider sees customer's).
+    /// Shared only while the booking is Accepted and its job has not started; null otherwise.</summary>
+    public string? ContactPhone { get; init; }
     /// <summary>When a pending request closes if the provider does not answer.</summary>
     public DateTime? ResponseDeadlineAtUtc { get; init; }
     /// <summary>Set once the customer was told the provider has not replied (next-day bookings).</summary>

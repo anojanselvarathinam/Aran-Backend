@@ -361,6 +361,11 @@ public static class DependencyInjection
         services.AddHttpClient<ISosSmsSender, TwilioSosSmsSender>(
             client => client.Timeout = TimeSpan.FromSeconds(15));
 
+        // SOS SMS gateway fallback: only the configured numbers, never the same SOS twice per number.
+        services.AddOptions<SosSmsFallbackOptions>()
+            .BindConfiguration(SosSmsFallbackOptions.SectionName);
+        services.AddSingleton<SosSmsFallbackService>();
+
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
 
         services.TryAddScoped<GuestService>();

@@ -38,15 +38,23 @@ public sealed class AdminProviderBlockController(AranDbContext db, IAuditLogWrit
         if (provider.VerificationStatus == ProviderVerificationStatus.Rejected && !provider.IsActive)
             return Problem(statusCode: 409, title: "This provider is already blocked.");
 
+        var before = System.Text.Json.JsonSerializer.SerializeToElement(new
+            { status = provider.VerificationStatus.ToString(), isActive = provider.IsActive, isAvailable = provider.IsAvailable });
         provider.VerificationStatus = ProviderVerificationStatus.Rejected;
         provider.IsActive = false;
         provider.IsAvailable = false;
-        provider.DeactivationReason = "AdminBlocked: " + reason;
+        // ck_providers_deactivation_reason allows only 'Inactivity' or 'Administrative'. 'Administrative'
+        // also keeps the provider out of the inactivity self-reactivation workflow.
+        provider.DeactivationReason = "Administrative";
         provider.UpdatedAt = clock.GetUtcNow().UtcDateTime;
 
-        var changes = System.Text.Json.JsonSerializer.SerializeToElement(new { providerEvent = "Blocked", reason });
+        // The audit schema is default-deny and accepts no free text, so the block is recorded as the
+        // provider's state change. The typed reason is required as the Admin's confirmation but, with no
+        // column for it, is not persisted.
+        var after = System.Text.Json.JsonSerializer.SerializeToElement(new
+            { status = provider.VerificationStatus.ToString(), isActive = false, isAvailable = false });
         audit.Stage(new AuditLogWriteRequest(admin, AuditModule.NearFix, AuditAction.StatusChanged,
-            AuditEntityType.Provider, provider.ProviderId, NewValues: changes), ct);
+            AuditEntityType.Provider, provider.ProviderId, OldValues: before, NewValues: after), ct);
         await db.SaveChangesAsync(ct);
         return Ok(new { userId, status = "Blocked" });
     }

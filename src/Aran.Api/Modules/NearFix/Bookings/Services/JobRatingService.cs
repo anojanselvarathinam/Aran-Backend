@@ -68,7 +68,9 @@ public sealed class JobRatingService(AranDbContext db, IHttpContextAccessor cont
             throw new JobProblem(409, "A rating was already submitted for this job and direction.");
         var now = clock.GetUtcNow().UtcDateTime;
         var other = await db.JobRatings.SingleOrDefaultAsync(x => x.JobId == jobId, ct);
-        var publish = other is not null || now >= CompletedAt(job).AddHours(48);
+        // A customer's rating of the provider is published at once; the provider's rating of the
+        // customer stays private until the customer rates too or 48 hours pass.
+        var publish = isCustomer || other is not null || now >= CompletedAt(job).AddHours(48);
         var rating = new JobRating { RatingId = Guid.NewGuid(), JobId = jobId,
             ReviewerUserId = reviewer, ReviewedUserId = reviewed, ProviderId = job.ProviderId,
             Direction = direction, Stars = request.Stars, ReviewText = reviewText,
@@ -244,7 +246,9 @@ public sealed class JobRatingService(AranDbContext db, IHttpContextAccessor cont
                     || !db.Notifications.Any(n => n.UserId == x.Booking.Provider.UserId
                         && n.NotificationType == NotificationType.NearFixRatingAvailable && n.ReferenceId == x.JobId)
                     || (x.ConfirmedAtUtc ?? x.AdminVerifiedAtUtc ?? x.UpdatedAtUtc) <= threshold
-                        && db.JobRatings.Any(r => r.JobId == x.JobId && r.PublishedAtUtc == null)))
+                        && db.JobRatings.Any(r => r.JobId == x.JobId && r.PublishedAtUtc == null)
+                    || db.JobRatings.Any(r => r.JobId == x.JobId && r.PublishedAtUtc == null
+                        && r.Direction == RatingDirections.CustomerToProvider)))
             .OrderBy(x => x.UpdatedAtUtc).Take(Math.Clamp(batchSize, 1, 1000)).ToArrayAsync(ct);
         foreach (var job in completedJobs)
         {
@@ -256,10 +260,13 @@ public sealed class JobRatingService(AranDbContext db, IHttpContextAccessor cont
                     && x.NotificationType == NotificationType.NearFixRatingAvailable
                     && x.ReferenceId == job.JobId, ct))
                     notifications.Stage(new(recipient, NotificationType.NearFixRatingAvailable, job.JobId), ct);
-            if (now >= CompletedAt(job).AddHours(48))
+            // Customer ratings are public at once (also those submitted before that rule);
+            // everything else waits 48 hours.
+            var allDue = now >= CompletedAt(job).AddHours(48);
             {
                 var due = await db.JobRatings.Where(x => x.JobId == job.JobId
-                    && x.PublishedAtUtc == null).ToArrayAsync(ct);
+                    && x.PublishedAtUtc == null
+                    && (allDue || x.Direction == RatingDirections.CustomerToProvider)).ToArrayAsync(ct);
                 foreach (var rating in due)
                 {
                     rating.PublishedAtUtc = now;

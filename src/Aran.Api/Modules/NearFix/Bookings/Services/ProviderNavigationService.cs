@@ -25,8 +25,8 @@ public sealed class ProviderNavigationService(AranDbContext db, IHttpContextAcce
             || job.Status is not (JobStatuses.Pending or JobStatuses.InProgress or JobStatuses.AwaitingConfirmation or JobStatuses.Disputed))
             throw new JobProblem(409, "Navigation is unavailable for this job state.");
         var provider = job.Booking.Provider;
-        if (provider.Latitude is not double lat || provider.Longitude is not double lon
-            || !double.IsFinite(lat) || lat is < -90 or > 90 || !double.IsFinite(lon) || lon is < -180 or > 180)
+        if (await Aran.Api.Modules.NearFix.Providers.ProviderRegisteredCentre.ResolveAsync(db, provider, ct)
+                is not { Latitude: var lat, Longitude: var lon })
             return new(false, "OpenRouteService", "unavailable", "provider_location_unavailable", null, null,
                 null, null, null, null, Array.Empty<NavigationInstruction>(), DateTime.UtcNow);
         return await routing.GetRouteAsync(new(lat, lon), new(job.Booking.CustomerLatitude,

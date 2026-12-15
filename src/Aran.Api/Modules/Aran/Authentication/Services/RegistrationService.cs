@@ -60,6 +60,23 @@ public sealed class RegistrationService : IRegistrationService
         if (mobile is null || !request.AcceptTerms || !request.AcceptPrivacy)
             return new RegistrationResult(RegistrationResultKind.InvalidInput);
 
+        // A provider registration carries all four professional details. Partial details are
+        // refused, so a provider is never silently registered as a customer without the
+        // pending application the Admin panel reviews.
+        var providerDetails = ReadProviderDetails(request);
+        if (providerDetails == ProviderDetails.Incomplete)
+            return new RegistrationResult(RegistrationResultKind.IncompleteProviderDetails);
+        Guid? providerRoleId = null;
+        if (providerDetails == ProviderDetails.Complete)
+        {
+            providerRoleId = await _dbContext.Roles.AsNoTracking()
+                .Where(x => x.RoleCode == "service_provider" && x.Scope == "nearfix")
+                .Select(x => (Guid?)x.RoleId)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (providerRoleId is null)
+                return new RegistrationResult(RegistrationResultKind.RoleUnavailable);
+        }
+
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
 
         var existing = await _dbContext.Users
@@ -86,7 +103,7 @@ public sealed class RegistrationService : IRegistrationService
                     existing.Profile.PrivacyAcceptedAtUtc = DateTimeOffset.UtcNow;
                     await _dbContext.SaveChangesAsync(cancellationToken);
                 }
-                await AddProviderApplicationAsync(existing.UserId, request, cancellationToken);
+                await AddProviderApplicationAsync(existing.UserId, providerRoleId, request, cancellationToken);
 
                 try { await ResendOtpAsync(request.Email, cancellationToken); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -156,7 +173,7 @@ public sealed class RegistrationService : IRegistrationService
         try
         {
             await _dbContext.SaveChangesAsync(cancellationToken);
-            await AddProviderApplicationAsync(user.UserId, request, cancellationToken);
+            await AddProviderApplicationAsync(user.UserId, providerRoleId, request, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
         }
@@ -182,43 +199,50 @@ public sealed class RegistrationService : IRegistrationService
                 true));
     }
 
+    private enum ProviderDetails { None, Complete, Incomplete }
+
+    // The mobile app registers providers with the base "normal_user" role (provider
+    // access only comes from Admin approval), so the provider details themselves
+    // mark a provider registration.
+    private static ProviderDetails ReadProviderDetails(RegisterRequest request)
+    {
+        bool[] supplied =
+        [
+            !string.IsNullOrWhiteSpace(request.ProviderSpecialization),
+            request.ProviderExperienceYears is not null,
+            !string.IsNullOrWhiteSpace(request.ProviderServiceArea),
+            !string.IsNullOrWhiteSpace(request.ProviderDescription)
+        ];
+        if (supplied.All(x => x)) return ProviderDetails.Complete;
+        return supplied.Any(x => x) ? ProviderDetails.Incomplete : ProviderDetails.None;
+    }
+
     /// <summary>
     /// Creates the pending NearFix provider application for a provider
     /// registration that carries its professional details, unless one is
     /// already pending. Approval still requires a verified (active) account.
     /// </summary>
-    private async Task AddProviderApplicationAsync(Guid userId, RegisterRequest request,
+    private async Task AddProviderApplicationAsync(Guid userId, Guid? providerRoleId, RegisterRequest request,
         CancellationToken cancellationToken)
     {
-        // The mobile app registers providers with the base "normal_user" role
-        // (provider access only comes from approval), so the provider details
-        // themselves mark a provider registration.
-        if (string.IsNullOrWhiteSpace(request.ProviderSpecialization) ||
-            request.ProviderExperienceYears is null ||
-            string.IsNullOrWhiteSpace(request.ProviderServiceArea) ||
-            string.IsNullOrWhiteSpace(request.ProviderDescription))
-            return;
-
-        var providerRole = await _dbContext.Roles.AsNoTracking().SingleOrDefaultAsync(
-            x => x.RoleCode == "service_provider" && x.Scope == "nearfix", cancellationToken);
-        if (providerRole is null) return;
+        if (providerRoleId is not { } roleId) return;
 
         if (await _dbContext.RoleApplications.AnyAsync(x => x.UserId == userId &&
-                x.RoleId == providerRole.RoleId && x.Status == RoleApplicationStatus.Pending,
+                x.RoleId == roleId && x.Status == RoleApplicationStatus.Pending,
                 cancellationToken))
             return;
 
-        var description = request.ProviderDescription.Trim();
+        var description = request.ProviderDescription!.Trim();
         var now = DateTime.UtcNow;
         _dbContext.RoleApplications.Add(new RoleApplication
         {
             ApplicationId = Guid.NewGuid(),
             UserId = userId,
-            RoleId = providerRole.RoleId,
+            RoleId = roleId,
             Reason = description.Length > 1000 ? description[..1000] : description,
-            Specialization = request.ProviderSpecialization.Trim(),
+            Specialization = request.ProviderSpecialization!.Trim(),
             ExperienceYears = request.ProviderExperienceYears,
-            ServiceArea = request.ProviderServiceArea.Trim(),
+            ServiceArea = request.ProviderServiceArea!.Trim(),
             ProfessionalDescription = description,
             Status = RoleApplicationStatus.Pending,
             CreatedAt = now,
