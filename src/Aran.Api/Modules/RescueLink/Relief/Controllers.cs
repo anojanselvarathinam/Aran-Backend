@@ -195,6 +195,12 @@ public class ReliefController(
         if (e is null) return NotFound();
         if (e.Status == dto.Status)
             return Conflict("Request is already in the requested status.");
+
+        // Admin accepting a fresh request: record the review step first so the
+        // request reaches Approved (and shows to donors) in one action.
+        if (e.Status == ReliefRequestStatus.Submitted && dto.Status == ReliefRequestStatus.Approved)
+            Transition(e, ReliefRequestStatus.UnderReview, "Review started");
+
         if (!workflow.CanTransition(e.Status, dto.Status))
             return Conflict("Invalid status transition.");
 
