@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Aran.Api.Modules.NearFix.Providers;
@@ -36,6 +37,20 @@ public sealed class ProvidersController : ControllerBase
         return provider is null
             ? Problem(statusCode: StatusCodes.Status404NotFound, title: "Provider not found.")
             : Ok(provider);
+    }
+
+    /// <summary>
+    /// The provider's mobile number for the app's Call button. Signed-in users only, so
+    /// numbers are not handed out to anonymous scrapers; the public profile stays phone-free.
+    /// </summary>
+    [Authorize]
+    [HttpGet("{id:guid}/contact")]
+    public async Task<ActionResult<ProviderContactResponse>> GetContact(Guid id, CancellationToken cancellationToken)
+    {
+        var contact = await _providerService.GetProviderContactAsync(id, cancellationToken);
+        return contact is null
+            ? Problem(statusCode: StatusCodes.Status404NotFound, title: "Provider phone number not available.")
+            : Ok(contact);
     }
 
     [HttpGet("nearby")]

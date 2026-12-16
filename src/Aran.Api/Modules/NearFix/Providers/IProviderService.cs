@@ -10,6 +10,9 @@ public interface IProviderService
 
     Task<ProviderResponse?> GetProviderByIdAsync(Guid providerId, CancellationToken cancellationToken);
 
+    /// <summary>The public provider's registered mobile number; null when the provider or number is missing.</summary>
+    Task<ProviderContactResponse?> GetProviderContactAsync(Guid providerId, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<ProviderSearchResult>> SearchProvidersAsync(
         string? keyword,
         Guid? categoryId,

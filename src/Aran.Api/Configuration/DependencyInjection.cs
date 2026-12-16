@@ -178,6 +178,11 @@ public static class DependencyInjection
 
         services.AddHttpClient<IRoutingService, OpenRouteServiceClient>();
 
+        services.AddOptions<ReverseGeocodingOptions>()
+            .BindConfiguration(ReverseGeocodingOptions.SectionName);
+
+        services.AddHttpClient<IReverseGeocodingService, NominatimReverseGeocodingService>();
+
         services.AddScoped<IProviderService, ProviderService>();
 
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);

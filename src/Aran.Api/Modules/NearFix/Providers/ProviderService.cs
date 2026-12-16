@@ -67,6 +67,20 @@ public sealed class ProviderService : IProviderService
             ServiceArea = await ProviderRegisteredCentre.DistrictAsync(_dbContext, provider, cancellationToken) };
     }
 
+    public async Task<ProviderContactResponse?> GetProviderContactAsync(
+        Guid providerId,
+        CancellationToken cancellationToken)
+    {
+        var contact = await PublicProviders()
+            .Where(provider => provider.ProviderId == providerId)
+            .Join(_dbContext.UserProfiles.AsNoTracking(), provider => provider.UserId, profile => profile.UserId,
+                (provider, profile) => new { provider.ProviderId, provider.DisplayName, profile.MobileNumber })
+            .SingleOrDefaultAsync(cancellationToken);
+        return contact is null || string.IsNullOrWhiteSpace(contact.MobileNumber)
+            ? null
+            : new ProviderContactResponse(contact.ProviderId, contact.DisplayName, contact.MobileNumber.Trim());
+    }
+
     public async Task<IReadOnlyList<NearbyProviderResponse>> GetNearbyProvidersAsync(
         double latitude,
         double longitude,
