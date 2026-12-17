@@ -43,15 +43,12 @@ public sealed class ServiceDiscoveryService : IServiceDiscoveryService
             cancellationToken);
 
         var providerIds = results.Select(x => x.ProviderId).ToArray();
-        var registrations = await _dbContext.ProviderServices.AsNoTracking()
-            .Where(x => providerIds.Contains(x.ProviderId) && x.IsActive
-                && x.Service.IsActive && x.Service.Category.IsActive)
-            .OrderBy(x => x.Service.Name).ThenBy(x => x.ServiceId)
-            .Select(x => new { x.ProviderId, Price = new ServiceDiscoveryLabourPrice(
-                x.ServiceId, x.Service.Name, x.Service.FixedLabourChargeLkr, x.Service.LabourPriceVersionId) })
-            .ToArrayAsync(cancellationToken);
-        var servicesByProvider = registrations.GroupBy(x => x.ProviderId)
-            .ToDictionary(x => x.Key, x => (IReadOnlyList<ServiceDiscoveryLabourPrice>)x.Select(y => y.Price).ToArray());
+        // Each provider's offered services: their own choice, or by default the bookable services
+        // of their approved categories.
+        var offered = await ProviderOfferedServices.ForProvidersAsync(_dbContext, providerIds, cancellationToken);
+        var servicesByProvider = offered.ToDictionary(x => x.Key, x => (IReadOnlyList<ServiceDiscoveryLabourPrice>)x.Value
+            .Select(s => new ServiceDiscoveryLabourPrice(s.ServiceId, s.Name, s.FixedLabourChargeLkr, s.LabourPriceVersionId))
+            .ToArray());
         var response = new List<ServiceDiscoveryProviderResponse>(results.Count);
         foreach (var provider in results)
         {

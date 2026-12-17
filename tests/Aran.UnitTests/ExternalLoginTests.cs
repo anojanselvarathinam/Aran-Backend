@@ -132,6 +132,38 @@ public sealed class ExternalLoginTests : IDisposable
         Assert.Equal(["normal_user"], result.Response!.Roles);
     }
 
+    [Fact]
+    public async Task FacebookUserWithoutEmailIsCreatedAndSignsInAgainToTheSameAccount()
+    {
+        _facebook.Identity = new("facebook", "fb-phone-1", null, false, "Phone Only");
+
+        var first = await _service.LoginAsync("facebook", "token", default);
+
+        Assert.Equal(ExternalLoginOutcome.Authenticated, first.Outcome);
+        Assert.Equal(["normal_user"], first.Response!.Roles);
+        var user = await _db.Users.Include(x => x.Profile).SingleAsync();
+        Assert.Equal("facebook-fb-phone-1@facebook.invalid", user.LoginIdentifier);
+        Assert.Equal("facebook-fb-phone-1@facebook.invalid", user.NormalizedLoginIdentifier);
+        Assert.Equal("Phone Only", user.Profile!.DisplayName);
+        Assert.Null(await _db.UserCredentials.SingleOrDefaultAsync(x => x.UserId == user.UserId));
+        var link = await _db.UserExternalLogins.SingleAsync();
+        Assert.Equal(("facebook", "fb-phone-1", (string?)null), (link.Provider, link.ProviderUserId, link.Email));
+
+        _db.ChangeTracker.Clear();
+        var second = await _service.LoginAsync("facebook", "token", default);
+        Assert.Equal(ExternalLoginOutcome.Authenticated, second.Outcome);
+        Assert.Equal(1, await _db.Users.CountAsync());
+        Assert.Equal(1, await _db.UserExternalLogins.CountAsync());
+    }
+
+    [Fact]
+    public async Task FacebookUserWithoutEmailOrNameGetsAGenericDisplayName()
+    {
+        _facebook.Identity = new("facebook", "fb-phone-2", "  ", false, null);
+        Assert.Equal(ExternalLoginOutcome.Authenticated, (await _service.LoginAsync("facebook", "token", default)).Outcome);
+        Assert.Equal("Facebook user", (await _db.UserProfiles.SingleAsync()).DisplayName);
+    }
+
     [Theory]
     [InlineData(null, true, ExternalLoginOutcome.EmailRequired)]
     [InlineData("x@gmail.com", false, ExternalLoginOutcome.EmailNotVerified)]

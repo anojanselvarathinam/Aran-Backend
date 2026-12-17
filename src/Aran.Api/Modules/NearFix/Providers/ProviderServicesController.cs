@@ -12,6 +12,11 @@ public sealed class ProviderServicesController(IProviderServiceRegistrations reg
     public async Task<ActionResult<ServiceResponse[]>> List(Guid id, CancellationToken ct)
         => Ok(await registrations.ListAsync(id, ct));
 
+    /// <summary>The services the signed-in provider chose in My Services; empty means they offer the default.</summary>
+    [HttpGet("me/services"), Authorize(Policy = "NearFixServiceProvider")]
+    public async Task<ActionResult<ServiceResponse[]>> ListMine(CancellationToken ct)
+        => Ok(await registrations.ListMineAsync(ct));
+
     [HttpPost("me/services"), Authorize(Policy = "NearFixServiceProvider")]
     [ProducesResponseType<ProviderServiceRegistrationResponse>(StatusCodes.Status201Created)]
     public async Task<ActionResult<ProviderServiceRegistrationResponse>> Register(RegisterProviderServiceRequest request, CancellationToken ct)

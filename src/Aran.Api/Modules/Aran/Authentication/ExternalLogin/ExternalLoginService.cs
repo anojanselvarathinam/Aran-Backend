@@ -27,6 +27,8 @@ public sealed record ExternalLoginResult(ExternalLoginOutcome Outcome, LoginResp
 /// - A new provider account with a verified email links to the active Aran
 ///   account with that email (Google only; Facebook-to-password accounts must
 ///   use the password), or creates a new normal_user account.
+/// - A new Facebook account without an email (made with a phone number) gets
+///   its own normal_user account keyed by its Facebook user id.
 /// - Admin accounts can never sign in this way.
 /// Provider (service_provider) access still comes only from an approved
 /// role application, exactly as with password sign-in.
@@ -84,10 +86,17 @@ public sealed class ExternalLoginService(
     private async Task<(ExternalLoginOutcome Outcome, Guid UserId)> LinkOrCreateAsync(
         ExternalIdentity identity, DateTimeOffset now, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(identity.Email)) return (ExternalLoginOutcome.EmailRequired, default);
-        if (!identity.EmailVerified) return (ExternalLoginOutcome.EmailNotVerified, default);
+        // A Facebook account made with a phone number has no email. It still gets
+        // its own account, identified by the Facebook user id on a reserved
+        // ".invalid" domain that can never receive mail or match a real account.
+        var facebookWithoutEmail = identity.Provider == "facebook" && string.IsNullOrWhiteSpace(identity.Email);
+        if (!facebookWithoutEmail)
+        {
+            if (string.IsNullOrWhiteSpace(identity.Email)) return (ExternalLoginOutcome.EmailRequired, default);
+            if (!identity.EmailVerified) return (ExternalLoginOutcome.EmailNotVerified, default);
+        }
 
-        var email = identity.Email.Trim();
+        var email = facebookWithoutEmail ? FacebookPlaceholderIdentifier(identity.ProviderUserId) : identity.Email!.Trim();
         var normalized = email.ToLowerInvariant();
         var existing = await db.Users
             .Include(x => x.Credential)
@@ -119,15 +128,15 @@ public sealed class ExternalLoginService(
         user.Profile = new UserProfile
         {
             User = user,
-            DisplayName = string.IsNullOrWhiteSpace(identity.DisplayName)
-                ? email.Split('@')[0]
-                : identity.DisplayName.Trim(),
+            DisplayName = !string.IsNullOrWhiteSpace(identity.DisplayName)
+                ? identity.DisplayName.Trim()
+                : facebookWithoutEmail ? "Facebook user" : email.Split('@')[0],
             CreatedAt = now,
             UpdatedAt = now,
         };
         user.UserRoles.Add(new UserRole { User = user, RoleId = role.RoleId, AssignedAt = now });
         db.Users.Add(user);
-        db.UserExternalLogins.Add(NewLink(user.UserId, identity, email, now));
+        db.UserExternalLogins.Add(NewLink(user.UserId, identity, facebookWithoutEmail ? null : email, now));
 
         try
         {
@@ -146,7 +155,11 @@ public sealed class ExternalLoginService(
         return (ExternalLoginOutcome.Authenticated, user.UserId);
     }
 
-    private static UserExternalLogin NewLink(Guid userId, ExternalIdentity identity, string email, DateTimeOffset now) => new()
+    /// <summary>Sign-in identifier for a Facebook account that shared no email.</summary>
+    internal static string FacebookPlaceholderIdentifier(string facebookUserId) =>
+        $"facebook-{facebookUserId.Trim()}@facebook.invalid";
+
+    private static UserExternalLogin NewLink(Guid userId, ExternalIdentity identity, string? email, DateTimeOffset now) => new()
     {
         ExternalLoginId = Guid.NewGuid(),
         UserId = userId,

@@ -579,8 +579,7 @@ public sealed class BookingService(AranDbContext db, ProviderAvailabilityStore p
         if (!await providerStore.EligibleAccountAsync(provider.UserId, ct)
             || !await db.Users.AnyAsync(x => x.UserId == customer && x.AccountStatus == "active", ct)
             || !await HasRoleAsync(customer, "normal_user", "shared", ct)
-            || !await db.ProviderServices.AnyAsync(x => x.ProviderId == provider.ProviderId && x.ServiceId == serviceId
-                && x.IsActive && x.Service.IsActive && x.Service.Category.IsActive, ct))
+            || !await ProviderOfferedServices.OffersAsync(db, provider.ProviderId, serviceId, ct))
             throw new BookingProblem(409, "Provider or service is not eligible.");
         var state = await jobs.ReadAsync(provider.ProviderId, ct);
         if (!state.IsKnown || state.ActiveJobId == Guid.Empty)
