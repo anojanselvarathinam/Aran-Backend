@@ -197,7 +197,7 @@ public sealed class DeliveryService(
 
         var qrToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var otp = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
-        var expires = now.AddMinutes(5);
+        var expires = now.AddHours(1); // donor code stays valid for 1 hour
         var credential = new PickupCredential
         {
             DeliveryId = deliveryId,
