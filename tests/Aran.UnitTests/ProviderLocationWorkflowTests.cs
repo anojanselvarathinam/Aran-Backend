@@ -284,8 +284,11 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
         using var anonymous = _host.GetTestClient();
         var offeredByProvider = $"/api/providers/{providerId}/services";
 
-        // Approval assigns no service on its own.
-        Assert.Empty((await ReadJson(await anonymous.GetAsync(offeredByProvider))).EnumerateArray());
+        // Until the provider chooses, customers see every bookable service of the approved category,
+        // but nothing is registered on the provider's behalf.
+        Assert.Equal(new[] { _battery.Id, _minorRepair.Id }, (await ReadJson(await anonymous.GetAsync(offeredByProvider)))
+            .EnumerateArray().Select(x => x.GetProperty("serviceId").GetGuid()));
+        Assert.Empty((await ReadJson(await app.GetAsync("/api/providers/me/services"))).EnumerateArray());
 
         // The customer-facing profile shows the registered district, never coordinates.
         var profile = await anonymous.GetAsync($"/api/providers/{providerId}");
@@ -306,6 +309,8 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
             (await app.PostAsJsonAsync("/api/providers/me/services", new { serviceId = _battery.Id })).StatusCode);
         var offered = (await ReadJson(await anonymous.GetAsync(offeredByProvider))).EnumerateArray().ToArray();
         Assert.Equal(_battery.Id, Assert.Single(offered).GetProperty("serviceId").GetGuid());
+        Assert.Equal(_battery.Id, Assert.Single((await ReadJson(await app.GetAsync("/api/providers/me/services")))
+            .EnumerateArray()).GetProperty("serviceId").GetGuid());
         Assert.Equal("Battery replacement", offered[0].GetProperty("name").GetString());
         Assert.Equal(_battery.PriceVersionId, offered[0].GetProperty("labourPriceVersionId").GetGuid());
 
@@ -331,6 +336,26 @@ public abstract class ProviderLocationWorkflowTestsBase : IDisposable
         Assert.Equal("Battery replacement", request.GetProperty("serviceName").GetString());
         Assert.Equal(1, (await ReadJson(await app.GetAsync("/api/nearfix/provider/bookings/dashboard")))
             .GetProperty("pending").GetInt32());
+    }
+
+    // An approved provider who goes online but never opens My Services can still be booked for any
+    // bookable service of their approved category; nothing is registered for them in the database.
+    protected async Task OnlineProviderWithoutChosenServicesIsBookableForTheirCategoryScenario()
+    {
+        var userId = await RegisterAndApprove("unchosen", "Unchosen Provider", "Badulla");
+        using var app = ProviderApp(userId);
+        var providerId = await GoOnline(app, userId);
+
+        Assert.Contains(await Discover("Vehicle Service", Badulla), x => x.Id == providerId);
+        using var customer = Client(await RegisterCustomer(), ("normal_user", "shared"));
+        var created = await customer.PostAsJsonAsync("/api/nearfix/bookings", BookingBody(providerId, _minorRepair));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var bookingId = (await ReadJson(created)).GetProperty("bookingId").GetGuid();
+        Assert.Contains((await ReadJson(await app.GetAsync("/api/nearfix/provider/bookings"))).GetProperty("items")
+            .EnumerateArray(), x => x.GetProperty("bookingId").GetGuid() == bookingId);
+
+        await using var db = Db();
+        Assert.False(await db.ProviderServices.AnyAsync(x => x.ProviderId == providerId));
     }
 
     private static object BookingBody(Guid providerId, CatalogService service) => new
@@ -559,6 +584,10 @@ public sealed class ProviderLocationWorkflowSqliteTests : ProviderLocationWorkfl
     public Task ApprovedProviderChoosesServicesAndReceivesACustomerBooking()
         => ApprovedProviderChoosesServicesAndReceivesACustomerBookingScenario();
 
+    [Fact]
+    public Task OnlineProviderWithoutChosenServicesIsBookableForTheirCategory()
+        => OnlineProviderWithoutChosenServicesIsBookableForTheirCategoryScenario();
+
     public override void Dispose()
     {
         base.Dispose();
@@ -617,6 +646,10 @@ public sealed class ProviderLocationWorkflowPostgresTests(PostgresTestDatabase d
     [PostgresFact]
     public Task ApprovedProviderChoosesServicesAndReceivesACustomerBooking()
         => ApprovedProviderChoosesServicesAndReceivesACustomerBookingScenario();
+
+    [PostgresFact]
+    public Task OnlineProviderWithoutChosenServicesIsBookableForTheirCategory()
+        => OnlineProviderWithoutChosenServicesIsBookableForTheirCategoryScenario();
 }
 
 /// <summary>Runs only when <see cref="PostgresTestDatabase.Variable"/> is set.</summary>
