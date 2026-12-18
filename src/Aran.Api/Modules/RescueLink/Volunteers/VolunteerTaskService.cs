@@ -30,7 +30,7 @@ public sealed class VolunteerTaskService(
     public const double GeofenceMeters = 100;
     public const double NearbyRadiusKm = 100;
     public const int MaxCodeAttempts = 5;
-    private static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan CodeLifetime = TimeSpan.FromHours(1); // recipient delivery code valid for 1 hour
     private static readonly TimeSpan CodeReissueCooldown = TimeSpan.FromSeconds(60);
 
     private static readonly DeliveryStatus[] ActiveStatuses =
@@ -295,8 +295,9 @@ public sealed class VolunteerTaskService(
             throw new InvalidOperationException("Start the delivery before arriving at the destination.");
         if (delivery.DestinationArrivedAtUtc is null)
         {
-            var need = await db.ReliefRequests.AsNoTracking().SingleAsync(x => x.Id == delivery.ReliefRequestId, ct);
-            RequireWithinGeofence(location, need.Latitude, need.Longitude, "destination");
+            // Demo: destination geofence disabled, arrival is accepted from anywhere.
+            // var need = await db.ReliefRequests.AsNoTracking().SingleAsync(x => x.Id == delivery.ReliefRequestId, ct);
+            // RequireWithinGeofence(location, need.Latitude, need.Longitude, "destination");
             delivery.DestinationArrivedAtUtc = NextAfter(delivery.UpdatedAtUtc);
             delivery.UpdatedAtUtc = delivery.DestinationArrivedAtUtc.Value;
             await NotifyRecipientAsync(delivery, ct);
